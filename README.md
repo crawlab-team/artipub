@@ -10,6 +10,20 @@ model loops, tools, credentials, execution permissions, retries, and scheduling.
 Kirzner does not run agents, contact prospects, or automatically retry external
 writes. Research can stand alone; founders can self-prepare.
 
+## Formerly ArtiPub
+
+Kirzner is the rewritten successor to [ArtiPub](https://github.com/crawlab-team/artipub).
+The final pre-rewrite ArtiPub codebase, an unmaintained 2019–2021 publisher
+built with Express, MongoDB, Puppeteer, and a Chrome extension, is preserved
+on the `legacy/artipub` branch and `artipub-legacy-final` tag at commit
+`c67d6006`. Kirzner replaces it with a local-first SQLite workspace,
+deterministic manual handoff bundles for Chinese developer platforms (掘金,
+知乎, CSDN, 思否, 博客园, V2EX, 简书, 开源中国), and a standalone
+`kirzner campaign` CLI for hash-approved Bluesky and GitHub Releases publishing
+with read-back reconciliation. The campaign logic ported from ArtiPub retains
+its BSD-3-Clause notice; Kirzner core is MIT licensed. See
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
 ## Run locally
 
 Requires Rust 1.95.0, Node 22.12+, and npm. SQLite is embedded.
