@@ -1,3 +1,11 @@
+> **Migration notice (English)**
+> ArtiPub has been rewritten as [Kirzner](https://github.com/onsager-ai/kirzner), which will live on the `main` branch of this repository after the repository transfer. The legacy Puppeteer/MongoDB/Chrome-extension codebase is unmaintained and preserved on [`legacy/artipub`](https://github.com/crawlab-team/artipub/tree/legacy/artipub) and the [`artipub-legacy-final` tag](https://github.com/crawlab-team/artipub/tree/artipub-legacy-final) at `c67d6006`.
+>
+> **迁移说明（中文）**
+> ArtiPub 已重写为 [Kirzner](https://github.com/onsager-ai/kirzner)，仓库转移后将在本仓库的 `main` 分支继续开发。旧版 Puppeteer/MongoDB/Chrome 扩展代码已停止维护，并保存在 [`legacy/artipub`](https://github.com/crawlab-team/artipub/tree/legacy/artipub) 分支和 [`artipub-legacy-final`](https://github.com/crawlab-team/artipub/tree/artipub-legacy-final) 标签（提交 `c67d6006`）。
+
+---
+
 # ArtiPub AI - AI-Powered Article Publishing Platform
 
 ![ArtiPub AI - AI-Powered Article Publishing Platform](https://github.com/user-attachments/assets/8708b705-320d-43e3-a704-0e9b1007d278)
