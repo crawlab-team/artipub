@@ -9,7 +9,7 @@ export function PageHeading({ title, children }: { title: string; children?: Rea
 }
 
 export function Panel({ title, children }: { title: string; children: ReactNode }) {
-  return <section className="card"><h2>{title}</h2>{children}</section>
+  return <section className="card" aria-label={title}><h2>{title}</h2>{children}</section>
 }
 
 export function Empty({ title, children }: { title: string; children: ReactNode }) {

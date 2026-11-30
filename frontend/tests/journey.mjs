@@ -135,6 +135,7 @@ async function seedPublishing() {
     title, summary: 'SYNTHETIC browser fixture for publishing review.',
     body_markdown: markdown, tags: ['synthetic', 'draft'], category: 'Review', cover: null,
   }, 201)
+  // The fixture stands in for the operator triggering package preparation.
   const { packages, experiment_id } = await api(`/api/articles/${article.id}/package`, {
     platforms: [...variants.map(item => item.draft), 'juejin', 'csdn', ...variants.map(item => item.manual)],
   })
@@ -190,7 +191,7 @@ async function assertLayout(page, width, theme) {
 
 async function visit(page, path, heading) {
   await page.goto(`${base}${path}`)
-  await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
+  await page.getByRole('main').getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
 }
 
 async function capture(page, stage, { width, theme }) {
@@ -200,34 +201,41 @@ async function capture(page, stage, { width, theme }) {
 }
 
 async function verifyBusiness(page, variant, fixture, index) {
+  const main = page.getByRole('main')
   await visit(page, '/brief', 'Business brief')
-  await page.getByText(fixture.product, { exact: true }).waitFor()
+  const brief = main.getByRole('region', { name: 'Current brief', exact: true })
+  await brief.getByText(fixture.product, { exact: true }).waitFor()
   await assertLayout(page, variant.width, variant.theme)
 
   await visit(page, '/opportunities', 'Opportunities')
-  await page.getByRole('heading', { name: opportunityTitle, exact: true }).waitFor()
+  const opportunity = main.locator(`article[id="${fixture.opportunity.id}"]`)
+  await opportunity.getByRole('heading', { name: opportunityTitle, exact: true }).waitFor()
   await assertLayout(page, variant.width, variant.theme)
   if (index === 0) {
-    await page.getByText('Add a decision note', { exact: true }).click()
-    await page.getByLabel('Optional rationale').fill('Synthetic owner review note.')
-    const watch = await workspaceClick(page.getByRole('button', { name: 'Watch', exact: true }), 'decide_opportunity')
+    await opportunity.getByText('Add a decision note', { exact: true }).click()
+    await opportunity.getByRole('textbox', { name: 'Optional rationale', exact: true }).fill('Synthetic owner review note.')
+    const watch = await workspaceClick(opportunity.getByRole('button', { name: 'Watch', exact: true }), 'decide_opportunity')
     assert.equal(watch.workspace.opportunities[0].decisions.at(-1).reason, 'Synthetic owner review note.')
-    const used = await workspaceClick(page.getByRole('button', { name: 'Use draft', exact: true }), 'create_draft_experiment')
+    const used = await workspaceClick(opportunity.getByRole('button', { name: 'Use draft', exact: true }), 'create_draft_experiment')
     const experiment = used.workspace.experiments.find(item => item.opportunity_id === fixture.opportunity.id)
     assert.ok(experiment)
     assert.equal(experiment.decisions.length, 0)
   }
   const experiment = (await workspace()).experiments.find(item => item.opportunity_id === fixture.opportunity.id)
   await visit(page, `/experiments?experiment=${experiment.id}`, 'Experiments')
-  await page.getByRole('heading', { name: draftAction, exact: true }).waitFor()
+  const proposal = main.getByRole('region', { name: draftAction, exact: true })
+  await proposal.getByRole('heading', { level: 2, name: draftAction, exact: true }).waitFor()
   await assertLayout(page, variant.width, variant.theme)
   if (index === 1) {
-    const approved = await workspaceClick(page.getByRole('button', { name: 'Approve', exact: true }), 'decide_proposal')
+    const approved = await workspaceClick(proposal.getByRole('button', { name: 'Approve', exact: true }), 'decide_proposal')
     assert.equal(approved.workspace.experiments.find(item => item.id === experiment.id).decisions.at(-1).approved, true)
   }
 
   await visit(page, '/results', 'Results')
-  const observation = page.getByRole('article', { name: 'Observation for proposal v1' })
+  const results = main.getByRole('region', { name: 'Actions and observations', exact: true }).filter({
+    has: page.locator(`a[href="/experiments?experiment=${fixture.result.id}"]`),
+  })
+  const observation = results.getByRole('article', { name: 'Observation for proposal v1', exact: true })
   await observation.getByText(observationText, { exact: true }).waitFor()
   await assertLayout(page, variant.width, variant.theme)
   if (index === 2) {
@@ -238,7 +246,8 @@ async function verifyBusiness(page, variant, fixture, index) {
   }
 
   await visit(page, `/handoffs?attempt=${fixture.handoff.id}`, 'Handoffs')
-  const receipt = page.getByRole('article', { name: 'Agent return synthetic-material', exact: true })
+  const task = main.locator(`article[id="${fixture.handoff.id}"]`)
+  const receipt = task.getByRole('article', { name: 'Agent return synthetic-material', exact: true })
   await receipt.getByText(returnSummary, { exact: true }).waitFor()
   await assertLayout(page, variant.width, variant.theme)
   if (index === 3) {
@@ -263,21 +272,24 @@ async function verifyBusiness(page, variant, fixture, index) {
     await receipt.getByText('External effects · none (reconciled)', { exact: true }).waitFor()
   }
   await receipt.getByText('Original agent return', { exact: true }).click()
-  assert.equal(await receipt.locator('pre').textContent(), fixture.original)
+  assert.equal(await receipt.locator('details[open] > pre').textContent(), fixture.original)
 }
 
 async function verifyRadar(page, variant, fixture) {
   await visit(page, `/articles/${fixture.article.id}`, 'Article radar')
-  const rail = page.getByRole('complementary', { name: 'Article radar', exact: true })
-  const canvas = page.getByRole('article', { name: 'Decision canvas', exact: true })
-  await rail.getByText(`${variant.name} · ${variant.badge}`, { exact: true }).waitFor()
-  for (const badge of ['Juejin · Conflict', 'CSDN · Live']) await rail.getByText(badge, { exact: true }).waitFor()
-  await canvas.getByRole('heading', { name: title, exact: true }).waitFor()
+  const main = page.getByRole('main')
+  const rail = main.getByRole('complementary', { name: 'Article radar', exact: true })
+  const radarArticle = rail.locator(`a[href="/articles/${fixture.article.id}"]`)
+  const canvas = main.getByRole('article', { name: 'Decision canvas', exact: true })
+  await radarArticle.getByText(`${variant.name} · ${variant.badge}`, { exact: true }).waitFor()
+  for (const badge of ['Juejin · Conflict', 'CSDN · Live']) await radarArticle.getByText(badge, { exact: true }).waitFor()
   const decision = canvas.getByRole('region', { name: 'Draft decisions', exact: true })
+  await decision.getByRole('heading', { name: title, exact: true }).waitFor()
   await decision.getByRole('button', { name: 'Approve A', exact: true }).waitFor()
   await decision.getByRole('button', { name: 'Hold H', exact: true }).waitFor()
   assert.equal(await decision.evaluate(node => getComputedStyle(node).position), variant.width === 1280 ? 'sticky' : 'static')
-  const result = canvas.getByRole('article', { name: variant.name, exact: true })
+  const platformResults = canvas.getByRole('region', { name: 'Platform results', exact: true })
+  const result = platformResults.getByRole('article', { name: variant.name, exact: true })
   await result.getByText(`synthetic-${variant.draft}-draft`, { exact: true }).waitFor()
   await result.getByText('Digest match', { exact: true }).waitFor()
   assert.equal(await result.getByRole('link', { name: 'Draft URL', exact: true }).getAttribute('href'), `https://example.com/drafts/${variant.draft}`)
@@ -292,20 +304,26 @@ async function verifyRadar(page, variant, fixture) {
   assert.equal(await preview.getByRole('link', { name: 'Relative reference', exact: true }).getAttribute('href'), `${base}/brief`)
   assert.equal(await preview.locator('script, img, [href^="javascript:"], [href^="mailto:"]').count(), 0)
   assert.equal(await page.evaluate(() => window.__kirznerTestXss), undefined)
-  assert.equal(await canvas.getByRole('article', { name: 'CSDN', exact: true }).getByRole('link', { name: /confirmed_public/ }).getAttribute('href'), 'https://example.com/posts/csdn')
-  await canvas.getByRole('region', { name: 'Post activity' }).getByText('Views —', { exact: true }).first().waitFor()
+  const csdnUrl = 'https://example.com/posts/csdn'
+  const csdnResult = platformResults.getByRole('article', { name: 'CSDN', exact: true })
+  assert.equal(await csdnResult.getByRole('link', { name: 'Live URL · confirmed_public', exact: true }).getAttribute('href'), csdnUrl)
+  const csdnActivity = canvas.getByRole('region', { name: 'Post activity', exact: true })
+    .locator('.result').filter({ has: page.locator(`a[href="${csdnUrl}"]`) })
+  await csdnActivity.getByText('Views —', { exact: true }).waitFor()
   await assertLayout(page, variant.width, variant.theme)
   await capture(page, 'article-radar', variant)
 
+  const filters = rail.getByRole('group', { name: 'Filter articles', exact: true })
   for (const filter of ['Needs you', 'In flight', 'Published', 'All']) {
-    const chip = rail.getByRole('button', { name: filter, exact: true })
+    const chip = filters.getByRole('button', { name: filter, exact: true })
     await chip.click()
     assert.equal(await chip.getAttribute('aria-pressed'), 'true')
-    await rail.getByRole('link', { name: new RegExp(title) }).waitFor()
+    await radarArticle.waitFor()
   }
 }
 
 async function verifyDirectory(page, variant) {
+  const main = page.getByRole('main')
   await visit(page, '/platforms', 'Platforms')
   const groups = [
     ['Supervised Article Platforms (8)', 8, 'Zhihu'],
@@ -313,34 +331,39 @@ async function verifyDirectory(page, variant) {
     ['Manual-Only Platforms (2)', 2, 'V2EX'],
   ]
   for (const [group, count, name] of groups) {
-    const region = page.getByRole('region', { name: group, exact: true })
+    const region = main.getByRole('region', { name: group, exact: true })
     await region.getByRole('heading', { name, exact: true }).waitFor()
     assert.equal(await region.getByRole('article').count(), count)
   }
-  await page.getByRole('heading', { name: 'Generic Markdown', exact: true }).waitFor()
+  await main.getByRole('region', { name: 'Manual-Only Platforms (2)', exact: true })
+    .getByRole('heading', { name: 'Generic Markdown', exact: true }).waitFor()
   await assertLayout(page, variant.width, variant.theme)
   await capture(page, 'platforms', variant)
 
   await visit(page, '/credentials', 'Credentials')
-  await page.getByText('Encrypted credential store awaiting security review — no secrets stored yet.', { exact: true }).waitFor()
-  for (const name of ['Bluesky', 'GitHub', 'Vercel']) await page.getByRole('heading', { name, exact: true }).waitFor()
-  assert.equal(await page.locator('main input').count(), 0)
+  await main.locator('header').getByText('Encrypted credential store awaiting security review — no secrets stored yet.', { exact: true }).waitFor()
+  const connections = main.getByRole('region', { name: 'Planned connections', exact: true })
+  for (const name of ['Bluesky', 'GitHub', 'Vercel']) await connections.getByRole('heading', { name, exact: true }).waitFor()
+  assert.equal(await main.locator('input').count(), 0)
   await assertLayout(page, variant.width, variant.theme)
   await capture(page, 'credentials', variant)
 }
 
 async function verifyQueue(page, variant, fixture, index) {
   await visit(page, '/', 'Exception queue')
-  const queue = page.getByRole('region', { name: 'Needs your decision', exact: true })
+  const main = page.getByRole('main')
+  const queue = main.getByRole('region', { name: 'Needs your decision', exact: true })
   const decision = queue.getByRole('article', { name: `${title} · ${variant.name}`, exact: true })
   const unknown = queue.getByRole('article', { name: `${title} · Juejin`, exact: true })
   const target = fixture.byPlatform[variant.manual]
-  const summary = page.getByRole('navigation', { name: 'Decision summary', exact: true })
+  const summary = main.getByRole('navigation', { name: 'Decision summary', exact: true })
+  const perf = main.getByRole('region', { name: 'Platform performance', exact: true })
+  const csdnPost = perf.getByRole('article').filter({ has: page.locator('a[href="https://example.com/posts/csdn"]') })
   await decision.getByText('Needs approval', { exact: true }).waitFor()
   await unknown.getByText('Conflict', { exact: true }).waitFor()
   await summary.getByText('— Replies to review', { exact: true }).waitFor()
-  await summary.getByText(/Waiting on you/).waitFor()
-  await page.getByRole('region', { name: 'Platform performance', exact: true }).getByText('Account follower delta —', { exact: true }).first().waitFor()
+  await summary.getByText(/^\d+ Waiting on you$/).waitFor()
+  await csdnPost.getByText('Account follower delta —', { exact: true }).waitFor()
   assert.equal(await decision.getByRole('link', { name: 'View detail', exact: true }).getAttribute('href'), `/articles/${fixture.article.id}`)
   await assertLayout(page, variant.width, variant.theme)
   await capture(page, 'exception-queue', variant)
@@ -357,8 +380,8 @@ async function verifyQueue(page, variant, fixture, index) {
     try {
       await note.pressSequentially('aho')
       assert.equal(await note.inputValue(), 'aho')
-      const attempt = (await workspace()).attempts.find(item => item.id === fixture.byPlatform[variant.draft].attempt_id)
-      assert.equal(attempt.draft_reviews?.length ?? 0, 0)
+      const reviews = (await workspace()).draft_reviews ?? []
+      assert.equal(reviews.some(review => review.attempt_id === fixture.byPlatform[variant.draft].attempt_id), false)
       assert.equal(reviewRequests.length, 0)
     } finally {
       page.off('request', trackReview)
@@ -367,7 +390,7 @@ async function verifyQueue(page, variant, fixture, index) {
 
     const request = await workspaceClick(unknown.getByRole('button', { name: 'Request read-back', exact: true }), 'review_draft')
     const attempt = request.workspace.attempts.find(item => item.id === fixture.byPlatform.juejin.attempt_id)
-    assert.equal(attempt.draft_reviews.at(-1).choice, 'request_readback')
+    assert.equal(request.workspace.draft_reviews.filter(review => review.attempt_id === attempt.id).at(-1).choice, 'request_readback')
     assert.equal(attempt.supervised_draft_history.at(-1).state, 'unknown')
     const proposalCard = queue.getByRole('article', { name: `${resultAction} again`, exact: true })
     const declined = await workspaceClick(proposalCard.getByRole('button', { name: 'Decline H', exact: true }), 'decide_proposal')
@@ -401,7 +424,6 @@ async function verifyQueue(page, variant, fixture, index) {
   ])
   assert.equal(recording.status(), 200, await recording.text())
   assert.equal((await recording.json()).action.publish_attempt_id, target.attempt_id)
-  const perf = page.getByRole('region', { name: 'Platform performance', exact: true })
   await perf.locator(`a[href="${publicUrl}"]`).waitFor()
   await decision.getByText('Manual override', { exact: true }).click()
   if (index === 0) {
@@ -418,7 +440,8 @@ async function verifyQueue(page, variant, fixture, index) {
 
   // Focus the queue card for the scoped keyboard shortcut.
   const approved = await workspaceClick(index === 0 ? decision : decision.getByRole('button', { name: 'Approve A', exact: true }), 'review_draft', index === 0 ? 'a' : undefined)
-  assert.equal(approved.workspace.attempts.find(item => item.id === fixture.byPlatform[variant.draft].attempt_id).draft_reviews.at(-1).choice, 'approve')
+  const reviews = approved.workspace.draft_reviews.filter(review => review.attempt_id === fixture.byPlatform[variant.draft].attempt_id)
+  assert.equal(reviews.at(-1).choice, 'approve')
   await decision.waitFor({ state: 'detached' })
   await page.reload()
   await perf.locator(`a[href="${publicUrl}"]`).waitFor()
@@ -438,12 +461,14 @@ page.setDefaultTimeout(12_000)
 page.on('pageerror', error => browserErrors.push(error.message))
 
 try {
+  const main = page.getByRole('main')
+  const empty = main.locator('.empty')
   await visit(page, '/', 'Exception queue')
-  await page.getByRole('heading', { name: 'No articles or drafts yet', exact: true }).waitFor()
-  await page.getByText('POST /api/articles', { exact: true }).waitFor()
-  await page.getByText('kirzner publish package', { exact: true }).waitFor()
+  await empty.getByRole('heading', { name: 'No articles or drafts yet', exact: true }).waitFor()
+  await empty.getByText('POST /api/articles', { exact: true }).waitFor()
+  await empty.getByText('kirzner publish package', { exact: true }).waitFor()
   await visit(page, '/articles', 'Article radar')
-  await page.getByRole('heading', { name: 'No articles or drafts yet', exact: true }).waitFor()
+  await empty.getByRole('heading', { name: 'No articles or drafts yet', exact: true }).waitFor()
 
   const business = await seedBusiness()
   const publishing = await seedPublishing()
@@ -459,14 +484,14 @@ try {
 
   await page.goto(`${base}/publishing`)
   await page.waitForURL(`${base}/`)
-  await page.getByRole('heading', { level: 1, name: 'Exception queue', exact: true }).waitFor()
+  await main.getByRole('heading', { level: 1, name: 'Exception queue', exact: true }).waitFor()
   await page.goto(`${base}/articles/new`)
   await page.waitForURL(`${base}/articles`)
-  await page.getByRole('article', { name: 'Decision canvas', exact: true }).waitFor()
+  await main.getByRole('article', { name: 'Decision canvas', exact: true }).waitFor()
   await visit(page, '/articles/missing-synthetic-article', 'Article radar')
-  await page.getByRole('heading', { name: 'Article not found', exact: true }).waitFor()
-  assert.equal(await page.getByRole('article', { name: 'Decision canvas', exact: true }).count(), 0)
-  await page.getByRole('link', { name: 'Back to Article radar', exact: true }).click()
+  await main.getByRole('heading', { name: 'Article not found', exact: true }).waitFor()
+  assert.equal(await main.getByRole('article', { name: 'Decision canvas', exact: true }).count(), 0)
+  await main.getByRole('link', { name: 'Back to Article radar', exact: true }).click()
   await page.waitForURL(`${base}/articles`)
 
   const attempt = publishing.byPlatform.juejin
@@ -475,18 +500,18 @@ try {
     note: 'Synthetic reconciliation after read-back.', readback_evidence: 'Synthetic evidence: existing editor contents were preserved.',
   })
   await visit(page, '/', 'Exception queue')
-  await page.getByRole('navigation', { name: 'Decision summary', exact: true }).getByText('0 Failed / Unknown', { exact: true }).waitFor()
+  const summary = main.getByRole('navigation', { name: 'Decision summary', exact: true })
+  await summary.getByText('0 Failed / Unknown', { exact: true }).waitFor()
 
   for (const endpoint of ['/api/publish/status', '/api/articles', '/api/workspace']) {
     const pattern = `**${endpoint}`
     await page.route(pattern, route => route.fulfill({ status: 503, json: { error: 'Synthetic unavailable service.' } }))
     await page.goto(`${base}/`)
-    await page.getByRole('alert').filter({ hasText: /could not load/i }).waitFor()
-    const summary = page.getByRole('navigation', { name: 'Decision summary', exact: true })
+    await main.getByRole('alert').filter({ hasText: /could not load/i }).waitFor()
     for (const label of ['Waiting on you', 'Failed / Unknown', 'In flight', 'Published', 'Replies to review']) {
       await summary.getByText(`— ${label}`, { exact: true }).waitFor()
     }
-    assert.equal(await page.getByRole('region', { name: 'Needs your decision', exact: true }).count(), 0)
+    assert.equal(await main.getByRole('region', { name: 'Needs your decision', exact: true }).count(), 0)
     await page.unroute(pattern)
   }
   assert.deepEqual(browserErrors, [])

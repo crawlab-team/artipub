@@ -2,22 +2,23 @@ import { useQuery } from '@tanstack/react-query'
 import type { Article, Platform, PublishStatusItem } from './articles-api'
 import { articlesQuery, platformsQuery, publishStatusQuery } from './publishing-queries'
 import { useWorkspace } from '../store'
-import type { Attempt, Experiment, ImportedArticle } from '../types'
+import type { Attempt, DraftReview, Experiment, ImportedArticle } from '../types'
 
 type RadarArticle = ImportedArticle & Partial<Pick<Article, 'body_markdown'>>
 
 export type Destination = {
   item: PublishStatusItem
   attempt?: Attempt
+  reviews: DraftReview[]
   platform?: Platform
   name: string
   current: boolean
   preparationApproved: boolean
 }
 
-export const draftReview = ({ attempt }: Destination) => {
+export const draftReview = ({ attempt, reviews }: Destination) => {
   const event = attempt?.supervised_draft_history?.at(-1)
-  return attempt?.draft_reviews?.filter(review => review.event_id === event?.id).at(-1)
+  return reviews.filter(review => review.event_id === event?.id).at(-1)
 }
 
 export function canReviewDraft(destination: Destination) {
@@ -75,6 +76,12 @@ export function usePublishingView() {
   const status = useQuery(publishStatusQuery)
   const catalog = useQuery(platformsQuery)
   const attempts = new Map(workspace.attempts.map(attempt => [attempt.id, attempt]))
+  const reviews = new Map<string, DraftReview[]>()
+  for (const review of workspace.draft_reviews ?? []) {
+    const existing = reviews.get(review.attempt_id)
+    if (existing) existing.push(review)
+    else reviews.set(review.attempt_id, [review])
+  }
   const experiments = new Map(workspace.experiments.map(experiment => [experiment.id, experiment]))
   const platforms = new Map(catalog.data?.platforms.map(platform => [platform.id, platform]))
   const items = status.data?.items ?? []
@@ -85,7 +92,7 @@ export function usePublishingView() {
     const experiment = item.experiment_id ? experiments.get(item.experiment_id) : undefined
     const decision = experiment?.decisions.filter(decision => decision.version === item.proposal_version).at(-1)
     return {
-      item, platform, attempt: attempts.get(item.attempt_id),
+      item, platform, attempt: attempts.get(item.attempt_id), reviews: reviews.get(item.attempt_id) ?? [],
       name: platform?.name ?? item.platform ?? 'Publication',
       current: !item.stale && latest.get(key(item)) === item.attempt_id,
       preparationApproved: decision?.approved === true,

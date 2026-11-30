@@ -195,8 +195,6 @@ pub struct Attempt {
     pub publish_package: Option<PackageReference>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supervised_draft_history: Vec<SupervisedDraftEvent>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub draft_reviews: Vec<DraftReview>,
     pub created_at: u64,
 }
 
@@ -211,6 +209,7 @@ pub enum DraftReviewChoice {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DraftReview {
+    pub attempt_id: String,
     pub event_id: String,
     pub choice: DraftReviewChoice,
     pub note: String,
@@ -363,6 +362,8 @@ pub struct Workspace {
     pub return_conflicts: Vec<ReturnConflict>,
     pub adopted_learning: Vec<AdoptedLearning>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draft_reviews: Vec<DraftReview>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub articles: Vec<ArticleRecord>,
 }
 
@@ -378,6 +379,7 @@ impl Workspace {
             attempts: vec![],
             return_conflicts: vec![],
             adopted_learning: vec![],
+            draft_reviews: vec![],
             articles: vec![],
         }
     }

@@ -294,7 +294,6 @@ pub async fn package_stored_article(
                     digest: bundle.digest().into(),
                 }),
                 supervised_draft_history: vec![],
-                draft_reviews: vec![],
                 created_at,
             });
             attempt_id
@@ -572,7 +571,6 @@ fn new_package_attempt(
         reconciliations: vec![],
         publish_package: Some(package),
         supervised_draft_history: vec![],
-        draft_reviews: vec![],
         created_at: now(),
     }
 }

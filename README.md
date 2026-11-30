@@ -36,8 +36,10 @@ cargo run --locked
 ```
 
 Agents submit business briefs, research, experiment drafts, and returns to
-`POST /api/workspace`. They can submit articles to `POST /api/articles` and
-package them with `POST /api/articles/{id}/package`. The Exception queue
+`POST /api/workspace` and create articles with `POST /api/articles`. The operator
+triggers `POST /api/articles/{id}/package`. Agents must wait for the backend
+to separate package preparation from owner approval through distinct owner
+and agent permissions before calling this endpoint autonomously. The Exception queue
 shows drafts, unknown outcomes, and proposals awaiting review. The Article radar
 shows each destination's evidence and links. Review returns in Handoffs and make
 next-step and learning decisions in Results.

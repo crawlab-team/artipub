@@ -1072,12 +1072,19 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     ));
                 }
             }
-            if attempt.draft_reviews.last().is_some_and(|review| {
-                review.event_id == event_id && review.choice == choice && review.note == note
-            }) {
+            if workspace
+                .draft_reviews
+                .iter()
+                .rev()
+                .find(|review| review.attempt_id == attempt_id)
+                .is_some_and(|review| {
+                    review.event_id == event_id && review.choice == choice && review.note == note
+                })
+            {
                 return Ok(unchanged());
             }
-            workspace.attempts[index].draft_reviews.push(DraftReview {
+            workspace.draft_reviews.push(DraftReview {
+                attempt_id,
                 event_id,
                 choice,
                 note,

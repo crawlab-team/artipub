@@ -18,7 +18,7 @@ export const collectorNote = 'Daily metrics and reply triage will start when the
 export function AgentArticleEmpty() {
   return <div className="card empty">
     <h2>No articles or drafts yet</h2>
-    <p>Agents create articles with <code>POST /api/articles</code> and prepare drafts with <code>kirzner publish package</code> or the article packaging API. Drafts and decisions appear here as agents report them.</p>
+    <p>Agents create articles with <code>POST /api/articles</code>. Operators trigger article packaging through the API or use <code>kirzner publish package</code> with an approved experiment. Draft evidence appears here as agents report it.</p>
   </div>
 }
 
@@ -252,7 +252,7 @@ export function PlatformResult({ destination }: { destination: Destination }) {
         {event.note && <> · {event.note}</>}
         {event.reconciliation_of && event.readback_evidence && <> · {event.readback_evidence}</>}
       </p>)}
-      {attempt?.draft_reviews?.map((review, i) => <p key={i}>
+      {destination.reviews.map((review, i) => <p key={i}>
         <strong>{reviewLabels[review.choice]}</strong>{review.note && <> · {review.note}</>}
       </p>)}
     </details>

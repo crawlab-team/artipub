@@ -1525,7 +1525,8 @@ async fn owner_draft_review_is_scoped_to_saved_evidence() {
         .apply(review(&event_id, DraftReviewChoice::Approve))
         .await;
     let mut workspace = fixture.store.load_workspace("local").await.unwrap();
-    assert_eq!(workspace.attempts[0].draft_reviews[0].event_id, event_id);
+    assert_eq!(workspace.draft_reviews[0].attempt_id, attempt_id);
+    assert_eq!(workspace.draft_reviews[0].event_id, event_id);
     assert_eq!(workspace.attempts[0].supervised_draft_history.len(), 2);
     assert!(workspace.experiments[0].actions.is_empty());
     assert_eq!(workspace.experiments[0].decisions.len(), 1);
