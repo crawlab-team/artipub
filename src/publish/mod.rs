@@ -14,7 +14,8 @@ use crate::{
         SupervisedDraftState, Workspace, next_id, now,
     },
     storage::{
-        BusinessStore, LOCAL_WORKSPACE_ID, StorageError, StoredArticle, put_content, sha256,
+        BusinessStore, LOCAL_WORKSPACE_ID, StorageError, StoredArticle, StoredArticlePackage,
+        put_content, sha256,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,8 @@ use std::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum PublishError {
+    #[error("{0}")]
+    Conflict(String),
     #[error(transparent)]
     Business(#[from] BusinessError),
     #[error(transparent)]
@@ -126,13 +129,31 @@ pub struct ArticlePackaged {
 
 pub async fn package_stored_article(
     store: &BusinessStore,
-    data_dir: &Path,
-    record: &StoredArticle,
+    article_id: &str,
     platforms: &[String],
 ) -> Result<(String, i64, Vec<ArticlePackaged>)> {
-    let mut workspace = store.load_workspace(LOCAL_WORKSPACE_ID).await?;
+    if !(1..=32).contains(&platforms.len()) {
+        return Err(invalid("Choose between 1 and 32 platforms"));
+    }
+    let mut selected: Vec<_> = platforms.iter().map(String::as_str).collect();
+    selected.sort_unstable();
+    selected.dedup();
+    let adapters = selected
+        .into_iter()
+        .map(platforms::lookup)
+        .collect::<Result<Vec<_>>>()?;
+
+    let record = store
+        .get_article(article_id)
+        .await?
+        .ok_or_else(|| BusinessError::NotFound("Article not found".into()))?;
+    let article = parse_stored_article(&record)?;
+    let mut workspace = store
+        .read_workspace(LOCAL_WORKSPACE_ID)
+        .await?
+        .unwrap_or_else(|| Workspace::empty(LOCAL_WORKSPACE_ID));
+    let expected = workspace.revision;
     let experiment_id = format!("exp-article-{}", record.id);
-    let mut changed = false;
     if !workspace
         .experiments
         .iter()
@@ -172,92 +193,76 @@ pub async fn package_stored_article(
                 reason: "Operator approved Package Drafts in the local article editor".into(),
             },
         )?;
-        changed = true;
     }
     let proposal_version = workspace
         .experiments
         .iter()
         .find(|item| item.id == experiment_id)
         .and_then(|item| item.proposals.last())
-        .map_or(1, |proposal| proposal.version);
-    let frontmatter = serde_json::json!({"title": record.title, "summary": record.summary, "tags": record.tags, "category": record.category, "cover": record.cover});
-    let source = format!(
-        "---\ntitle: {}\nsummary: {}\ntags: {}\ncategory: {}\ncover: {}\n---\n{}",
-        serde_json::to_string(&frontmatter["title"])?,
-        serde_json::to_string(&frontmatter["summary"])?,
-        serde_json::to_string(&frontmatter["tags"])?,
-        serde_json::to_string(&frontmatter["category"])?,
-        serde_json::to_string(&frontmatter["cover"])?,
-        record.body_markdown
-    );
-    let digest = sha256(source.as_bytes());
-    let article = Article {
-        record: ArticleRecord {
-            id: record.id.clone(),
-            title: record.title.clone(),
-            summary: record.summary.clone(),
-            tags: record.tags.clone(),
-            category: record.category.clone(),
-            cover: record.cover.clone(),
-            source_sha256: digest.clone(),
-            normalized_body_sha256: sha256(record.body_markdown.as_bytes()),
-            assets: vec![],
-        },
-        markdown: record.body_markdown.clone(),
-        source: source.into_bytes(),
-        asset_bytes: vec![],
-    };
+        .map(|proposal| proposal.version)
+        .ok_or_else(|| {
+            PublishError::Conflict("Article experiment has no current proposal".into())
+        })?;
+    let experiment = authorized_package(&workspace, &experiment_id, proposal_version)?;
+    let proposal = experiment
+        .proposals
+        .last()
+        .expect("approved proposal")
+        .clone();
     let mut packages = Vec::new();
-    for platform in platforms {
-        let adapter = platforms::lookup(platform)?;
-        marketing::authorized_preparation(&workspace, &experiment_id, proposal_version)?;
-        if workspace
-            .attempts
-            .iter()
-            .filter(|attempt| attempt.experiment_id.as_deref() == Some(experiment_id.as_str()))
-            .any(|attempt| {
-                attempt
-                    .supervised_draft_history
-                    .last()
-                    .is_some_and(|event| {
-                        event.state == SupervisedDraftState::Unknown
-                            && event.reconciliation_of.is_none()
-                    })
-            })
-        {
-            return Err(BusinessError::Conflict(
-                "Reconcile the unknown draft outcome before packaging another attempt".into(),
-            )
-            .into());
-        }
+    let mut new_packages = Vec::new();
+    for adapter in adapters {
+        let platform = adapter.id();
         let bundle = Bundle::build_for_proposal(&article, adapter, Some(proposal_version))?;
-        let existing = workspace.attempts.iter().find(|attempt| {
-            attempt.kind == "publish_package"
-                && attempt.experiment_id.as_deref() == Some(experiment_id.as_str())
-                && attempt.proposal_version == Some(proposal_version)
-                && attempt.publish_package.as_ref().is_some_and(|item| {
-                    item.article_id == record.id
-                        && item.platform == *platform
-                        && item.digest == bundle.digest()
-                })
-        });
-        let attempt_id = existing.map_or_else(
-            || next_id("attempt", workspace.attempts.len()),
-            |attempt| attempt.id.clone(),
-        );
-        if existing.is_none() {
-            let proposal = workspace
-                .experiments
-                .iter()
-                .find(|item| item.id == experiment_id)
-                .and_then(|item| item.proposals.last())
-                .expect("article experiment proposal");
+        // Reuse the attempt a subsequent GET will serve. Reverting an edit
+        // creates a new attempt so GET returns the requested content.
+        let existing = latest_article_attempt(&workspace, &experiment_id, article_id, platform)
+            .filter(|attempt| {
+                attempt.proposal_version == Some(proposal_version)
+                    && attempt
+                        .publish_package
+                        .as_ref()
+                        .is_some_and(|item| item.digest == bundle.digest())
+            });
+        let stored = if let Some(attempt) = existing {
+            store.get_article_package_by_attempt(&attempt.id).await?
+        } else {
+            None
+        };
+        let attempt_id = if let Some(stored) = stored {
+            stored.attempt_id
+        } else {
+            let attempt_id = next_id("attempt", workspace.attempts.len());
+            let created_at = now();
+            let required = |name: &str| {
+                bundle
+                    .file_utf8(name)
+                    .map(str::to_owned)
+                    .ok_or_else(|| io::Error::other(format!("Missing package file {name}")))
+            };
+            new_packages.push(StoredArticlePackage {
+                attempt_id: attempt_id.clone(),
+                article_id: record.id.clone(),
+                platform: platform.into(),
+                proposal_version,
+                package_digest: bundle.digest().into(),
+                manifest_json: required("manifest.json")?,
+                article_md: required("article.md")?,
+                article_html: bundle.file_utf8("article.html").map(str::to_owned),
+                checklist_md: required("checklist.md")?,
+                supervised_draft_json: bundle.file_utf8("supervised-draft.json").map(str::to_owned),
+                created_at: created_at.to_string(),
+            });
             workspace.attempts.push(Attempt {
                 id: attempt_id.clone(),
                 kind: "publish_package".into(),
                 experiment_id: Some(experiment_id.clone()),
                 proposal_version: Some(proposal_version),
-                snapshot: json!({"experiment_id": experiment_id, "proposal": proposal}),
+                snapshot: json!({
+                    "experiment_id": experiment_id,
+                    "proposal": proposal,
+                    "package_path": format!("sqlite://article_packages/{attempt_id}"),
+                }),
                 brief_markdown: "Publication package prepared for the founder.\n".into(),
                 execution_refs: vec![],
                 returns: vec![],
@@ -265,47 +270,95 @@ pub async fn package_stored_article(
                 reconciliations: vec![],
                 publish_package: Some(PackageReference {
                     article_id: record.id.clone(),
-                    platform: platform.clone(),
+                    platform: platform.into(),
                     digest: bundle.digest().into(),
                 }),
                 supervised_draft_history: vec![],
-                created_at: now(),
+                created_at,
             });
-            changed = true;
-        }
-        put_content(data_dir, &bundle.canonical)?;
+            attempt_id
+        };
         packages.push(ArticlePackaged {
-            platform: platform.clone(),
+            platform: platform.into(),
             attempt_id,
             package_digest: bundle.digest().into(),
-            supervised_draft: platforms::supervised_draft_editor_url(platform).is_some(),
+            supervised_draft: bundle.file_utf8("supervised-draft.json").is_some(),
             editor_url: platforms::supervised_draft_editor_url(platform).map(str::to_owned),
             files: [
-                Some("manifest.json"),
-                Some("article.md"),
-                (platform == "wechat_oa").then_some("article.html"),
-                Some("checklist.md"),
-                platforms::supervised_draft_editor_url(platform)
-                    .is_some()
-                    .then_some("supervised-draft.json"),
+                "manifest.json",
+                "article.md",
+                "article.html",
+                "checklist.md",
+                "supervised-draft.json",
             ]
             .into_iter()
-            .flatten()
+            .filter(|name| bundle.file_utf8(name).is_some())
             .map(str::to_owned)
             .collect(),
         });
     }
-    if changed {
-        let expected = workspace.revision;
+    if !new_packages.is_empty() {
         workspace.revision += 1;
-        store.commit_workspace(expected, &workspace).await?;
-    }
-    for platform in platforms {
-        let adapter = platforms::lookup(platform)?;
-        let bundle = Bundle::build_for_proposal(&article, adapter, Some(proposal_version))?;
-        bundle.write(&data_dir.join("packages"))?;
+        store
+            .commit_workspace_with_article_packages(expected, &workspace, &new_packages)
+            .await?;
     }
     Ok((experiment_id, workspace.revision, packages))
+}
+
+pub(crate) fn latest_article_attempt<'a>(
+    workspace: &'a Workspace,
+    experiment_id: &str,
+    article_id: &str,
+    platform: &str,
+) -> Option<&'a Attempt> {
+    workspace.attempts.iter().rev().find(|attempt| {
+        attempt.kind == "publish_package"
+            && attempt.experiment_id.as_deref() == Some(experiment_id)
+            && attempt.publish_package.as_ref().is_some_and(|package| {
+                package.article_id == article_id && package.platform == platform
+            })
+    })
+}
+
+fn parse_stored_article(record: &StoredArticle) -> Result<Article> {
+    let title = serde_json::to_string(&record.title)?;
+    let tags = serde_json::to_string(&record.tags)?;
+    let mut source = format!("---\ntitle: {title}\ntags: {tags}\n");
+    for (name, value) in [
+        ("summary", record.summary.as_deref()),
+        ("category", record.category.as_deref()),
+        ("cover", record.cover.as_deref()),
+    ] {
+        if let Some(value) = value {
+            let quoted = serde_json::to_string(value)?;
+            source.push_str(&format!("{name}: {quoted}\n"));
+        }
+    }
+    source.push_str("---\n");
+    source.push_str(&record.body_markdown);
+    Article::parse_inline(record.id.clone(), source)
+}
+
+fn authorized_package<'a>(
+    workspace: &'a Workspace,
+    experiment_id: &str,
+    proposal_version: u32,
+) -> Result<&'a Experiment> {
+    let conflict = |error| match error {
+        BusinessError::Conflict(message) => PublishError::Conflict(message),
+        other => PublishError::Business(other),
+    };
+    let experiment = marketing::authorized_preparation(workspace, experiment_id, proposal_version)
+        .map_err(conflict)?;
+    for attempt in workspace
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.experiment_id.as_deref() == Some(experiment_id))
+    {
+        marketing::ensure_draft_outcome_resolved(attempt).map_err(conflict)?;
+    }
+    Ok(experiment)
 }
 
 #[derive(Debug, Serialize)]
@@ -428,8 +481,7 @@ pub async fn package(
 ) -> Result<Packaged> {
     let adapter = platforms::lookup(request.platform)?;
     let mut workspace = store.load_workspace(LOCAL_WORKSPACE_ID).await?;
-    let experiment =
-        marketing::authorized_preparation(&workspace, request.experiment_id, request.version)?;
+    let experiment = authorized_package(&workspace, request.experiment_id, request.version)?;
     let article = match workspace
         .articles
         .iter()

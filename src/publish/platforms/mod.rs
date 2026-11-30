@@ -62,10 +62,11 @@ pub struct PlatformInfo {
 
 pub fn platform_catalog() -> Vec<PlatformInfo> {
     ADAPTERS
-        .iter()
+        .into_iter()
         .map(|adapter| {
             let id = adapter.id();
-            let supervised_draft = supervised_draft_editor_url(id).is_some();
+            let editor_url = supervised_draft_editor_url(id);
+            let supervised_draft = editor_url.is_some();
             let name = match id {
                 "zhihu" => "Zhihu",
                 "wechat_oa" => "WeChat Official Account",
@@ -87,7 +88,7 @@ pub fn platform_catalog() -> Vec<PlatformInfo> {
             PlatformInfo {
                 id,
                 name,
-                editor_url: supervised_draft_editor_url(id),
+                editor_url,
                 supervised_draft,
                 mode: if supervised_draft {
                     "supervised_draft"

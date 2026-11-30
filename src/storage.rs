@@ -43,6 +43,22 @@ pub struct StoredArticle {
     pub updated_at: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct StoredArticlePackage {
+    pub attempt_id: String,
+    pub article_id: String,
+    pub platform: String,
+    #[sqlx(try_from = "i64")]
+    pub proposal_version: u32,
+    pub package_digest: String,
+    pub manifest_json: String,
+    pub article_md: String,
+    pub article_html: Option<String>,
+    pub checklist_md: String,
+    pub supervised_draft_json: Option<String>,
+    pub created_at: String,
+}
+
 #[derive(Clone)]
 pub struct BusinessStore {
     pool: SqlitePool,
@@ -62,6 +78,29 @@ impl BusinessStore {
         sqlx::migrate!("./migrations/sqlite").run(&pool).await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS articles (id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT, body_markdown TEXT NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]', category TEXT, cover TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
             .execute(&pool).await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS article_packages (
+                attempt_id TEXT PRIMARY KEY,
+                article_id TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                proposal_version INTEGER NOT NULL,
+                package_digest TEXT NOT NULL,
+                manifest_json TEXT NOT NULL,
+                article_md TEXT NOT NULL,
+                article_html TEXT,
+                checklist_md TEXT NOT NULL,
+                supervised_draft_json TEXT,
+                created_at TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_article_packages_article_platform
+             ON article_packages (article_id, platform)",
+        )
+        .execute(&pool)
+        .await?;
         Ok(Self { pool })
     }
 
@@ -139,19 +178,73 @@ impl BusinessStore {
     }
 
     pub async fn commit_workspace(&self, expected: i64, workspace: &Workspace) -> Result<()> {
+        self.commit_workspace_with_article_packages(expected, workspace, &[])
+            .await
+    }
+
+    pub async fn commit_workspace_with_article_packages(
+        &self,
+        expected: i64,
+        workspace: &Workspace,
+        packages: &[StoredArticlePackage],
+    ) -> Result<()> {
         if workspace.revision != expected + 1 {
             return Err(StorageError::StaleRevision);
         }
         let document = serde_json::to_string(workspace)?;
-        let mut transaction = self.pool.begin().await?;
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query("UPDATE business_workspaces SET revision = ?, document = ? WHERE workspace_id = ? AND revision = ?")
-            .bind(workspace.revision).bind(document).bind(&workspace.id).bind(expected)
-            .execute(&mut *transaction).await?;
-        if result.rows_affected() != 1 {
+            .bind(workspace.revision).bind(&document).bind(&workspace.id).bind(expected)
+            .execute(&mut *tx).await?;
+        let rows_affected = if result.rows_affected() == 0 && expected == 0 && !packages.is_empty()
+        {
+            // Browser packaging can be the first write to a workspace.
+            sqlx::query("INSERT INTO business_workspaces (workspace_id, revision, document) VALUES (?, ?, ?) ON CONFLICT(workspace_id) DO NOTHING")
+                .bind(&workspace.id).bind(workspace.revision).bind(&document)
+                .execute(&mut *tx).await?.rows_affected()
+        } else {
+            result.rows_affected()
+        };
+        if rows_affected != 1 {
             return Err(StorageError::StaleRevision);
         }
-        transaction.commit().await?;
+        for package in packages {
+            sqlx::query(
+                "INSERT OR REPLACE INTO article_packages
+                 (attempt_id, article_id, platform, proposal_version, package_digest,
+                  manifest_json, article_md, article_html, checklist_md, supervised_draft_json, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&package.attempt_id)
+            .bind(&package.article_id)
+            .bind(&package.platform)
+            .bind(i64::from(package.proposal_version))
+            .bind(&package.package_digest)
+            .bind(&package.manifest_json)
+            .bind(&package.article_md)
+            .bind(&package.article_html)
+            .bind(&package.checklist_md)
+            .bind(&package.supervised_draft_json)
+            .bind(&package.created_at)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn get_article_package_by_attempt(
+        &self,
+        attempt_id: &str,
+    ) -> Result<Option<StoredArticlePackage>> {
+        Ok(sqlx::query_as::<_, StoredArticlePackage>(
+            "SELECT attempt_id, article_id, platform, proposal_version, package_digest,
+                    manifest_json, article_md, article_html, checklist_md, supervised_draft_json, created_at
+             FROM article_packages WHERE attempt_id = ?",
+        )
+        .bind(attempt_id)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     pub async fn close(&self) {

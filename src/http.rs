@@ -1,7 +1,8 @@
 use crate::{
     handoffs, marketing,
     model::{BusinessError, Mutation, Workspace},
-    storage::{BusinessStore, StorageError, StoredArticle},
+    publish::{self, PublishError},
+    storage::{BusinessStore, LOCAL_WORKSPACE_ID, StorageError, StoredArticle},
 };
 use axum::{
     Json, Router,
@@ -10,7 +11,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,7 +36,7 @@ impl AppState {
     pub fn new(store: BusinessStore, data_dir: PathBuf) -> Self {
         Self {
             store,
-            workspace_id: crate::storage::LOCAL_WORKSPACE_ID.into(),
+            workspace_id: LOCAL_WORKSPACE_ID.into(),
             data_dir,
             frontend_dir: "frontend/dist".into(),
         }
@@ -336,7 +337,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
 }
 
 async fn platforms() -> Json<Value> {
-    Json(json!({"platforms": crate::publish::platform_catalog()}))
+    Json(json!({"platforms": publish::platform_catalog()}))
 }
 
 async fn list_articles(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
@@ -491,32 +492,8 @@ async fn package_article(
         ));
     }
     let Json(input) = input.map_err(|error| ApiError(error.status(), error.body_text()))?;
-    let mut platforms = input.platforms;
-    if platforms.len() > 32 {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Choose at most 32 platforms".into(),
-        ));
-    }
-    platforms.sort();
-    platforms.dedup();
-    if platforms.is_empty()
-        || platforms
-            .iter()
-            .any(|platform| !crate::publish::is_valid_platform(platform))
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Choose one or more valid platforms".into(),
-        ));
-    }
-    let article = state
-        .store
-        .get_article(&id)
-        .await?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Article not found".into()))?;
     let (experiment_id, workspace_revision, packages) =
-        crate::publish::package_stored_article(&state.store, &state.data_dir, &article, &platforms)
+        publish::package_stored_article(&state.store, &id, &input.platforms)
             .await
             .map_err(publish_error)?;
     Ok(Json(
@@ -534,17 +511,14 @@ fn safe_article_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-fn publish_error(error: crate::publish::PublishError) -> ApiError {
+fn publish_error(error: PublishError) -> ApiError {
     match error {
-        crate::publish::PublishError::Business(crate::model::BusinessError::Conflict(message)) => {
-            ApiError(StatusCode::CONFLICT, message)
-        }
-        crate::publish::PublishError::Business(crate::model::BusinessError::Invalid(message)) => {
+        PublishError::Conflict(message) => ApiError(StatusCode::CONFLICT, message),
+        PublishError::Business(BusinessError::Invalid(message)) => {
             ApiError(StatusCode::BAD_REQUEST, message)
         }
-        crate::publish::PublishError::Business(crate::model::BusinessError::NotFound(message)) => {
-            ApiError(StatusCode::NOT_FOUND, message)
-        }
+        PublishError::Business(error) => error.into(),
+        PublishError::Storage(error) => error.into(),
         _ => ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not create publication package".into(),
@@ -562,102 +536,43 @@ async fn article_package(
             "Invalid article ID".into(),
         ));
     }
-    if !crate::publish::is_valid_platform(&platform) {
-        return Err(ApiError(StatusCode::NOT_FOUND, "Package not found".into()));
+    let not_found = || ApiError(StatusCode::NOT_FOUND, "Package not found".into());
+    if !publish::is_valid_platform(&platform) {
+        return Err(not_found());
     }
     let workspace = state
         .store
-        .read_workspace(&state.workspace_id)
+        .read_workspace(LOCAL_WORKSPACE_ID)
         .await?
-        .unwrap_or_else(|| Workspace::empty(&state.workspace_id));
+        .ok_or_else(not_found)?;
     let experiment_id = format!("exp-article-{id}");
-    let digest = workspace
-        .attempts
-        .iter()
-        .rev()
-        .find(|attempt| {
-            attempt.experiment_id.as_deref() == Some(&experiment_id)
-                && attempt
-                    .publish_package
-                    .as_ref()
-                    .is_some_and(|package| package.article_id == id && package.platform == platform)
-        })
-        .and_then(|attempt| attempt.publish_package.as_ref())
-        .map(|package| package.digest.clone())
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?;
-    if digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
-        return Err(ApiError(StatusCode::NOT_FOUND, "Package not found".into()));
-    }
-    let directory = state
-        .data_dir
-        .join("packages")
-        .join(&id)
-        .join(&platform)
-        .join(digest);
-    let read = |name: &str| read_package_file(&state.data_dir, &directory, name);
-    let manifest: Value = serde_json::from_str(
-        &read("manifest.json")
-            .map_err(|_| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?,
-    )
-    .map_err(|_| {
-        ApiError(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Package manifest is invalid".into(),
-        )
-    })?;
-    let article_md = read("article.md")
-        .map_err(|_| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?;
-    let checklist_md = read("checklist.md")
-        .map_err(|_| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?;
-    let article_html = read("article.html").ok();
-    let supervised_draft: Option<Value> = read("supervised-draft.json")
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok());
-    Ok(Json(
-        json!({"article_id": id, "platform": platform, "manifest": manifest, "article_md": article_md, "article_html": article_html, "checklist_md": checklist_md, "supervised_draft": supervised_draft}),
-    ))
-}
-
-fn read_package_file(
-    data_dir: &std::path::Path,
-    directory: &std::path::Path,
-    name: &str,
-) -> std::io::Result<String> {
-    const ALLOWED: [&str; 5] = [
-        "manifest.json",
-        "article.md",
-        "article.html",
-        "checklist.md",
-        "supervised-draft.json",
-    ];
-    if !ALLOWED.contains(&name) {
-        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
-    }
-    let path = directory.join(name);
-    let root = data_dir.join("packages");
-    let root_metadata = std::fs::symlink_metadata(&root)?;
-    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
-        return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
-    }
-    let relative = path
-        .strip_prefix(&root)
-        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    let mut current = root;
-    for component in relative.components() {
-        current.push(component);
-        let metadata = std::fs::symlink_metadata(&current)?;
-        if metadata.file_type().is_symlink() {
-            return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
-        }
-        if current == path && !metadata.is_file() {
-            return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
-        }
-    }
-    std::fs::read_to_string(path)
+    let attempt = publish::latest_article_attempt(&workspace, &experiment_id, &id, &platform)
+        .ok_or_else(not_found)?;
+    let package = state
+        .store
+        .get_article_package_by_attempt(&attempt.id)
+        .await?
+        .ok_or_else(not_found)?;
+    let manifest: Value =
+        serde_json::from_str(&package.manifest_json).map_err(StorageError::from)?;
+    let supervised_draft: Option<Value> = package
+        .supervised_draft_json
+        .as_deref()
+        .map(serde_json::from_str::<Value>)
+        .transpose()
+        .map_err(StorageError::from)?;
+    Ok(Json(json!({
+        "article_id": package.article_id,
+        "platform": package.platform,
+        "attempt_id": package.attempt_id,
+        "proposal_version": package.proposal_version,
+        "package_digest": package.package_digest,
+        "manifest": manifest,
+        "article_md": package.article_md,
+        "article_html": package.article_html,
+        "checklist_md": package.checklist_md,
+        "supervised_draft": supervised_draft,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -673,10 +588,10 @@ async fn publish_status(
 ) -> Result<Json<Value>, ApiError> {
     let workspace = state
         .store
-        .read_workspace(&state.workspace_id)
+        .read_workspace(LOCAL_WORKSPACE_ID)
         .await?
-        .unwrap_or_else(|| Workspace::empty(&state.workspace_id));
-    let items = crate::publish::status_filtered(
+        .unwrap_or_else(|| Workspace::empty(LOCAL_WORKSPACE_ID));
+    let items = publish::status_filtered(
         &workspace,
         query.experiment.as_deref(),
         query.attempt.as_deref(),

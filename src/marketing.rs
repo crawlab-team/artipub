@@ -159,7 +159,7 @@ fn authorized_draft_attempt(
     Ok(index)
 }
 
-fn ensure_draft_outcome_resolved(attempt: &Attempt) -> Result<()> {
+pub(crate) fn ensure_draft_outcome_resolved(attempt: &Attempt) -> Result<()> {
     if attempt
         .supervised_draft_history
         .last()
