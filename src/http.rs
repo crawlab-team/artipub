@@ -337,8 +337,24 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(json!({"application": "kirzner", "backend": state.store.backend()}))
 }
 
-async fn platforms() -> Json<Value> {
-    Json(json!({"platforms": publish::platform_catalog()}))
+#[derive(Deserialize)]
+struct PlatformsQuery {
+    content_kind: Option<String>,
+}
+
+async fn platforms(Query(query): Query<PlatformsQuery>) -> Result<Json<Value>, ApiError> {
+    let mut catalog = publish::platform_catalog();
+    match query.content_kind.as_deref().unwrap_or("article") {
+        kind @ ("article" | "video") => catalog.retain(|platform| platform.content_kind == kind),
+        "all" => {}
+        _ => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "content_kind must be article, video, or all".into(),
+            ));
+        }
+    }
+    Ok(Json(json!({"platforms": catalog})))
 }
 
 async fn list_articles(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
@@ -538,7 +554,7 @@ async fn article_package(
         ));
     }
     let not_found = || ApiError(StatusCode::NOT_FOUND, "Package not found".into());
-    if !publish::is_valid_platform(&platform) {
+    if !publish::is_article_platform(&platform) {
         return Err(not_found());
     }
     let workspace = state

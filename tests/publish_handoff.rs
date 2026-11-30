@@ -275,6 +275,25 @@ impl Fixture {
         ])
     }
 
+    fn video_package(&self, video: &Path, out: &Path, extra: &[&OsStr]) -> Output {
+        let mut args = vec![
+            OsStr::new("publish"),
+            OsStr::new("video-package"),
+            OsStr::new("--experiment"),
+            OsStr::new("experiment-1"),
+            OsStr::new("--version"),
+            OsStr::new("1"),
+            OsStr::new("--platform"),
+            OsStr::new("wechat_channels"),
+            OsStr::new("--video"),
+            video.as_os_str(),
+            OsStr::new("--out"),
+            out.as_os_str(),
+        ];
+        args.extend_from_slice(extra);
+        self.cli(&args)
+    }
+
     fn record(&self, version: &str, digest: &str, url: &str) -> Output {
         let args = [
             "publish",
@@ -394,6 +413,350 @@ async fn assert_cli_status(fixture: &Fixture, expected: &str, attempt_id: &str) 
     let after = fixture.store.load_workspace("local").await.unwrap();
     assert_eq!(after, before);
     value
+}
+
+const SYNTHETIC_MP4_FTYP: &[u8] = b"\0\0\0\x10ftypisom\0\0\0\0";
+const SYNTHETIC_MOV_FTYP: &[u8] = b"\0\0\0\x10ftypqt  \0\0\0\0";
+const SYNTHETIC_PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+#[tokio::test]
+async fn wechat_channels_video_package_and_supervised_draft_lifecycle() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    let video = fixture.dir.0.join("synthetic.MP4");
+    let mut video_bytes = vec![0x5a; 65_537];
+    video_bytes[..SYNTHETIC_MP4_FTYP.len()].copy_from_slice(SYNTHETIC_MP4_FTYP);
+    fs::write(&video, &video_bytes).unwrap();
+    let cover = fixture.dir.0.join("synthetic.PNG");
+    fs::write(&cover, SYNTHETIC_PNG).unwrap();
+    let args = [
+        OsStr::new("--title"),
+        OsStr::new("Synthetic walkthrough"),
+        OsStr::new("--description"),
+        OsStr::new("Synthetic video metadata"),
+        OsStr::new("--tags"),
+        OsStr::new(" demo,  walkthrough "),
+        OsStr::new("--cover"),
+        cover.as_os_str(),
+    ];
+    let out = fixture.dir.0.join("video packages");
+    let fields = stdout(fixture.video_package(&video, &out, &args));
+    let mut fields = fields.trim().splitn(3, ' ');
+    let attempt_id = fields.next().unwrap();
+    let digest = fields.next().unwrap();
+    let package = Path::new(fields.next().unwrap());
+    let video_sha256 = format!("{:x}", Sha256::digest(&video_bytes));
+    let video_id = format!("video-{video_sha256}");
+    assert_eq!(package, out.join(&video_id).join("wechat_channels"));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(package.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest,
+        serde_json::json!({
+            "content_kind": "video",
+            "platform": "wechat_channels",
+            "video_id": video_id,
+            "title": "Synthetic walkthrough",
+            "description": "Synthetic video metadata",
+            "tags": ["demo", "walkthrough"],
+            "video": {
+                "file_name": "synthetic.MP4",
+                "size_bytes": video_bytes.len(),
+                "sha256": video_sha256,
+                "extension": "mp4"
+            },
+            "cover": "assets/001-cover.png",
+            "proposal_version": 1
+        })
+    );
+    assert_eq!(
+        fs::read(package.join("assets/001-cover.png")).unwrap(),
+        SYNTHETIC_PNG
+    );
+    assert_eq!(fs::read_dir(package).unwrap().count(), 4);
+    assert_eq!(fs::read_dir(package.join("assets")).unwrap().count(), 1);
+    let contract: Value =
+        serde_json::from_slice(&fs::read(package.join("supervised-draft.json")).unwrap()).unwrap();
+    assert_eq!(contract["content_kind"], "video");
+    assert_eq!(contract["explicit_draft_action"], true);
+    assert_eq!(contract["auto_submit"], false);
+    assert_eq!(contract["scheduling_supported"], false);
+    assert_eq!(contract["confirmed_public_requires_operator"], true);
+    assert_eq!(contract["package_digest"], digest);
+    assert_eq!(contract["expected_title"], "Synthetic walkthrough");
+    assert_eq!(
+        contract["editor_url"],
+        "https://channels.weixin.qq.com/platform/post/create"
+    );
+    let checklist = fs::read_to_string(package.join("checklist.md")).unwrap();
+    for phrase in [
+        "kirzner publish prepare",
+        "kirzner publish verify-draft",
+        "kirzner publish unknown",
+        "kirzner publish record",
+        "populated_conflict",
+        "prepared_in_editor",
+        "confirmed_public",
+        "Save Draft",
+        "Live persistence is unverified",
+    ] {
+        assert!(checklist.contains(phrase), "{phrase}");
+    }
+
+    let before = fixture.store.load_workspace("local").await.unwrap();
+    assert!(before.articles.is_empty());
+    let repeated = stdout(fixture.video_package(&video, &out, &args));
+    assert_eq!(
+        repeated.trim(),
+        format!("{attempt_id} {digest} {}", package.display())
+    );
+    let second_out = fixture.dir.0.join("other");
+    let repeated = stdout(fixture.video_package(&video, &second_out, &args));
+    let second = second_out.join(&video_id).join("wechat_channels");
+    assert_eq!(
+        repeated.trim(),
+        format!("{attempt_id} {digest} {}", second.display())
+    );
+    for file in [
+        "manifest.json",
+        "checklist.md",
+        "supervised-draft.json",
+        "assets/001-cover.png",
+    ] {
+        assert_eq!(
+            fs::read(package.join(file)).unwrap(),
+            fs::read(second.join(file)).unwrap()
+        );
+    }
+    assert_eq!(fixture.store.load_workspace("local").await.unwrap(), before);
+
+    let public_url = "https://example.com/synthetic-published-video";
+    assert_video_package_error(
+        fixture.record("1", digest, public_url),
+        "requires a verified_draft",
+    );
+    stdout(fixture.prepare_draft(attempt_id, "1", digest));
+    assert_cli_status(&fixture, "prepared_in_editor", attempt_id).await;
+
+    let app = kirzner::router(
+        kirzner::AppState::new(fixture.store.clone(), fixture.dir.0.clone()),
+        fixture.dir.0.join("frontend"),
+    );
+    let record_http = || {
+        tower::ServiceExt::oneshot(
+            app.clone(),
+            Request::builder()
+                .method("POST")
+                .uri("/api/publish/record")
+                .header("Host", "127.0.0.1:4317")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "experiment_id": "experiment-1",
+                        "version": 1,
+                        "package_digest": digest,
+                        "url": public_url,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let prepared = fixture.store.load_workspace("local").await.unwrap();
+    let response = record_http().await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    assert_eq!(
+        fixture.store.load_workspace("local").await.unwrap(),
+        prepared
+    );
+
+    stdout(fixture.verify_draft(attempt_id, "1", digest));
+    assert_cli_status(&fixture, "verified_draft", attempt_id).await;
+    let verified = fixture.store.load_workspace("local").await.unwrap();
+    assert!(verified.experiments[0].actions.is_empty());
+    let response = record_http().await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    stdout(fixture.record("1", digest, public_url));
+    let status = assert_cli_status(&fixture, "confirmed_public", attempt_id).await;
+    let item = &status["attempts"][0];
+    assert_eq!(item["platform"], "wechat_channels");
+    assert_eq!(item["video_id"], video_id);
+    assert!(item["article_id"].is_null());
+    assert_eq!(item["package_digest"], digest);
+    assert_eq!(item["public_url"], public_url);
+
+    let response = tower::ServiceExt::oneshot(
+        app,
+        Request::builder()
+            .uri("/api/publish/status?platform=wechat_channels")
+            .header("Host", "127.0.0.1:4317")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(response.status().is_success());
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let status: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status["items"], serde_json::json!([item]));
+}
+
+fn assert_video_package_error(output: Output, expected: &str) {
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains(expected), "{error}");
+}
+
+#[tokio::test]
+async fn video_packaging_requires_approval_valid_media_and_a_resolved_draft() {
+    let fixture = Fixture::new().await;
+    let video = fixture.dir.0.join("synthetic.MOV");
+    let unsupported = fixture.dir.0.join("synthetic.avi");
+    let empty = fixture.dir.0.join("empty.mp4");
+    fs::write(&video, SYNTHETIC_MOV_FTYP).unwrap();
+    fs::write(&unsupported, b"synthetic video").unwrap();
+    fs::write(&empty, []).unwrap();
+    let out = fixture.dir.0.join("out");
+    let required = ["--title", "Synthetic"].map(OsStr::new);
+    assert_video_package_error(
+        fixture.video_package(&video, &out, &required),
+        "no current founder approval",
+    );
+
+    fixture.decide(1, true).await;
+    let before_invalid = fixture.store.load_workspace("local").await.unwrap();
+    let article = source(&fixture.dir.0, "---\ntitle: Synthetic\n---\nBody\n");
+    assert_video_package_error(
+        fixture.package_for("wechat_channels", "1", article.as_os_str(), &out),
+        "is video-only; use `kirzner publish video-package`",
+    );
+    assert_video_package_error(
+        fixture.video_package(&unsupported, &out, &required),
+        "Unsupported file extension",
+    );
+    assert_video_package_error(
+        fixture.video_package(&empty, &out, &required),
+        "Expected a non-empty regular file",
+    );
+    let fake_video = fixture.dir.0.join("fake.mp4");
+    for bytes in [
+        &b"plain text masquerading as video"[..],
+        b"\0\0\0\x20ftypisom\0\0\0\0",
+        b"\0\0\0\0ftypisom\0\0\0\0",
+    ] {
+        fs::write(&fake_video, bytes).unwrap();
+        assert_video_package_error(
+            fixture.video_package(&fake_video, &out, &required),
+            "valid MP4 or MOV ftyp box",
+        );
+    }
+    let oversized_video = fixture.dir.0.join("oversized.mp4");
+    fs::write(&oversized_video, SYNTHETIC_MP4_FTYP).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&oversized_video)
+        .unwrap()
+        .set_len(2 * 1024 * 1024 * 1024 + 1)
+        .unwrap();
+    assert_video_package_error(
+        fixture.video_package(&oversized_video, &out, &required),
+        "Video may be at most 2 GiB",
+    );
+    assert_video_package_error(
+        fixture.video_package(&video, &out, &["--title", " "].map(OsStr::new)),
+        "Video title must have 1 to 100",
+    );
+    assert_video_package_error(
+        fixture.video_package(
+            &video,
+            &out,
+            &["--title", "Synthetic", "--tags", "demo, "].map(OsStr::new),
+        ),
+        "at most 10 non-empty tags",
+    );
+    let oversized_cover = fixture.dir.0.join("oversized.png");
+    fs::File::create(&oversized_cover)
+        .unwrap()
+        .set_len(10 * 1024 * 1024 + 1)
+        .unwrap();
+    assert_video_package_error(
+        fixture.video_package(
+            &video,
+            &out,
+            &[
+                required[0],
+                required[1],
+                OsStr::new("--cover"),
+                oversized_cover.as_os_str(),
+            ],
+        ),
+        "Cover image may be at most 10 MiB",
+    );
+    let fake_cover = fixture.dir.0.join("fake.png");
+    fs::write(&fake_cover, b"plain text masquerading as a cover").unwrap();
+    assert_video_package_error(
+        fixture.video_package(
+            &video,
+            &out,
+            &[
+                required[0],
+                required[1],
+                OsStr::new("--cover"),
+                fake_cover.as_os_str(),
+            ],
+        ),
+        "Cover image signature does not match .png",
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let cover = fixture.dir.0.join("synthetic.png");
+        fs::write(&cover, SYNTHETIC_PNG).unwrap();
+        let video_link = fixture.dir.0.join("link.mp4");
+        let cover_link = fixture.dir.0.join("link.png");
+        symlink(&video, &video_link).unwrap();
+        symlink(&cover, &cover_link).unwrap();
+        assert_video_package_error(
+            fixture.video_package(&video_link, &out, &required),
+            "Expected a regular file without a symlink",
+        );
+        assert_video_package_error(
+            fixture.video_package(
+                &video,
+                &out,
+                &[
+                    required[0],
+                    required[1],
+                    OsStr::new("--cover"),
+                    cover_link.as_os_str(),
+                ],
+            ),
+            "Expected a regular file without a symlink",
+        );
+    }
+    assert!(!out.exists());
+    assert_eq!(
+        fixture.store.load_workspace("local").await.unwrap(),
+        before_invalid
+    );
+    assert!(!fixture.dir.0.join("files").exists());
+
+    let fields = stdout(fixture.video_package(&video, &out, &required));
+    let mut fields = fields.trim().splitn(3, ' ');
+    let attempt_id = fields.next().unwrap();
+    let digest = fields.next().unwrap();
+    let package = Path::new(fields.next().unwrap());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(package.join("manifest.json")).unwrap()).unwrap();
+    assert!(manifest["cover"].is_null());
+    assert!(manifest["description"].is_null());
+    assert_eq!(manifest["tags"], serde_json::json!([]));
+    assert_eq!(manifest["video"]["extension"], "mov");
+    stdout(fixture.unknown_draft(attempt_id, "1", digest));
+    let status = assert_cli_status(&fixture, "unknown", attempt_id).await;
+    assert_eq!(status["attempts"][0]["unresolved_unknown"], true);
+    assert_video_package_error(fixture.video_package(&video, &out, &required), "unknown");
 }
 
 #[tokio::test]
