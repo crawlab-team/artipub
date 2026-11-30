@@ -193,7 +193,58 @@ pub struct Attempt {
     pub reconciliations: Vec<Reconciliation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publish_package: Option<PackageReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supervised_draft_history: Vec<SupervisedDraftEvent>,
     pub created_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SupervisedDraftState {
+    PreparedInEditor,
+    VerifiedDraft,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftEvidenceKind {
+    Synthetic,
+    OperatorLive,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum OverwriteCheck {
+    Empty,
+    MatchingDigest,
+    PopulatedConflict,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SupervisedDraftEvent {
+    pub id: String,
+    pub state: SupervisedDraftState,
+    pub recorded_at: u64,
+    pub proposal_version: u32,
+    pub package_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_url: Option<String>,
+    pub evidence_kind: DraftEvidenceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite_check: Option<OverwriteCheck>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "reconciliation_note"
+    )]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readback_evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciliation_of: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -390,6 +441,36 @@ pub enum Command {
         reference: String,
         note: String,
         self_prepared: bool,
+    },
+    PrepareDraft {
+        attempt_id: String,
+        version: u32,
+        package_digest: String,
+        evidence_kind: DraftEvidenceKind,
+        overwrite_check: OverwriteCheck,
+        evidence: String,
+    },
+    VerifyDraft {
+        attempt_id: String,
+        version: u32,
+        package_digest: String,
+        draft_id: String,
+        draft_url: Option<String>,
+        readback_digest: String,
+        evidence_kind: DraftEvidenceKind,
+    },
+    UnknownDraft {
+        attempt_id: String,
+        version: u32,
+        package_digest: String,
+        evidence_kind: DraftEvidenceKind,
+        reason: String,
+    },
+    ReconcileDraft {
+        attempt_id: String,
+        note: String,
+        readback_evidence: String,
+        evidence_kind: DraftEvidenceKind,
     },
     RecordHistoricalAction {
         experiment_id: String,

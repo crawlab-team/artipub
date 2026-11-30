@@ -170,6 +170,7 @@ pub async fn package(
                 platform: request.platform.into(),
                 digest: bundle.digest().into(),
             }),
+            supervised_draft_history: vec![],
             created_at: now(),
         };
         save_article(&mut workspace, data_dir, &article)?;
@@ -240,6 +241,15 @@ pub async fn record(
     Ok(action)
 }
 
+pub async fn transition_draft(store: &BusinessStore, command: Command) -> Result<()> {
+    let mut workspace = store.load_workspace(LOCAL_WORKSPACE_ID).await?;
+    let applied = marketing::apply(&mut workspace, command)?;
+    if applied.changed {
+        commit(store, &mut workspace).await?;
+    }
+    Ok(())
+}
+
 fn package_attempt<'a>(
     workspace: &'a Workspace,
     experiment_id: &str,
@@ -297,7 +307,7 @@ fn read_content(data_dir: &Path, digest: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn is_digest(value: &str) -> bool {
+pub(crate) fn is_digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
@@ -311,7 +321,7 @@ async fn commit(store: &BusinessStore, workspace: &mut Workspace) -> Result<()> 
     Ok(())
 }
 
-fn https_url(url: &str) -> bool {
+pub(crate) fn https_url(url: &str) -> bool {
     if !url.starts_with("https://")
         || !url
             .bytes()

@@ -58,7 +58,8 @@ and its `publish_package` reference (`article_id`, `platform`, `digest`). Add
 an optional, append-only lifecycle history to that record, containing state,
 proposal version, package digest, timestamp, and only the evidence appropriate
 to the state (for example, editor-preparation evidence, remote draft ID and
-read-back match, or operator-supplied public URL). Preserve older serialized
+read-back match, or operator-supplied public URL). Optional operator text uses
+the event's `note` field. Preserve older serialized
 workspace documents with an absent history default. Do not add a second draft
 or publication table: SQLite currently stores the aggregate in
 `business_workspaces`; the same JSON aggregate and migration-free field
@@ -70,15 +71,27 @@ The current CLI exposes `article import`, `publish package`, and
 `publish record`. Extend it with explicit transitions, for example:
 
 ```text
-kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> --evidence <text>
-kirzner publish verify-draft --attempt <id> --version <n> --package-digest <sha256> --draft-id <id> --readback-digest <sha256>
-kirzner publish unknown --attempt <id> --version <n> --package-digest <sha256> --reason <text>
+kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> \
+  --overwrite-check <empty|matching_digest|populated_conflict> \
+  --evidence-kind <synthetic|operator_live> --evidence <text>
+kirzner publish verify-draft --attempt <id> --version <n> --package-digest <sha256> \
+  --draft-id <id> [--draft-url <https-url>] --readback-digest <sha256> --evidence-kind <synthetic|operator_live>
+kirzner publish unknown --attempt <id> --version <n> --package-digest <sha256> \
+  --evidence-kind <synthetic|operator_live> --reason <text>
+kirzner publish reconcile-draft --attempt <id> --evidence-kind <synthetic|operator_live> \
+  --note <text> --readback-evidence <text>
 kirzner publish record --experiment <id> --version <n> --package-digest <sha256> --url <https-url>
 ```
 
-Names and evidence flags are an implementation contract to refine in Milestone
-2. Each command validates attempt/version/digest and current approval, appends
-one record, and is idempotent for an identical record. `record` remains
+`prepare`, `verify-draft`, and `unknown` validate attempt/version/digest
+and current approval. `prepare` requires an explicit overwrite check and
+refuses `populated_conflict`; `verify-draft` requires matching read-back
+digest and a draft ID. `unknown` blocks further preparation or verification
+until `reconcile-draft` records an operator note and read-back evidence. These
+events are append-only on the package attempt, and identical CLI or workspace
+API mutations are idempotent. The HTTP API accepts the same transitions as
+`type: "prepare_draft"`, `"verify_draft"`, `"unknown_draft"`, and
+`"reconcile_draft"` workspace mutations. `record` remains
 operator-supplied HTTPS evidence; it must not imply that Kirzner visited or
 verified the URL. An ambiguous transition enters `unknown`; resolution requires
 explicit operator reconciliation before preparation can continue.
