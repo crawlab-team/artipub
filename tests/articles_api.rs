@@ -142,7 +142,7 @@ async fn article_crud_platform_catalog_and_spa_routes() {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(route)
+                    .uri(route.as_str())
                     .header("Host", "127.0.0.1:4317")
                     .body(Body::empty())
                     .unwrap(),

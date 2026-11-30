@@ -103,14 +103,14 @@ impl BusinessStore {
     }
 
     pub async fn list_articles(&self) -> Result<Vec<StoredArticle>> {
-        let rows = sqlx::query_as::<_, (String, String, Option<String>, String, String, Option<String>, Option<String>, String, String)>(
+        let rows = sqlx::query_as::<_, ArticleRow>(
             "SELECT id, title, summary, body_markdown, tags_json, category, cover, created_at, updated_at FROM articles ORDER BY updated_at DESC, id ASC",
         ).fetch_all(&self.pool).await?;
         rows.into_iter().map(article_from_row).collect()
     }
 
     pub async fn get_article(&self, id: &str) -> Result<Option<StoredArticle>> {
-        let row = sqlx::query_as::<_, (String, String, Option<String>, String, String, Option<String>, Option<String>, String, String)>(
+        let row = sqlx::query_as::<_, ArticleRow>(
             "SELECT id, title, summary, body_markdown, tags_json, category, cover, created_at, updated_at FROM articles WHERE id = ?",
         ).bind(id).fetch_optional(&self.pool).await?;
         row.map(article_from_row).transpose()
