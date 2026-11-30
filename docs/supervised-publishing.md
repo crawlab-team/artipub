@@ -138,5 +138,8 @@ ambiguous outcomes. Synthetic fixtures do not establish live platform
 behavior. Any owner-approved live check is reported separately with its exact
 account and steps; unverified behavior stays labeled unverified.
 
+The validation boundary and draft-only owner-approved live check runbook are
+maintained in [validation.md](validation.md).
+
 If the schedule requires a cut, deliver Zhihu end to end first, then WeChat OA.
 This keeps Milestones 2–4 independently shippable by 2026-12-06.
