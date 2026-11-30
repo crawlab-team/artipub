@@ -215,32 +215,38 @@ pub async fn package_stored_article(
         .ok_or_else(|| PublishError::Conflict("Article experiment has no current proposal".into()))?
         .clone();
     let mut prepared = Vec::new();
+    let mut replaces_current = false;
     for adapter in adapters {
         let bundle = Bundle::build_for_proposal(&article, adapter, Some(proposal.version))?;
         // Reuse the attempt a subsequent GET will serve. Reverting an edit
         // creates a new attempt so GET returns the requested content.
         let existing = latest_article_attempt(&workspace, &experiment_id, article_id, adapter.id())
-            .filter(|attempt| {
-                attempt.proposal_version == Some(proposal.version)
-                    && attempt
-                        .publish_package
-                        .as_ref()
-                        .is_some_and(|item| item.digest == bundle.digest())
-            });
-        let stored = if let Some(attempt) = existing {
-            store.get_article_package_by_attempt(&attempt.id).await?
-        } else {
-            None
+            .filter(|attempt| attempt.proposal_version == Some(proposal.version));
+        let stored = match existing {
+            Some(attempt)
+                if attempt
+                    .publish_package
+                    .as_ref()
+                    .is_some_and(|item| item.digest == bundle.digest()) =>
+            {
+                store.get_article_package_by_attempt(&attempt.id).await?
+            }
+            Some(_) => {
+                replaces_current = true;
+                None
+            }
+            None => None,
         };
         prepared.push((adapter, bundle, stored));
     }
-    let needs_new_version = prepared.iter().any(|(_, _, stored)| stored.is_none())
-        && experiment
-            .decisions
-            .iter()
-            .any(|decision| decision.version == proposal.version);
+    let needs_new_version = replaces_current
+        || (prepared.iter().any(|(_, _, stored)| stored.is_none())
+            && experiment
+                .decisions
+                .iter()
+                .any(|decision| decision.version == proposal.version));
     if needs_new_version {
-        // A decision applies only to packages prepared for that version.
+        // Keep each version tied to the package content the owner can review.
         proposal.version += 1;
         proposal.created_at = now();
         workspace.experiments[experiment_index]

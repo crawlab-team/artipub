@@ -40,7 +40,7 @@ async fn send(
     value: Option<Value>,
     origin: Option<&str>,
 ) -> (StatusCode, Value) {
-    send_with_bearer(app, method, uri, value, origin, None).await
+    send_with_authorization(app, method, uri, value, origin, None).await
 }
 
 async fn send_with_bearer(
@@ -51,6 +51,18 @@ async fn send_with_bearer(
     origin: Option<&str>,
     bearer: Option<&str>,
 ) -> (StatusCode, Value) {
+    let authorization = bearer.map(|bearer| format!("Bearer {bearer}"));
+    send_with_authorization(app, method, uri, value, origin, authorization.as_deref()).await
+}
+
+async fn send_with_authorization(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    value: Option<Value>,
+    origin: Option<&str>,
+    authorization: Option<&str>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
@@ -58,8 +70,8 @@ async fn send_with_bearer(
     if let Some(origin) = origin {
         builder = builder.header("Origin", origin);
     }
-    if let Some(bearer) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+    if let Some(authorization) = authorization {
+        builder = builder.header(header::AUTHORIZATION, authorization);
     }
     if value.is_some() {
         builder = builder.header("Content-Type", "application/json");
@@ -588,6 +600,28 @@ async fn agent_packages_need_explicit_owner_approval_before_draft_or_publication
             send_with_bearer(&app, method, path, value, origin, Some(agent.as_str())).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
     }
+    for command in [
+        json!({"type":"decide_opportunity", "opportunity_id":"opportunity-1", "disposition":"choose", "reason":"Synthetic decision"}),
+        json!({"type":"adopt_learning", "experiment_id":experiment["id"], "observation_id":"observation-1"}),
+        json!({"type":"review_return", "attempt_id":draft["attempt_id"], "return_id":"return-1",
+            "accepted":true, "note":"Synthetic review"}),
+    ] {
+        let (status, response) = send_with_bearer(
+            &app,
+            "POST",
+            "/api/workspace",
+            Some(json!({"expected_revision":pending["revision"], "command":command})),
+            origin,
+            Some(agent.as_str()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{}: {response}",
+            command["type"]
+        );
+    }
     for (method, path) in [
         ("POST", "/api/articles"),
         ("PUT", article_path.as_str()),
@@ -602,16 +636,22 @@ async fn agent_packages_need_explicit_owner_approval_before_draft_or_publication
             send_with_bearer(&app, method, path, None, origin, Some(monitor.as_str())).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
     }
-    let (status, _) = send_with_bearer(
-        &app,
-        "POST",
-        "/api/workspace",
-        Some(approval_request.clone()),
-        origin,
-        Some("kz_owner_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    for authorization in [
+        "Bearer kz_owner_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "Basic abc",
+        "Bearer",
+    ] {
+        let (status, _) = send_with_authorization(
+            &app,
+            "POST",
+            "/api/workspace",
+            Some(approval_request.clone()),
+            origin,
+            Some(authorization),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{authorization}");
+    }
     assert_eq!(
         send(&app, "GET", "/api/workspace", None, None).await.1,
         pending
@@ -748,6 +788,140 @@ async fn agent_packages_need_explicit_owner_approval_before_draft_or_publication
             .unwrap()
             .contains("no current founder approval")
     );
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn approving_a_repackaged_article_does_not_unlock_the_superseded_package() {
+    let (app, directory, store) = setup().await;
+    let database = store.credential_database();
+    let agent = database
+        .issue_token(Scope::Agent, "test-agent", &[])
+        .await
+        .unwrap();
+    let owner = database
+        .issue_token(Scope::Owner, "test-owner", &[])
+        .await
+        .unwrap();
+    let agent = Some(agent.as_str());
+    let owner = Some(owner.as_str());
+    let origin = Some("http://127.0.0.1:4317");
+    let (status, article) = send_with_bearer(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Synthetic article","body_markdown":"First body"})),
+        origin,
+        agent,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let article_path = format!("/api/articles/{}", article["id"].as_str().unwrap());
+    let package_path = format!("{article_path}/package");
+    let selection = json!({"platforms":["zhihu"]});
+    let (status, first) = send_with_bearer(
+        &app,
+        "POST",
+        &package_path,
+        Some(selection.clone()),
+        origin,
+        agent,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, updated) = send_with_bearer(
+        &app,
+        "PUT",
+        &article_path,
+        Some(json!({"title":"Synthetic article","body_markdown":"Updated body"})),
+        origin,
+        agent,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, second) =
+        send_with_bearer(&app, "POST", &package_path, Some(selection), origin, agent).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(first["experiment_id"], second["experiment_id"]);
+    let old_package = &first["packages"][0];
+    let current_package = &second["packages"][0];
+    assert_ne!(
+        old_package["package_digest"],
+        current_package["package_digest"]
+    );
+    let (_, pending) = send(&app, "GET", "/api/workspace", None, None).await;
+    assert_eq!(pending["experiments"][0]["proposals"][1]["version"], 2);
+    assert_eq!(pending["experiments"][0]["decisions"], json!([]));
+    assert_eq!(pending["attempts"][0]["proposal_version"], 1);
+    assert_eq!(pending["attempts"][1]["proposal_version"], 2);
+
+    let (status, approved) = send_with_bearer(
+        &app,
+        "POST",
+        "/api/workspace",
+        Some(approval(&second, 2)),
+        origin,
+        owner,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    let mut revision = approved["workspace"]["revision"].as_i64().unwrap();
+    for (version, package, expected) in [
+        (1, old_package, StatusCode::CONFLICT),
+        (2, current_package, StatusCode::OK),
+    ] {
+        let attempt = &package["attempt_id"];
+        let digest = &package["package_digest"];
+        for command in [
+            json!({"type":"prepare_draft", "attempt_id":attempt, "version":version, "package_digest":digest,
+                "evidence_kind":"synthetic", "overwrite_check":"empty", "evidence":"Synthetic editor preparation"}),
+            json!({"type":"verify_draft", "attempt_id":attempt, "version":version, "package_digest":digest,
+                "evidence_kind":"synthetic", "draft_id":"synthetic-draft", "readback_digest":digest}),
+        ] {
+            let (status, response) = send_with_bearer(
+                &app,
+                "POST",
+                "/api/workspace",
+                Some(json!({"expected_revision":revision, "command":command})),
+                origin,
+                agent,
+            )
+            .await;
+            assert_eq!(
+                status, expected,
+                "proposal v{version}, {}: {response}",
+                command["type"]
+            );
+            if status == StatusCode::OK {
+                revision = response["workspace"]["revision"].as_i64().unwrap();
+            } else {
+                assert!(
+                    response["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("proposal changed")
+                );
+            }
+        }
+        let (status, response) = send_with_bearer(
+            &app, "POST", "/api/publish/record",
+            Some(json!({"experiment_id":second["experiment_id"], "version":version, "package_digest":digest,
+                "url":"https://example.com/synthetic-publication"})),
+            origin, owner,
+        ).await;
+        assert_eq!(status, expected, "proposal v{version}: {response}");
+        if status == StatusCode::OK {
+            assert_eq!(&response["action"]["publish_attempt_id"], attempt);
+        } else {
+            assert!(
+                response["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("proposal changed")
+            );
+        }
+    }
     store.close().await;
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -933,6 +1107,7 @@ async fn package_reads_follow_committed_digest_and_failed_requests_stay_hidden()
     assert_eq!(fetched.0, StatusCode::OK);
     assert_eq!(fetched.1["article_md"], "updated");
     assert_eq!(fetched.1["attempt_id"], second_package["attempt_id"]);
+    assert_eq!(fetched.1["proposal_version"], 2);
     assert!(fetched.1["supervised_draft"].is_null());
 
     let article_uri = format!("/api/articles/{id}");
@@ -970,11 +1145,12 @@ async fn package_reads_follow_committed_digest_and_failed_requests_stay_hidden()
     );
     assert_eq!(fetched["package_digest"], first_package["package_digest"]);
     assert_ne!(fetched["attempt_id"], first_package["attempt_id"]);
-    approve_package(&app, &repackaged, 1).await;
+    assert_eq!(fetched["proposal_version"], 3);
+    approve_package(&app, &repackaged, 3).await;
     let action = kirzner::publish::record(
         &store,
         &experiment_id,
-        1,
+        3,
         first_package["package_digest"].as_str().unwrap(),
         "https://example.com/article",
     )
