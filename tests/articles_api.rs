@@ -231,6 +231,7 @@ async fn article_crud_platform_catalog_and_spa_routes() {
         "/articles/new",
         "/publishing",
         "/platforms",
+        "/credentials",
     ]
     .into_iter()
     .map(str::to_owned)

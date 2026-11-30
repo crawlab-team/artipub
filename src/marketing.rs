@@ -1020,6 +1020,70 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                 return Ok(unchanged());
             }
         }
+        Command::ReviewDraft {
+            attempt_id,
+            event_id,
+            choice,
+            note,
+        } => {
+            let (index, attempt) = workspace
+                .attempts
+                .iter()
+                .enumerate()
+                .find(|(_, attempt)| attempt.id == attempt_id && attempt.kind == "publish_package")
+                .ok_or_else(|| BusinessError::NotFound("Publication attempt not found".into()))?;
+            let readback = choice == DraftReviewChoice::RequestReadback;
+            let event = attempt
+                .supervised_draft_history
+                .last()
+                .filter(|event| {
+                    event.id == event_id
+                        && if readback {
+                            event.state == SupervisedDraftState::Unknown
+                                && event.reconciliation_of.is_none()
+                        } else {
+                            event.state == SupervisedDraftState::VerifiedDraft
+                        }
+                })
+                .ok_or_else(|| BusinessError::Conflict("The draft evidence changed".into()))?;
+            if !readback {
+                authorized_draft_attempt(
+                    workspace,
+                    &attempt_id,
+                    event.proposal_version,
+                    &event.package_digest,
+                )?;
+                let package = attempt.publish_package.as_ref().expect("validated package");
+                let superseded = workspace.attempts[index + 1..].iter().any(|later| {
+                    later.experiment_id == attempt.experiment_id
+                        && later.publish_package.as_ref().is_some_and(|candidate| {
+                            candidate.content == package.content
+                                && candidate.platform == package.platform
+                        })
+                });
+                let published = workspace.experiments.iter().any(|experiment| {
+                    experiment.actions.iter().any(|action| {
+                        action.publish_attempt_id.as_deref() == Some(attempt_id.as_str())
+                    })
+                });
+                if superseded || published {
+                    return Err(BusinessError::Conflict(
+                        "The reviewed package was superseded or already published".into(),
+                    ));
+                }
+            }
+            if attempt.draft_reviews.last().is_some_and(|review| {
+                review.event_id == event_id && review.choice == choice && review.note == note
+            }) {
+                return Ok(unchanged());
+            }
+            workspace.attempts[index].draft_reviews.push(DraftReview {
+                event_id,
+                choice,
+                note,
+                recorded_at: now(),
+            });
+        }
         Command::RecordAction {
             experiment_id,
             version,

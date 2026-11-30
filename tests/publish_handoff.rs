@@ -2,7 +2,7 @@ use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use kirzner::{
     BusinessStore, marketing,
-    model::{Brief, Command, ProposalInput},
+    model::{Brief, Command, DraftReviewChoice, ProposalInput},
     publish::{Article, Bundle, GenericAdapter},
 };
 use serde_json::Value;
@@ -1470,6 +1470,107 @@ async fn supervised_draft_mutations_round_trip_through_http() {
             .state,
         kirzner::model::SupervisedDraftState::VerifiedDraft
     );
+}
+
+#[tokio::test]
+async fn owner_draft_review_is_scoped_to_saved_evidence() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nBody\n");
+    let packaged = stdout(fixture.package_for(
+        "zhihu",
+        "1",
+        article.as_os_str(),
+        &fixture.dir.0.join("out"),
+    ));
+    let mut fields = packaged.split_whitespace();
+    let attempt_id = fields.next().unwrap();
+    let digest = fields.next().unwrap();
+    let review = |event_id: &str, choice| Command::ReviewDraft {
+        attempt_id: attempt_id.into(),
+        event_id: event_id.into(),
+        choice,
+        note: String::new(),
+    };
+    assert!(
+        fixture
+            .prepare_draft(attempt_id, "1", digest)
+            .status
+            .success()
+    );
+    let mut workspace = fixture.store.load_workspace("local").await.unwrap();
+    let prepared = workspace.attempts[0].supervised_draft_history[0].id.clone();
+    assert!(
+        marketing::apply(
+            &mut workspace,
+            review(&prepared, DraftReviewChoice::Approve)
+        )
+        .is_err()
+    );
+    assert!(
+        fixture
+            .verify_draft(attempt_id, "1", digest)
+            .status
+            .success()
+    );
+
+    let workspace = fixture.store.load_workspace("local").await.unwrap();
+    let event_id = workspace.attempts[0]
+        .supervised_draft_history
+        .last()
+        .unwrap()
+        .id
+        .clone();
+    fixture
+        .apply(review(&event_id, DraftReviewChoice::Approve))
+        .await;
+    let mut workspace = fixture.store.load_workspace("local").await.unwrap();
+    assert_eq!(workspace.attempts[0].draft_reviews[0].event_id, event_id);
+    assert_eq!(workspace.attempts[0].supervised_draft_history.len(), 2);
+    assert!(workspace.experiments[0].actions.is_empty());
+    assert_eq!(workspace.experiments[0].decisions.len(), 1);
+    assert!(
+        !marketing::apply(
+            &mut workspace,
+            review(&event_id, DraftReviewChoice::Approve)
+        )
+        .unwrap()
+        .changed
+    );
+
+    assert!(
+        fixture
+            .record("1", digest, "https://example.com/published")
+            .status
+            .success()
+    );
+    let mut workspace = fixture.store.load_workspace("local").await.unwrap();
+    assert!(marketing::apply(&mut workspace, review(&event_id, DraftReviewChoice::Hold)).is_err());
+
+    let app = kirzner::router(
+        kirzner::AppState::new(fixture.store.clone(), fixture.dir.0.clone()),
+        fixture.dir.0.clone(),
+    );
+    let article_id = &workspace.articles[0].id;
+    let response = tower::ServiceExt::oneshot(
+        app,
+        Request::builder()
+            .uri(format!(
+                "/api/articles/{article_id}/packages/zhihu?attempt={attempt_id}"
+            ))
+            .header("Host", "127.0.0.1:4317")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(response.status().is_success());
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let bundle: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(bundle["package_digest"], digest);
+    assert_eq!(bundle["attempt_id"], attempt_id);
+    assert!(bundle["checklist_md"].is_string());
+    assert!(bundle["article_md"].as_str().unwrap().contains("Body"));
 }
 
 #[tokio::test]

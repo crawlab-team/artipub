@@ -195,7 +195,26 @@ pub struct Attempt {
     pub publish_package: Option<PackageReference>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supervised_draft_history: Vec<SupervisedDraftEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draft_reviews: Vec<DraftReview>,
     pub created_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftReviewChoice {
+    Approve,
+    Hold,
+    RequestChanges,
+    RequestReadback,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DraftReview {
+    pub event_id: String,
+    pub choice: DraftReviewChoice,
+    pub note: String,
+    pub recorded_at: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -472,6 +491,13 @@ pub enum Command {
         note: String,
         readback_evidence: String,
         evidence_kind: DraftEvidenceKind,
+    },
+    ReviewDraft {
+        attempt_id: String,
+        event_id: String,
+        choice: DraftReviewChoice,
+        #[serde(default)]
+        note: String,
     },
     RecordHistoricalAction {
         experiment_id: String,

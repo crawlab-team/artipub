@@ -1,33 +1,69 @@
-import { useId, useState, type ReactNode } from 'react'
-import { Button } from './ui/button'
+import { useState, type ReactNode } from 'react'
 import type { Source } from '../types'
-export function Form({ children, onSubmit, submit, busy = false }: { children: ReactNode; onSubmit: (data: FormData) => void | Promise<unknown>; submit: string; busy?: boolean }) {
-  return <form onSubmit={e => { e.preventDefault(); void onSubmit(new FormData(e.currentTarget)) }}><div className="form-grid">{children}</div><div className="form-actions"><Button type="submit" disabled={busy}>{busy ? 'Saving…' : submit}</Button></div></form>
+import { useWorkspace } from '../store'
+import { externalHttpUrl } from '../lib/utils'
+import { Button } from './ui/button'
+
+export function PageHeading({ title, children }: { title: string; children?: ReactNode }) {
+  return <header className="page-heading"><h1>{title}</h1>{children && <p className="muted">{children}</p>}</header>
 }
-export function Field({ name, label, value = '', hint, required = true, short = false }: { name: string; label: string; value?: string; hint?: string; required?: boolean; short?: boolean }) {
-  const hintId = useId()
-  return <label className="field"><span>{label}</span>{short ? <input aria-label={label} aria-describedby={hint ? hintId : undefined} name={name} defaultValue={value} required={required}/> : <textarea aria-label={label} aria-describedby={hint ? hintId : undefined} name={name} defaultValue={value} required={required} rows={3}/>} {hint && <small id={hintId}>{hint}</small>}</label>
+
+export function Panel({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="card"><h2>{title}</h2>{children}</section>
 }
-export function Select({ name, label, options, value, required = true }: { name: string; label: string; options: { value: string; label: string }[]; value?: string; required?: boolean }) {
-  return <label className="field"><span>{label}</span><select aria-label={label} name={name} defaultValue={value} required={required}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>
+
+export function Empty({ title, children }: { title: string; children: ReactNode }) {
+  return <div className="card empty"><h3>{title}</h3><p>{children}</p></div>
 }
-export const text = (data: FormData, name: string) => String(data.get(name) || '')
-export function SourceEditor({ sources, onChange }: { sources: Source[]; onChange: (sources: Source[]) => void }) {
-  function update(index: number, key: keyof Source, value: string) { onChange(sources.map((s, i) => i === index ? { ...s, [key]: value } : s)) }
-  return <div className="wide source-editor"><div className="row"><strong>Source references</strong><Button type="button" variant="outline" size="sm" onClick={() => onChange([...sources, { title: '', url: '', evidence: '' }])}>Add source</Button></div>
-    {sources.map((source, i) => <div className="source-fields" key={i}>
-      <label className="field"><span>Source title</span><input required value={source.title} onChange={e => update(i, 'title', e.target.value)}/></label>
-      <label className="field"><span>Source URL</span><input required type="url" value={source.url} onChange={e => update(i, 'url', e.target.value)}/></label>
-      <label className="field"><span>What the source supports</span><textarea required rows={2} value={source.evidence} onChange={e => update(i, 'evidence', e.target.value)}/></label>
-      <Button type="button" variant="ghost" size="sm" onClick={() => onChange(sources.filter((_, j) => j !== i))}>Remove source</Button>
-    </div>)}
+
+export function Status({ children, tone = 'neutral' }: { children: ReactNode; tone?: string }) {
+  return <span className="badge" data-tone={tone}>{children}</span>
+}
+
+export function Facts({ items }: { items: readonly (readonly [string, ReactNode])[] }) {
+  return <dl className="facts">{items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || 'Unknown'}</dd></div>)}</dl>
+}
+
+export function Sources({ sources }: { sources: Source[] }) {
+  if (sources.length === 0) return null
+  return <ul className="sources">{sources.map((source, i) => {
+    const url = externalHttpUrl(source.url)
+    return <li key={i}>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{source.title}</a> : <strong>{source.title}</strong>}<p>{source.evidence}</p></li>
+  })}</ul>
+}
+
+export function JsonDetails({ title, value }: { title: string; value: unknown }) {
+  return <details><summary>{title}</summary><pre>{JSON.stringify(value, null, 2)}</pre></details>
+}
+
+export function NoteInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return <details className="disclosure"><summary>Add a decision note</summary>
+    <label className="field">Optional rationale<input value={value} onChange={event => onChange(event.target.value)} maxLength={180}/></label>
+  </details>
+}
+
+export type OwnerChoice = {
+  label: string
+  command: (note: string) => Record<string, unknown>
+  primary?: boolean
+  disabled?: boolean
+  shortcut?: string
+}
+
+export function OwnerChoices({ choices, withNote = true }: { choices: OwnerChoice[]; withNote?: boolean }) {
+  const { save, busy } = useWorkspace()
+  const [note, setNote] = useState('')
+  async function choose(choice: OwnerChoice) {
+    if (await save(choice.command(note.trim()))) setNote('')
+  }
+  return <div className="owner-choices">
+    <div className="inline">
+      {choices.map(choice => <Button key={choice.label} variant={choice.primary ? 'default' : 'outline'}
+        type="button" disabled={busy || choice.disabled} data-shortcut={choice.shortcut}
+        aria-keyshortcuts={choice.shortcut?.toUpperCase()} onClick={() => void choose(choice)}>
+        {choice.label} {choice.shortcut && <kbd>{choice.shortcut.toUpperCase()}</kbd>}
+      </Button>)}
+    </div>
+    {withNote && <NoteInput value={note} onChange={setNote}/>}
   </div>
 }
-export function Sources({ sources }: { sources: Source[] }) {
-  return <ul className="sources">{sources.map((s, i) => <li key={i}><a href={s.url} target="_blank" rel="noreferrer">{s.title} ↗</a><p>{s.evidence}</p></li>)}</ul>
-}
-export function Empty({ title, children }: { title: string; children: ReactNode }) { return <div className="empty"><div className="empty-mark">↗</div><h3>{title}</h3><p>{children}</p></div> }
-export function Panel({ title, children, eyebrow }: { title: string; children: ReactNode; eyebrow?: string }) { return <section className="panel">{eyebrow && <span className="eyebrow">{eyebrow}</span>}<h2>{title}</h2>{children}</section> }
-export function Status({ children, tone = '' }: { children: ReactNode; tone?: string }) { return <span className={`badge ${tone}`}>{children}</span> }
-export function JsonDetails({ title, value }: { title: string; value: unknown }) { return <details className="technical"><summary>{title}</summary><pre>{JSON.stringify(value, null, 2)}</pre></details> }
-export function useLocalError() { const [error, setError] = useState(''); return { error, setError } }

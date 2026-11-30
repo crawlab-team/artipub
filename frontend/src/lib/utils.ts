@@ -11,3 +11,13 @@ export function externalHttpsUrl(value: string | null | undefined) {
     return null
   }
 }
+
+export function externalHttpUrl(value: string | null | undefined) {
+  if (!value || !/^https?:\/\/[^/\s\\]/i.test(value) || /[\s\\]/.test(value)) return null
+  try {
+    const url = new URL(value)
+    return url.hostname && !url.username && !url.password ? url.href : null
+  } catch {
+    return null
+  }
+}

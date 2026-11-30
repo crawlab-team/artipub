@@ -96,6 +96,7 @@ fn make(
         reconciliations: vec![],
         publish_package: None,
         supervised_draft_history: vec![],
+        draft_reviews: vec![],
         created_at: now(),
     }
 }

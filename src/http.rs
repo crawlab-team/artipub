@@ -220,6 +220,7 @@ pub fn router_with_allowed_origins(
         .route("/articles/{id}", get(index))
         .route("/publishing", get(index))
         .route("/platforms", get(index))
+        .route("/credentials", get(index))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             allowed_origins,
@@ -543,9 +544,15 @@ fn publish_error(error: PublishError) -> ApiError {
     }
 }
 
+#[derive(Deserialize)]
+struct ArticlePackageQuery {
+    attempt: Option<String>,
+}
+
 async fn article_package(
     State(state): State<Arc<AppState>>,
     Path((id, platform)): Path<(String, String)>,
+    Query(query): Query<ArticlePackageQuery>,
 ) -> Result<Json<Value>, ApiError> {
     if !safe_article_id(&id) {
         return Err(ApiError(
@@ -562,14 +569,47 @@ async fn article_package(
         .read_workspace(LOCAL_WORKSPACE_ID)
         .await?
         .ok_or_else(not_found)?;
-    let experiment_id = format!("exp-article-{id}");
-    let attempt = publish::latest_article_attempt(&workspace, &experiment_id, &id, &platform)
-        .ok_or_else(not_found)?;
+    let attempt = if let Some(attempt_id) = &query.attempt {
+        workspace.attempts.iter().find(|attempt| {
+            attempt.id == *attempt_id
+                && attempt.kind == "publish_package"
+                && attempt.publish_package.as_ref().is_some_and(|package| {
+                    package.platform == platform
+                        && matches!(&package.content, publish::PackageContent::Article { article_id } if article_id == &id)
+                })
+        })
+    } else {
+        let experiment_id = format!("exp-article-{id}");
+        publish::latest_article_attempt(&workspace, &experiment_id, &id, &platform)
+    }
+    .ok_or_else(not_found)?;
+    let reference = attempt.publish_package.as_ref().ok_or_else(not_found)?;
     let package = state
         .store
         .get_article_package_by_attempt(&attempt.id)
-        .await?
-        .ok_or_else(not_found)?;
+        .await?;
+    let Some(package) = package else {
+        if query.attempt.is_none() {
+            return Err(not_found());
+        }
+        let files = publish::read_package_text(&state.data_dir, &reference.digest)
+            .map_err(publish_error)?;
+        let file = |name: &str| files.get(name).ok_or_else(not_found);
+        let manifest: Value =
+            serde_json::from_str(file("manifest.json")?).map_err(StorageError::from)?;
+        return Ok(Json(json!({
+            "article_id": id,
+            "platform": platform,
+            "attempt_id": attempt.id,
+            "proposal_version": attempt.proposal_version,
+            "package_digest": reference.digest,
+            "manifest": manifest,
+            "article_md": file("article.md")?,
+            "article_html": files.get("article.html"),
+            "checklist_md": file("checklist.md")?,
+            "supervised_draft": null,
+        })));
+    };
     let manifest: Value =
         serde_json::from_str(&package.manifest_json).map_err(StorageError::from)?;
     let supervised_draft: Option<Value> = package

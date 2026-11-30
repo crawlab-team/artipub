@@ -208,7 +208,7 @@ pub async fn package_stored_article(
                 experiment_id: experiment_id.clone(),
                 version: 1,
                 approved: true,
-                reason: "Operator approved Package Drafts in the local article editor".into(),
+                reason: "Local API requested package preparation only".into(),
             },
         )?;
     }
@@ -294,6 +294,7 @@ pub async fn package_stored_article(
                     digest: bundle.digest().into(),
                 }),
                 supervised_draft_history: vec![],
+                draft_reviews: vec![],
                 created_at,
             });
             attempt_id
@@ -571,6 +572,7 @@ fn new_package_attempt(
         reconciliations: vec![],
         publish_package: Some(package),
         supervised_draft_history: vec![],
+        draft_reviews: vec![],
         created_at: now(),
     }
 }
@@ -729,6 +731,40 @@ fn read_content(data_dir: &Path, digest: &str) -> Result<Vec<u8>> {
         return Err(invalid("Stored file does not match its SHA-256 digest"));
     }
     Ok(bytes)
+}
+
+/// Read text from the exact archived CLI package, whose digest covers the
+/// length-prefixed files. Never regenerate older evidence with current adapters.
+pub(crate) fn read_package_text(
+    data_dir: &Path,
+    digest: &str,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    fn take<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let (length, bytes) = rest.split_at_checked(8)?;
+        let length = usize::try_from(u64::from_be_bytes(length.try_into().ok()?)).ok()?;
+        let (part, remaining) = bytes.split_at_checked(length)?;
+        *rest = remaining;
+        Some(part)
+    }
+
+    let bytes = read_content(data_dir, digest)?;
+    let mut rest = bytes.as_slice();
+    let mut files = std::collections::BTreeMap::new();
+    while !rest.is_empty() {
+        let name = take(&mut rest)
+            .and_then(|part| std::str::from_utf8(part).ok())
+            .ok_or_else(|| invalid("Invalid archived package path"))?;
+        let contents = take(&mut rest).ok_or_else(|| invalid("Invalid archived package file"))?;
+        if matches!(
+            name,
+            "manifest.json" | "article.md" | "article.html" | "checklist.md"
+        ) {
+            let text = std::str::from_utf8(contents)
+                .map_err(|_| invalid("Invalid archived package text"))?;
+            files.insert(name.into(), text.into());
+        }
+    }
+    Ok(files)
 }
 
 pub(crate) fn is_digest(value: &str) -> bool {
