@@ -22,10 +22,14 @@ never a runtime dependency. Reusing any of its formatting code requires an
 explicit MIT and third-party notice review and an update to
 `THIRD_PARTY_NOTICES.md` before reuse.
 
-CI uses synthetic loopback browser fixtures. A live supervised check against a
-real Zhihu or WeChat Official Account requires prior explicit owner approval
-naming the exact steps and target account. Until then, live editor behavior is
-unverified and must be labeled that way.
+CI verifies the Rust CLI and HTTP `/api/workspace` integration tests in
+`tests/publish_handoff.rs`, plus the frontend TypeScript/Vite build and
+`frontend/tests/journey.mjs`. Interactive browser-clicking of
+`SupervisedDraftPanel` forms and live behavior on real Zhihu or WeChat Official
+Account editors remain unverified. A live supervised check requires prior
+explicit owner approval naming the exact steps and target account. It must stay
+draft-only, with zero Publish or Schedule clicks and no Patchright, stealth
+tooling, exported cookies, or stored credentials.
 
 ## Lifecycle
 
@@ -131,12 +135,10 @@ WeChat Channels video is deferred to Phase 2.
 
 ## Verification and scope cut
 
-CI evidence for Milestones 2–4 comprises formatting, clippy, Rust tests,
-SQLite/PostgreSQL parity, frontend build, and synthetic loopback Playwright
-browser fixtures covering preparation, overwrite refusal, read-back, and
-ambiguous outcomes. Synthetic fixtures do not establish live platform
-behavior. Any owner-approved live check is reported separately with its exact
-account and steps; unverified behavior stays labeled unverified.
+The verified CI coverage is recorded in [validation.md](validation.md).
+Interactive browser-clicking and live platform behavior remain unverified;
+report any owner-approved live check separately with its exact account and
+steps.
 
 The validation boundary and draft-only owner-approved live check runbook are
 maintained in [validation.md](validation.md).

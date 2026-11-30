@@ -4,39 +4,31 @@
 
 ### Verified in CI (synthetic)
 
-The `local-mvp` GitHub Actions job runs the following checks against synthetic
-data and loopback services:
+The `local-mvp` GitHub Actions job verifies the Rust CLI and HTTP
+`/api/workspace` integration tests in `tests/publish_handoff.rs`. Coverage
+includes deterministic Zhihu and WeChat Official Account packaging, WeChat safe
+HTML rendering, `supervised-draft.json` contracts, `populated_conflict`
+overwrite refusal, read-back digest mismatch rejection, the `unknown`
+reconciliation barrier, proposal-revision version invalidation, and zero
+public `Action`s created by draft states. CI also runs the frontend
+TypeScript/Vite build and `frontend/tests/journey.mjs`.
 
-- Rust state-machine and invariant tests, including the separation between
-  draft lifecycle events and public `Action` records.
-- Deterministic Zhihu and WeChat Official Account package, HTML, and contract
-  tests.
-- HTTP workspace mutation round-trips for draft preparation, verification,
-  unknown outcomes, and reconciliation.
-- Playwright browser end-to-end coverage against the Kirzner UI and a Node
-  loopback mock editor. It checks overwrite refusal, matching and mismatching
-  read-back, SQLite persistence after reload, WeChat unknown-outcome
-  reconciliation, stale proposal protection, and zero public `Action`s.
+### Unverified (not automated in browser / owner-gated live)
 
-These checks demonstrate the implemented state transitions and deterministic
-package contract. They do not demonstrate behavior in either platform's live
-editor.
-
-### Unverified live (owner-gated)
-
-The following remain unverified: live Zhihu editor DOM and autosave behavior,
-live WeChat Official Account Draft Box persistence, image upload, admin QR
-verification, and outcomes on a real platform account. A live check requires
-prior owner approval naming the exact steps and target account. Any approved
-check remains draft-only: do not click Publish or Schedule, and do not treat a
-draft URL as public confirmation.
+Interactive browser-clicking of `SupervisedDraftPanel` forms is not automated.
+Live behavior on real Zhihu and WeChat Official Account editors remains
+unverified, including Zhihu DOM and autosave behavior, WeChat Draft Box
+persistence, cover and inline image upload, admin QR verification, and real
+account outcomes. A live check requires prior explicit owner approval naming
+the exact steps and target account. It remains draft-only: do not click Publish
+or Schedule, and do not treat a draft URL as public confirmation.
 
 ### Draft-Only Live Check Runbook
 
 Use this runbook only after the owner has approved the exact steps and target
 account. Keep Kirzner's package and checklist open, and use the owner's own
-visible, logged-in browser session. Never use browser automation, exported
-cookies, or stored credentials for a live platform check.
+visible, logged-in browser session. Never use Patchright, stealth tooling,
+browser automation, exported cookies, or stored credentials for a live platform check.
 
 **Zhihu**
 

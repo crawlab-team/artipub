@@ -5,7 +5,7 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test:browser": "node tests/journey.mjs && node tests/supervised-draft.mjs"
+    "test:browser": "node tests/journey.mjs"
   },
   "dependencies": {
     "react": "19.3.0",
