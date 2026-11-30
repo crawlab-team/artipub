@@ -170,18 +170,32 @@ async fn article_crud_platform_catalog_and_spa_routes() {
     let (status, catalog) = send(&app, "GET", "/api/platforms", None, None).await;
     assert_eq!(status, StatusCode::OK);
     let list = catalog["platforms"].as_array().unwrap();
-    assert_eq!(list.len(), 10);
+    assert_eq!(list.len(), 11);
     assert_eq!(
         list.iter()
-            .filter(|platform| platform["supervised_draft"] == true)
+            .filter(|platform| {
+                platform["content_kind"] == "article" && platform["supervised_draft"] == true
+            })
             .count(),
         8
     );
     for id in ["v2ex", "generic"] {
         let platform = list.iter().find(|platform| platform["id"] == id).unwrap();
+        assert_eq!(platform["content_kind"], "article");
         assert_eq!(platform["supervised_draft"], false);
         assert_eq!(platform["mode"], "manual_only");
     }
+    let channels = list
+        .iter()
+        .find(|platform| platform["id"] == "wechat_channels")
+        .unwrap();
+    assert_eq!(channels["content_kind"], "video");
+    assert_eq!(channels["supervised_draft"], true);
+    assert_eq!(channels["mode"], "supervised_draft");
+    assert_eq!(
+        channels["editor_url"],
+        "https://channels.weixin.qq.com/platform/post/create"
+    );
     let mut routes = vec![
         "/brief",
         "/articles",
@@ -243,6 +257,22 @@ async fn packages_are_linked_to_workspace_and_publish_status() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let id = article["id"].as_str().unwrap();
+    let (status, rejected) = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["generic","wechat_channels"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        rejected["error"],
+        "Platform \"wechat_channels\" is video-only; use `kirzner publish video-package`"
+    );
+    let status = send(&app, "GET", "/api/publish/status", None, None).await;
+    assert_eq!(status.0, StatusCode::OK);
+    assert_eq!(status.1["items"], json!([]));
     let (status, packaged) = send(
         &app,
         "POST",

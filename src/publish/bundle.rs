@@ -28,21 +28,25 @@ struct Manifest<'a> {
 #[derive(Serialize)]
 struct SupervisedDraftContract<'a> {
     platform: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_kind: Option<&'static str>,
     editor_url: &'static str,
     proposal_version: u32,
     package_digest: &'a str,
     expected_title: &'a str,
     overwrite_policy: &'static str,
     lifecycle_states: [&'static str; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    explicit_draft_action: Option<bool>,
     auto_submit: bool,
     scheduling_supported: bool,
     confirmed_public_requires_operator: bool,
     browser_boundary: &'static str,
-    readback_checks: Vec<&'static str>,
+    readback_checks: &'a [&'static str],
 }
 
 pub struct Bundle<'a> {
-    article_id: &'a str,
+    content_id: &'a str,
     platform: &'a str,
     files: BTreeMap<&'a str, Vec<u8>>,
     pub(super) canonical: Vec<u8>,
@@ -60,6 +64,7 @@ impl<'a> Bundle<'a> {
         proposal_version: Option<u32>,
     ) -> Result<Self> {
         let platform = adapter.id();
+        super::platforms::ensure_article_target(platform)?;
         if platform.is_empty()
             || !platform
                 .bytes()
@@ -106,6 +111,53 @@ impl<'a> Bundle<'a> {
         if let Some(html) = article_html {
             files.insert("article.html", html.into_bytes());
         }
+        let mut bundle = Self::from_files(&record.id, platform, files);
+        bundle.add_supervised_draft(
+            proposal_version.unwrap_or_default(),
+            manifest.title,
+            if platform == "wechat_oa" {
+                &[
+                    concat!(
+                        "explicitly save the draft; WeChat editor autosave persistence ",
+                        "is unverified until an owner-approved live check"
+                    ),
+                    concat!(
+                        "confirm the draft appears in Draft Box and record its draft ID ",
+                        "when available"
+                    ),
+                    "title and summary match the package guidance",
+                    "article content matches article.html after editor image uploads",
+                    "cover and inline images were uploaded and are visible",
+                    concat!(
+                        "article remains a draft and is not published; admin QR ",
+                        "verification and Publish remain operator-controlled"
+                    ),
+                    "article must remain unpublished as a draft until manual operator submission",
+                ]
+            } else {
+                &[
+                    concat!(
+                        "saved editor draft and autosave persistence are unverified until an ",
+                        "owner-approved live check"
+                    ),
+                    "saved draft URL or ID is present when available",
+                    "title matches expected_title",
+                    "normalized content digest matches manifest.normalized_body_sha256",
+                    concat!(
+                        "article must remain unpublished as a draft until manual operator ",
+                        "submission"
+                    ),
+                ]
+            },
+        )?;
+        Ok(bundle)
+    }
+
+    pub(super) fn from_files(
+        content_id: &'a str,
+        platform: &'a str,
+        files: BTreeMap<&'a str, Vec<u8>>,
+    ) -> Self {
         let mut canonical = Vec::new();
         for (path, bytes) in &files {
             // Sort by path and prefix each value with its length to fix file boundaries.
@@ -115,14 +167,30 @@ impl<'a> Bundle<'a> {
             canonical.extend_from_slice(bytes);
         }
         let digest = sha256(&canonical);
-        if let Some(editor_url) = super::platforms::supervised_draft_editor_url(platform) {
-            let wechat = platform == "wechat_oa";
+        Self {
+            content_id,
+            platform,
+            files,
+            canonical,
+            digest,
+        }
+    }
+
+    pub(super) fn add_supervised_draft(
+        &mut self,
+        proposal_version: u32,
+        expected_title: &str,
+        readback_checks: &[&'static str],
+    ) -> Result<()> {
+        if let Some(editor_url) = super::platforms::supervised_draft_editor_url(self.platform) {
+            let video = self.platform == super::platforms::WECHAT_CHANNELS;
             let contract = SupervisedDraftContract {
-                platform,
+                platform: self.platform,
+                content_kind: video.then_some("video"),
                 editor_url,
-                proposal_version: proposal_version.unwrap_or_default(),
-                package_digest: &digest,
-                expected_title: manifest.title,
+                proposal_version,
+                package_digest: &self.digest,
+                expected_title,
                 overwrite_policy: "refuse_populated_conflict",
                 lifecycle_states: [
                     "prepared_in_editor",
@@ -130,58 +198,20 @@ impl<'a> Bundle<'a> {
                     "unknown",
                     "confirmed_public",
                 ],
+                explicit_draft_action: video.then_some(true),
                 auto_submit: false,
                 scheduling_supported: false,
                 confirmed_public_requires_operator: true,
                 browser_boundary: "operator_visible_session_no_stealth",
-                readback_checks: if wechat {
-                    vec![
-                        concat!(
-                            "explicitly save the draft; WeChat editor autosave persistence ",
-                            "is unverified until an owner-approved live check"
-                        ),
-                        concat!(
-                            "confirm the draft appears in Draft Box and record its draft ID ",
-                            "when available"
-                        ),
-                        "title and summary match the package guidance",
-                        "article content matches article.html after editor image uploads",
-                        "cover and inline images were uploaded and are visible",
-                        concat!(
-                            "article remains a draft and is not published; admin QR ",
-                            "verification and Publish remain operator-controlled"
-                        ),
-                        "article must remain unpublished as a draft until manual operator submission",
-                    ]
-                } else {
-                    vec![
-                        concat!(
-                            "saved editor draft and autosave persistence are unverified until an ",
-                            "owner-approved live check"
-                        ),
-                        "saved draft URL or ID is present when available",
-                        "title matches expected_title",
-                        "normalized content digest matches manifest.normalized_body_sha256",
-                        concat!(
-                            "article must remain unpublished as a draft until manual operator ",
-                            "submission"
-                        ),
-                    ]
-                },
+                readback_checks,
             };
             let mut contract_json = serde_json::to_vec_pretty(&contract)?;
             contract_json.push(b'\n');
             // package_digest hashes the ordinary package files. The contract is
             // excluded because including its own digest would be self-referential.
-            files.insert("supervised-draft.json", contract_json);
+            self.files.insert("supervised-draft.json", contract_json);
         }
-        Ok(Self {
-            article_id: &record.id,
-            platform,
-            files,
-            canonical,
-            digest,
-        })
+        Ok(())
     }
 
     pub fn digest(&self) -> &str {
@@ -199,7 +229,7 @@ impl<'a> Bundle<'a> {
     }
 
     pub(super) fn stage(&self, out: &Path) -> Result<BundleExport<'_>> {
-        let parent = out.join(self.article_id);
+        let parent = out.join(self.content_id);
         let destination = parent.join(self.platform);
         let mut export = BundleExport {
             bundle: self,

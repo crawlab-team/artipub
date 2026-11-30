@@ -538,7 +538,7 @@ async fn article_package(
         ));
     }
     let not_found = || ApiError(StatusCode::NOT_FOUND, "Package not found".into());
-    if !publish::is_valid_platform(&platform) {
+    if !publish::is_article_platform(&platform) {
         return Err(not_found());
     }
     let workspace = state

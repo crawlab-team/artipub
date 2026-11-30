@@ -1,4 +1,4 @@
-Current status: UI 6/6 live at 39fde05b (CI run 46376357014), backend 20/22 (31 dropped on purpose); pending owner screenshot acceptance and legacy/artipub retirement
+Current status: UI 6/6 live at 39fde05b (CI run 46376357014), backend 22/22 (31 dropped on purpose). UI redesign mockups are in progress. Owner screenshot acceptance and `legacy/artipub` retirement remain pending.
 
 # ArtiPub parity checklist
 
@@ -84,7 +84,7 @@ agent skill.
 | --- | --- | --- | --- | --- |
 | CLI-01 | Import an article, build a bundle and inspect or record supervised status | Classic `backend/src/exec.ts`, `backend/src/lib/ArticlePublisher.ts` and `backend/src/spiders/import/` are workflow references. | done | [Rust CLI](../src/main.rs) exposes `kirzner article import` and `kirzner publish` with `package`, `prepare`, `verify-draft`, `unknown`, `reconcile-draft`, `record` and `status`. [#219], [#220], [#221], [#222], [#223], [#225]. |
 | CLI-02 | Hash-approved GitHub Releases and Bluesky campaigns with read-back reconciliation | `next:src/cli.ts`, `src/campaign.ts`, `src/approval.ts`, `src/run.ts`, `src/github.ts`, `src/bluesky.ts`, `README.md`. | done | `kirzner campaign` with `plan`, `status`, `approve` and `run`, backed by the Rust [campaign module](../src/campaign/mod.rs) on `main`. Campaigns are a separate, explicit executor workflow. |
-| CLI-03 | WeChat Channels video-only draft packaging via `wechat_channels` | `next:README.md` (视频号 roadmap). | planned | M3 · 2026-12-04. Video-only draft packaging. |
+| CLI-03 | WeChat Channels video-only draft packaging via `wechat_channels` | `next:README.md` (视频号 roadmap). | done | `kirzner publish video-package` creates a deterministic local video handoff and uses the shared supervised draft lifecycle. |
 | CLI-04 | Separate frontend/backend start commands, PM2 and MongoDB flags | Classic `frontend/cli.js`, `backend/cli.js` and `backend/ecosystem.config.js`. | dropped | The Rust binary serves the local HTTP API and frontend assets, with embedded SQLite. |
 | CLI-05 | Headless Puppeteer auto-publishing and Chrome cookie sync | Classic `backend/src/exec.ts`, `backend/src/spiders/`, `extensions/`. | dropped | The draft-first, no-stealth boundary keeps login, session state and final publication in the operator's visible browser. |
 | CLI-06 | TypeScript stdio MCP wrapper and npm-bundled campaign skill | `next:src/mcp.ts`, `skills/kirzner/SKILL.md`, `package.json`. | dropped | The Rust campaign CLI carries the campaign operations. Agents use external execution, and the local product has no bundled MCP server. |
@@ -122,7 +122,7 @@ behavior. See [validation](validation.md).
 | PLAT-15 | Medium | v2 `src/lib/spec-discovery-examples.ts`. | dropped | Discovery example without a catalog adapter. Use Generic for manual publishing. |
 | PLAT-16 | DEV.to | v2 `src/lib/spec-discovery-examples.ts`. | dropped | Discovery example without a catalog adapter. Use Generic for manual publishing. |
 | PLAT-17 | Hashnode | v2 `src/lib/spec-discovery-examples.ts`. | dropped | Discovery example without a catalog adapter. Use Generic for manual publishing. |
-| PLAT-18 | WeChat Channels (`wechat_channels`) | `next:README.md` (视频号 roadmap); distinct from Classic `wechat`. | planned | M3 · 2026-12-04. Video-only supervised draft target. |
+| PLAT-18 | WeChat Channels (`wechat_channels`) | `next:README.md` (视频号 roadmap); distinct from Classic `wechat`. | done | [Video-only draft contract and checklist](supervised-publishing.md#phase-2-wechat-channels-video-only). Live persistence remains unverified. |
 | PLAT-19 | Generic manual Markdown bundle | Kirzner replacement for ad-hoc destinations outside Classic and v2 catalogs. | done | `generic` in the Rust [platform registry](../src/publish/platforms/mod.rs) and [bundle builder](../src/publish/bundle.rs). The owner can prioritize new supervised adapters separately. |
 | PLAT-20 | X, LinkedIn and Xiaohongshu | `next:README.md` roadmap only. | dropped | Roadmap ideas without implemented adapters are outside this port. Generic covers ad-hoc manual handoffs. |
 

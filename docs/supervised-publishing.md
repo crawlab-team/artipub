@@ -1,6 +1,6 @@
 # Supervised multi-platform publishing
 
-**Status:** Architecture decision for Phase 1. This extends the existing local
+**Status:** Architecture decision for Phases 1 and 2. This extends the existing local
 manual publication handoff; it does not authorize remote publication.
 
 ## Decision and safety boundary
@@ -58,7 +58,7 @@ session, challenges, and final publish action.
 ## Storage and interfaces
 
 Keep lifecycle data on the existing `Attempt` with `kind = "publish_package"`
-and its `publish_package` reference (`article_id`, `platform`, `digest`). Add
+and its `publish_package` reference (`article_id` or `video_id`, `platform`, `digest`). Add
 an optional, append-only lifecycle history to that record, containing state,
 proposal version, package digest, timestamp, and only the evidence appropriate
 to the state (for example, editor-preparation evidence, remote draft ID and
@@ -131,7 +131,34 @@ Specify supervised draft preparation and read-back evidence. Live editor
 autosave persistence is unverified until owner-approved live proof. Admin QR
 login and Publish remain fully operator-controlled.
 
-WeChat Channels video is deferred to Phase 2.
+## Phase 2: WeChat Channels (video-only)
+
+`wechat_channels` packages local MP4 or MOV files for supervised drafts in
+the [WeChat Channels editor](https://channels.weixin.qq.com/platform/post/create).
+Approve the experiment proposal first, then run:
+
+```sh
+kirzner publish video-package --experiment experiment-1 --version 1 \
+  --platform wechat_channels --video clip.mp4 --title "Product walkthrough" \
+  --description "A short demo" --tags "demo, walkthrough" --cover cover.png --out packages
+```
+
+The command prints the attempt ID, package digest, and output directory. The
+bundle contains the video file name, size, and SHA-256 in `manifest.json`,
+the optional cover (JPEG, PNG, or WebP up to 10 MiB), and the supervised
+draft contract and checklist. Keep the original video for the editor. The
+video ID is derived from the video SHA-256. Use a separate output root
+when packaging changed metadata or a new proposal version for the same video.
+Image notes and Markdown article packages are outside this target's scope.
+
+In the visible browser, the operator selects the local video and optional
+cover, checks the editor for conflicting content, and records preparation.
+Use the explicit **Save Draft** action, reopen the draft, and verify the
+draft ID, metadata, playable video and supplied cover. Record ambiguity with
+`publish unknown`. Live persistence remains unverified pending an
+owner-approved check. The package performs no external uploads, uses no
+stealth tooling or exported cookies, and cannot publish or schedule a post.
+Only the operator can click Publish and supply a public URL to `publish record`.
 
 ## Verification and scope cut
 

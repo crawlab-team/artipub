@@ -2,11 +2,13 @@
 mod article;
 mod bundle;
 mod platforms;
+mod video;
 
 pub use article::{Article, ArticleRecord, Asset};
 pub use bundle::Bundle;
-pub(crate) use platforms::supports_supervised_draft;
 pub use platforms::{PlatformInfo, is_valid_platform, platform_catalog};
+pub(crate) use platforms::{is_article_platform, supports_supervised_draft};
+pub use video::{VideoPackageInput, package_video};
 
 use crate::{
     marketing,
@@ -106,9 +108,17 @@ impl PublisherAdapter for GenericAdapter {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PackageReference {
-    pub article_id: String,
+    #[serde(flatten)]
+    pub content: PackageContent,
     pub platform: String,
     pub digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PackageContent {
+    Article { article_id: String },
+    Video { video_id: String },
 }
 
 pub struct PackageRequest<'a> {
@@ -277,7 +287,9 @@ pub async fn package_stored_article(
                 reviews: vec![],
                 reconciliations: vec![],
                 publish_package: Some(PackageReference {
-                    article_id: record.id.clone(),
+                    content: PackageContent::Article {
+                        article_id: record.id.clone(),
+                    },
                     platform: platform.into(),
                     digest: bundle.digest().into(),
                 }),
@@ -323,7 +335,8 @@ pub(crate) fn latest_article_attempt<'a>(
     latest_package_attempt(workspace, |attempt| {
         attempt.experiment_id.as_deref() == Some(experiment_id)
             && attempt.publish_package.as_ref().is_some_and(|package| {
-                package.article_id == article_id && package.platform == platform
+                package.platform == platform
+                    && matches!(&package.content, PackageContent::Article { article_id: id } if id == article_id)
             })
     })
 }
@@ -370,6 +383,8 @@ pub struct PublishStatus {
     pub experiment_id: Option<String>,
     pub platform: Option<String>,
     pub article_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_id: Option<String>,
     pub proposal_version: Option<u32>,
     pub current_proposal_version: Option<u32>,
     pub stale: bool,
@@ -415,6 +430,11 @@ pub fn status_filtered(
         })
         .map(|attempt| {
             let package = attempt.publish_package.as_ref();
+            let (article_id, video_id) = match package.map(|item| &item.content) {
+                Some(PackageContent::Article { article_id }) => (Some(article_id.clone()), None),
+                Some(PackageContent::Video { video_id }) => (None, Some(video_id.clone())),
+                None => (None, None),
+            };
             let current_proposal_version = attempt
                 .experiment_id
                 .as_deref()
@@ -448,7 +468,8 @@ pub fn status_filtered(
                 attempt_id: attempt.id.clone(),
                 experiment_id: attempt.experiment_id.clone(),
                 platform: package.map(|item| item.platform.clone()),
-                article_id: package.map(|item| item.article_id.clone()),
+                article_id,
+                video_id,
                 proposal_version: attempt.proposal_version,
                 current_proposal_version,
                 stale: attempt.proposal_version != current_proposal_version,
@@ -506,28 +527,18 @@ pub async fn package(
     let attempt_id = if let Some(attempt) = existing {
         attempt.id.clone()
     } else {
-        let proposal = experiment.proposals.last().expect("approved proposal");
-        let snapshot = json!({"experiment_id": experiment.id, "proposal": proposal});
-        let id = next_id("attempt", workspace.attempts.len());
-        let attempt = Attempt {
-            id: id.clone(),
-            kind: "publish_package".into(),
-            experiment_id: Some(request.experiment_id.into()),
-            proposal_version: Some(request.version),
-            snapshot,
-            brief_markdown: "Publication package prepared for the founder.\n".into(),
-            execution_refs: vec![],
-            returns: vec![],
-            reviews: vec![],
-            reconciliations: vec![],
-            publish_package: Some(PackageReference {
-                article_id: article.record.id.clone(),
+        let attempt = new_package_attempt(
+            &workspace,
+            experiment,
+            PackageReference {
+                content: PackageContent::Article {
+                    article_id: article.record.id.clone(),
+                },
                 platform: request.platform.into(),
                 digest: bundle.digest().into(),
-            }),
-            supervised_draft_history: vec![],
-            created_at: now(),
-        };
+            },
+        );
+        let id = attempt.id.clone();
         save_article(&mut workspace, data_dir, &article)?;
         put_content(data_dir, &bundle.canonical)?;
         workspace.attempts.push(attempt);
@@ -539,6 +550,29 @@ pub async fn package(
         digest: bundle.digest().into(),
         path: export.finish()?,
     })
+}
+
+fn new_package_attempt(
+    workspace: &Workspace,
+    experiment: &Experiment,
+    package: PackageReference,
+) -> Attempt {
+    let proposal = experiment.proposals.last().expect("approved proposal");
+    Attempt {
+        id: next_id("attempt", workspace.attempts.len()),
+        kind: "publish_package".into(),
+        experiment_id: Some(experiment.id.clone()),
+        proposal_version: Some(proposal.version),
+        snapshot: json!({"experiment_id": experiment.id, "proposal": proposal}),
+        brief_markdown: "Publication package prepared for the founder.\n".into(),
+        execution_refs: vec![],
+        returns: vec![],
+        reviews: vec![],
+        reconciliations: vec![],
+        publish_package: Some(package),
+        supervised_draft_history: vec![],
+        created_at: now(),
+    }
 }
 
 pub async fn record(

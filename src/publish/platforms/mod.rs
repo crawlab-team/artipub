@@ -22,6 +22,8 @@ use zhihu::Zhihu;
 
 pub(super) use wechat_oa::render_html as render_wechat_oa_html;
 
+pub(super) const WECHAT_CHANNELS: &str = "wechat_channels";
+
 pub(super) fn supervised_draft_editor_url(platform: &str) -> Option<&'static str> {
     match platform {
         "zhihu" => Some("https://zhuanlan.zhihu.com/write"),
@@ -32,6 +34,7 @@ pub(super) fn supervised_draft_editor_url(platform: &str) -> Option<&'static str
         "cnblogs" => Some("https://i.cnblogs.com/posts/edit"),
         "jianshu" => Some("https://www.jianshu.com/writer"),
         "oschina" => Some("https://my.oschina.net/"),
+        WECHAT_CHANNELS => Some("https://channels.weixin.qq.com/platform/post/create"),
         _ => None,
     }
 }
@@ -58,6 +61,7 @@ const ADAPTERS: [&(dyn PublisherAdapter + Sync); 10] = [
 pub struct PlatformInfo {
     pub id: &'static str,
     pub name: &'static str,
+    pub content_kind: &'static str,
     pub editor_url: Option<&'static str>,
     pub supervised_draft: bool,
     pub mode: &'static str,
@@ -67,13 +71,15 @@ pub struct PlatformInfo {
 pub fn platform_catalog() -> Vec<PlatformInfo> {
     ADAPTERS
         .into_iter()
-        .map(|adapter| {
-            let id = adapter.id();
+        .map(|adapter| adapter.id())
+        .chain([WECHAT_CHANNELS])
+        .map(|id| {
             let editor_url = supervised_draft_editor_url(id);
             let supervised_draft = editor_url.is_some();
             let name = match id {
                 "zhihu" => "Zhihu",
                 "wechat_oa" => "WeChat Official Account",
+                WECHAT_CHANNELS => "WeChat Channels",
                 "juejin" => "Juejin",
                 "csdn" => "CSDN",
                 "segmentfault" => "SegmentFault",
@@ -87,11 +93,17 @@ pub fn platform_catalog() -> Vec<PlatformInfo> {
                 "v2ex" => "Manual-only by policy — never automated, even as a draft.",
                 "generic" => "Portable Markdown + assets bundle.",
                 "wechat_oa" => "HTML export + Draft Box read-back; live persistence is unverified.",
+                WECHAT_CHANNELS => "Video-only supervised drafts; live persistence is unverified.",
                 _ => "Supervised draft-first; live persistence is unverified.",
             };
             PlatformInfo {
                 id,
                 name,
+                content_kind: if id == WECHAT_CHANNELS {
+                    "video"
+                } else {
+                    "article"
+                },
                 editor_url,
                 supervised_draft,
                 mode: if supervised_draft {
@@ -106,10 +118,24 @@ pub fn platform_catalog() -> Vec<PlatformInfo> {
 }
 
 pub fn is_valid_platform(id: &str) -> bool {
+    id == WECHAT_CHANNELS || is_article_platform(id)
+}
+
+pub(crate) fn is_article_platform(id: &str) -> bool {
     ADAPTERS.iter().any(|adapter| adapter.id() == id)
 }
 
+pub(super) fn ensure_article_target(platform: &str) -> Result<()> {
+    if platform == WECHAT_CHANNELS {
+        return Err(invalid(format!(
+            "Platform {platform:?} is video-only; use `kirzner publish video-package`"
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn lookup(platform: &str) -> Result<&'static (dyn PublisherAdapter + Sync)> {
+    ensure_article_target(platform)?;
     ADAPTERS
         .into_iter()
         .find(|adapter| adapter.id() == platform)

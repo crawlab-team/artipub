@@ -16,6 +16,8 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --platform <generic|juejin|zhihu|csdn|segmentfault|cnblogs|v2ex|jianshu| \
     oschina|wechat_oa> \
     --out <dir>\n  \
+    kirzner publish video-package --experiment <id> --version <n> --platform wechat_channels \
+    --video <path> [--cover <path>] --title <title> [--description <desc>] [--tags <csv>] --out <dir>\n  \
     kirzner publish record --experiment <id> --version <n> --package-digest <sha256> \
     --url <https-url>\n  kirzner campaign <plan|status|approve|run> <campaign.md>\n  \
     kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> \
@@ -36,6 +38,7 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
 enum Cli<'a> {
     Import(&'a Path),
     Package(publish::PackageRequest<'a>),
+    VideoPackage(publish::VideoPackageInput<'a>),
     Record {
         experiment_id: &'a str,
         version: u32,
@@ -161,6 +164,32 @@ fn parse_cli(args: &[OsString]) -> io::Result<Option<Cli<'_>>> {
                 out: Path::new(args["--out"]),
             })))
         }
+        [noun, verb, args @ ..] if noun == "publish" && verb == "video-package" => {
+            let args = flags_optional(
+                args,
+                &[
+                    "--experiment",
+                    "--version",
+                    "--platform",
+                    "--video",
+                    "--title",
+                    "--out",
+                ],
+                &["--cover", "--description", "--tags"],
+            )?;
+            let tags = args.get("--tags").copied().map(text).transpose()?;
+            Ok(Some(Cli::VideoPackage(publish::VideoPackageInput {
+                experiment_id: text(args["--experiment"])?,
+                version: text(args["--version"])?.parse().map_err(|_| usage())?,
+                platform: text(args["--platform"])?,
+                video: Path::new(args["--video"]),
+                cover: args.get("--cover").copied().map(Path::new),
+                title: text(args["--title"])?,
+                description: args.get("--description").copied().map(text).transpose()?,
+                tags: tags.map_or_else(Vec::new, |tags| tags.split(',').collect()),
+                out: Path::new(args["--out"]),
+            })))
+        }
         [noun, verb, args @ ..] if noun == "publish" && verb == "record" => {
             let args = flags(
                 args,
@@ -283,13 +312,10 @@ impl Cli<'_> {
                 println!("{} {}", article.id, article.source_sha256);
             }
             Self::Package(request) => {
-                let result = publish::package(store, data, request).await?;
-                println!(
-                    "{} {} {}",
-                    result.attempt_id,
-                    result.digest,
-                    result.path.display()
-                );
+                print_package(publish::package(store, data, request).await?);
+            }
+            Self::VideoPackage(request) => {
+                print_package(publish::package_video(store, data, request).await?);
             }
             Self::Record {
                 experiment_id,
@@ -446,6 +472,15 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn print_package(result: publish::Packaged) {
+    println!(
+        "{} {} {}",
+        result.attempt_id,
+        result.digest,
+        result.path.display()
+    );
+}
+
 fn print_publish_status(
     workspace: Option<&kirzner::model::Workspace>,
     experiment_id: Option<&str>,
@@ -464,12 +499,18 @@ fn print_publish_status(
         println!("No publish packages found.");
     } else {
         for attempt in attempts {
+            let (kind, content_id) = match attempt.video_id.as_deref() {
+                Some(video_id) => ("video", video_id),
+                None => (
+                    "article",
+                    attempt.article_id.as_deref().unwrap_or("unknown"),
+                ),
+            };
             println!(
-                "{} experiment={} platform={} article={} proposal_version={} current_proposal_version={} stale={} state={} unresolved_unknown={} event_count={} draft_id={} draft_url={} public_url={}",
+                "{} experiment={} platform={} {kind}={content_id} proposal_version={} current_proposal_version={} stale={} state={} unresolved_unknown={} event_count={} draft_id={} draft_url={} public_url={}",
                 attempt.attempt_id,
                 attempt.experiment_id.as_deref().unwrap_or("unknown"),
                 attempt.platform.as_deref().unwrap_or("unknown"),
-                attempt.article_id.as_deref().unwrap_or("unknown"),
                 attempt
                     .proposal_version
                     .map_or_else(|| "unknown".into(), |version| version.to_string()),
