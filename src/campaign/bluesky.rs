@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
+use zeroize::{Zeroize, Zeroizing};
 
 const PUBLIC_API: &str = "https://public.api.bsky.app";
 const HEALTH: &str = "https://brittlegill.us-west.host.bsky.network/xrpc/_health";
@@ -181,6 +182,12 @@ pub struct Bluesky {
     password: Option<String>,
 }
 
+impl Drop for Bluesky {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
 impl Bluesky {
     pub fn new(
         builder: ClientBuilder,
@@ -205,14 +212,7 @@ impl Bluesky {
     }
 
     pub fn from_env() -> Result<Self, String> {
-        let proxy = std::env::var("HTTPS_PROXY")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                std::env::var("https_proxy")
-                    .ok()
-                    .filter(|value| !value.is_empty())
-            });
+        let proxy = Self::proxy_env();
         let handle = std::env::var("BLUESKY_HANDLE").ok();
         Self::new(
             Client::builder(),
@@ -220,6 +220,65 @@ impl Bluesky {
             handle.as_deref(),
             std::env::var("BLUESKY_APP_PASSWORD").ok(),
         )
+    }
+
+    fn proxy_env() -> Option<String> {
+        std::env::var("HTTPS_PROXY")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                std::env::var("https_proxy")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+            })
+    }
+
+    pub(crate) fn stored(handle: &str, password: &str) -> Result<Self, crate::credentials::Error> {
+        use crate::credentials::Error;
+        let proxy = Self::proxy_env();
+        if let Some(proxy) = &proxy {
+            let url = Url::parse(proxy).map_err(|_| Error::ProviderUnavailable)?;
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err(Error::ProviderUnavailable);
+            }
+        }
+        Self::new(
+            Client::builder(),
+            proxy.as_deref(),
+            Some(handle),
+            Some(password.to_owned()),
+        )
+        .map_err(|_| Error::ProviderUnavailable)
+    }
+
+    pub(crate) async fn verify_credential(
+        &self,
+        handle: &str,
+    ) -> Result<(), crate::credentials::Error> {
+        use crate::credentials::Error;
+        let intent = self
+            .resolve(handle, "", "credential-health-check")
+            .await
+            .map_err(|_| Error::ProviderUnavailable)?;
+        self.login(
+            &intent,
+            self.password
+                .as_deref()
+                .ok_or(Error::ProviderAuthentication)?,
+        )
+        .await
+        .map(Zeroizing::new)
+        .map(drop)
+        .map_err(|error| match error {
+            ApiError::Status(_, name) if name == "ExpiredToken" => Error::ProviderExpired,
+            ApiError::Status(status, _) | ApiError::Json(status) | ApiError::Body(status, _)
+                if matches!(status.as_u16(), 400 | 401 | 403) =>
+            {
+                Error::ProviderAuthentication
+            }
+            ApiError::Invalid(_) => Error::ProviderAuthentication,
+            _ => Error::ProviderUnavailable,
+        })
     }
 
     pub async fn health(&self, url: Option<&str>) -> Result<u16, String> {
@@ -333,19 +392,24 @@ impl Bluesky {
                 "Set BLUESKY_HANDLE and BLUESKY_APP_PASSWORD for the approved handle".into(),
             );
         };
+        self.login(intent, password)
+            .await
+            .map_err(|error| self.diagnostic(&error, "session"))
+    }
+
+    async fn login(&self, intent: &BlueskyIntent, password: &str) -> Result<String, ApiError> {
         let (status, session): (_, Session) = self
             .read(
                 self.client
                     .post(self.xrpc(&intent.pds, "com.atproto.server.createSession"))
                     .json(&json!({ "identifier": intent.account, "password": password })),
             )
-            .await
-            .map_err(|error| self.diagnostic(&error, "session"))?;
+            .await?;
         if session.identity.did != intent.did
             || session.identity.handle != intent.account
             || session.access_jwt.is_empty()
         {
-            return Err(self.diagnostic(&ApiError::Invalid(status), "session"));
+            return Err(ApiError::Invalid(status));
         }
         Ok(session.access_jwt)
     }

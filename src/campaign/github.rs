@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
+use zeroize::Zeroize;
 
 const READ_ERROR: &str = "GitHub release lookup could not be verified";
 
@@ -39,6 +40,12 @@ pub struct GitHubReleases {
     token: Option<String>,
 }
 
+impl Drop for GitHubReleases {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
 impl GitHubReleases {
     pub fn new(builder: ClientBuilder, token: Option<String>) -> Result<Self, String> {
         Ok(Self {
@@ -51,6 +58,34 @@ impl GitHubReleases {
 
     pub fn from_env() -> Result<Self, String> {
         Self::new(Client::builder(), std::env::var("GITHUB_TOKEN").ok())
+    }
+
+    pub(crate) fn stored(token: &str) -> Result<Self, crate::credentials::Error> {
+        Self::new(Client::builder(), Some(token.into()))
+            .map_err(|_| crate::credentials::Error::ProviderUnavailable)
+    }
+
+    pub(crate) async fn verify_credential(&self) -> Result<String, crate::credentials::Error> {
+        use crate::credentials::Error;
+        let response = self
+            .request(Self::url(&["user"]), true, None)
+            .send()
+            .await
+            .map_err(|_| Error::ProviderUnavailable)?;
+        crate::credentials::providers::check_status(response.status())?;
+        let actor: Actor = read(response, 1024 * 1024)
+            .await
+            .map_err(|_| Error::ProviderUnavailable)?;
+        let login = actor.login.to_ascii_lowercase();
+        if login.is_empty()
+            || login.len() > 39
+            || !login
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(Error::ProviderUnavailable);
+        }
+        Ok(login)
     }
 
     fn url(segments: &[&str]) -> Url {

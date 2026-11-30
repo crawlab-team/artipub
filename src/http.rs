@@ -1,5 +1,5 @@
 use crate::{
-    handoffs, marketing,
+    credentials, handoffs, marketing,
     model::{BusinessError, Mutation, Workspace},
     publish::{self, PublishError},
     storage::{BusinessStore, LOCAL_WORKSPACE_ID, StorageError, StoredArticle},
@@ -188,6 +188,10 @@ pub fn router_with_allowed_origins(
     allowed_origins: Vec<AllowedOrigin>,
 ) -> Router {
     state.frontend_dir = frontend;
+    let credential_routes = credentials::http::environment_router(
+        state.store.credential_database(),
+        credentials::http::live_verifier(),
+    );
     Router::new()
         .route("/api/workspace", get(workspace).post(mutate))
         .route("/api/health", get(health))
@@ -221,11 +225,12 @@ pub fn router_with_allowed_origins(
         .route("/publishing", get(index))
         .route("/platforms", get(index))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
+        .with_state(Arc::new(state))
+        .merge(credential_routes)
         .layer(middleware::from_fn_with_state(
             allowed_origins,
             local_boundary,
         ))
-        .with_state(Arc::new(state))
 }
 
 async fn index(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
@@ -310,7 +315,11 @@ async fn local_boundary(
 }
 
 fn forbidden(message: &str) -> Response {
-    ApiError(StatusCode::FORBIDDEN, message.into()).into_response()
+    let mut response = ApiError(StatusCode::FORBIDDEN, message.into()).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
 }
 
 fn is_loopback_host(host: &str) -> bool {

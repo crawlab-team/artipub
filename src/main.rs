@@ -1,5 +1,5 @@
 use kirzner::{
-    AppState, BusinessStore, campaign,
+    AppState, BusinessStore, campaign, credentials,
     model::{Command, DraftEvidenceKind, OverwriteCheck},
     publish, router_with_allowed_origins,
 };
@@ -33,7 +33,12 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --note <text> --readback-evidence <text>\n  \
     kirzner publish status [--experiment <id>] [--attempt <id>] [--json]\n  \
     kirzner campaign reconcile <campaign.md> <item> --absent\n  \
-    kirzner campaign check-bluesky-health [url]";
+    kirzner campaign check-bluesky-health [url]\n  \
+    kirzner campaign run <campaign.md> --use-credential-store \
+    [--bluesky-credential <id>] [--github-credential <id>]\n  \
+    kirzner credentials <import-env|rotate-kek|list>\n  \
+    kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
+    [--capabilities <comma-separated-allowlist>]";
 
 enum Cli<'a> {
     Import(&'a Path),
@@ -336,6 +341,13 @@ impl Cli<'_> {
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let data = PathBuf::from(std::env::var("KIRZNER_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    if let [group, rest @ ..] = args.as_slice()
+        && group == "credentials"
+    {
+        credentials_cli(&data, rest).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let [group, command, rest @ ..] = args.as_slice()
         && group == "campaign"
     {
@@ -346,6 +358,47 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     text(file)?,
                     &campaign::GitHubReleases::from_env()?,
                     &campaign::Bluesky::from_env()?,
+                )
+                .await?;
+                println!("{}", serde_json::to_string_pretty(&results)?);
+                return Ok(if results.iter().all(|result| result.status == "public") {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                });
+            }
+            (Some("run"), [file, option, flags @ ..]) if option == "--use-credential-store" => {
+                let flags =
+                    flags_optional(flags, &[], &["--bluesky-credential", "--github-credential"])?;
+                let bluesky_id = flags
+                    .get("--bluesky-credential")
+                    .map(|value| text(value))
+                    .transpose()?;
+                let github_id = flags
+                    .get("--github-credential")
+                    .map(|value| text(value))
+                    .transpose()?;
+                if (bluesky_id.is_none() && github_id.is_none())
+                    || [bluesky_id, github_id]
+                        .into_iter()
+                        .flatten()
+                        .any(|id| !credentials::crypto::valid_id(id))
+                {
+                    return Err(usage().into());
+                }
+                let store = open_business_store(&data).await?;
+                let store = store
+                    .credential_database()
+                    .open(credentials::crypto::Keys::from_env()?)
+                    .await?;
+                let results = campaign::run_campaign_with_credentials(
+                    &std::env::current_dir()?,
+                    text(file)?,
+                    campaign::CampaignCredentials {
+                        store: &store,
+                        github_id,
+                        bluesky_id,
+                    },
                 )
                 .await?;
                 println!("{}", serde_json::to_string_pretty(&results)?);
@@ -416,7 +469,6 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
     let cli = parse_cli(&args)?;
-    let data = PathBuf::from(std::env::var("KIRZNER_DATA_DIR").unwrap_or_else(|_| "data".into()));
     let cli = match cli {
         Some(Cli::Status {
             experiment_id,
@@ -441,9 +493,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         cli => cli,
     };
-    std::fs::create_dir_all(&data)?;
-    let url = format!("sqlite://{}", data.join("kirzner.sqlite3").display());
-    let store = BusinessStore::connect(&url).await?;
+    let store = open_business_store(&data).await?;
     if let Some(cli) = cli {
         cli.run(&store, &data).await?;
         return Ok(ExitCode::SUCCESS);
@@ -470,6 +520,60 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     )
     .await?;
     Ok(ExitCode::SUCCESS)
+}
+
+async fn open_business_store(data: &Path) -> Result<BusinessStore, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(data)?;
+    let url = format!("sqlite://{}", data.join("kirzner.sqlite3").display());
+    Ok(BusinessStore::connect(&url).await?)
+}
+
+async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    use credentials::{
+        Actor,
+        auth::{Capability, Scope},
+        crypto::Keys,
+        providers::LiveVerifier,
+    };
+    match args {
+        [verb, args @ ..] if verb == "issue-token" => {
+            let flags = flags_optional(args, &["--scope", "--actor"], &["--capabilities"])?;
+            let scope = Scope::parse(text(flags["--scope"])?)?;
+            let actor = text(flags["--actor"])?;
+            let capabilities = flags
+                .get("--capabilities")
+                .map(|value| {
+                    text(value)?
+                        .split(',')
+                        .map(Capability::parse)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| usage())
+                })
+                .transpose()?
+                .unwrap_or_default();
+            let database = open_business_store(data).await?.credential_database();
+            let token = database.issue_token(scope, actor, &capabilities).await?;
+            println!("{}", token.as_str());
+        }
+        [verb] if verb == "import-env" || verb == "rotate-kek" || verb == "list" => {
+            let keys = Keys::from_env()?;
+            let database = open_business_store(data).await?.credential_database();
+            let store = database.open(keys).await?;
+            if verb == "rotate-kek" {
+                store.rotate_kek(&Actor::system()).await?;
+                println!("Credential master key rotation verified");
+            } else if verb == "import-env" {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&store.import_env(&LiveVerifier).await?)?
+                );
+            } else {
+                println!("{}", serde_json::to_string_pretty(&store.list().await?)?);
+            }
+        }
+        _ => return Err(usage().into()),
+    }
+    Ok(())
 }
 
 fn print_package(result: publish::Packaged) {

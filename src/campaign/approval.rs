@@ -43,7 +43,7 @@ fn sha(value: &Value) -> Result<String, String> {
 fn jopt(v: &Option<String>) -> Value {
     v.as_ref().map_or(Value::Null, |s| json!(s))
 }
-pub(super) fn bluesky_handle(value: &str) -> bool {
+pub(crate) fn bluesky_handle(value: &str) -> bool {
     value.len() <= 253
         && value.split('.').count() >= 2
         && value.split('.').all(|part| {

@@ -891,17 +891,20 @@ name = "kirzner"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "http-body-util",
  "percent-encoding",
  "rcgen",
  "regex",
  "reqwest",
+ "ring",
  "scraper",
  "serde",
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
  "sqlx",
+ "subtle",
  "thiserror",
  "time",
  "tokio",
@@ -910,6 +913,7 @@ dependencies = [
  "unicode-segmentation",
  "unsafe-libyaml",
  "url",
+ "zeroize",
 ]
 
 [[package]]
