@@ -669,6 +669,37 @@ async function verifyOwnerJourney(browser) {
         return values.some(value => value?.includes(secret) || value?.includes('kz_owner_') || value?.includes('synthetic-password-value'))
       }, token)
       assert.equal(leaked, false)
+
+      // Age the monitoring cache so returning to the queue starts a background refetch.
+      await page.clock.setFixedTime(new Date(Date.now() + 60_000))
+      const monitoringUrl = `${origin}/api/monitoring/summary`
+      let rejectRefetch
+      const rejected = new Promise(resolve => { rejectRefetch = resolve })
+      await page.route(monitoringUrl, async route => {
+        await rejected
+        await route.fulfill({ status: 401 })
+      }, { times: 1 })
+      try {
+        const refetch = page.waitForRequest(monitoringUrl)
+        await queueLink.click()
+        await refetch
+        await summary.getByText('2 Replies to review', { exact: true }).waitFor()
+        await performance.getByText('Followers 42', { exact: true }).waitFor()
+        rejectRefetch()
+        await performance.getByRole('link', { name: 'Unlock monitoring', exact: true }).waitFor()
+        await summary.getByText('— Replies to review', { exact: true }).waitFor()
+        assert.equal(await performance.getByText('Followers 42', { exact: true }).count(), 0)
+        assert.equal(await post.count(), 0)
+        assert.equal(await replies.getByRole('link', { name: 'Open thread', exact: true }).count(), 0)
+        await credentialsLink.click()
+        await unlock.waitFor()
+        assert.equal(await credential.count(), 0)
+      } finally {
+        rejectRefetch()
+        await page.unroute(monitoringUrl)
+      }
+
+      await unlockOwner()
       await page.reload()
       await unlock.waitFor()
       assert.equal(await ownerInput.inputValue(), '')

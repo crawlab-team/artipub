@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import { createContext, useContext, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 
 export type Credential = {
@@ -21,7 +21,7 @@ export class OwnerApiError extends Error {
 export const credentialsPath = '/api/credentials'
 export const credentialsKey = ['owner', 'credentials'] as const
 
-function ownerSession(token: string) {
+function ownerSession(token: string, onUnauthorized: () => void) {
   const controller = new AbortController()
   return {
     signal: controller.signal,
@@ -42,6 +42,7 @@ function ownerSession(token: string) {
         redirect: 'error',
         signal: controller.signal,
       })
+      if (response.status === 401) onUnauthorized()
       if (!response.ok) throw new OwnerApiError(response.status)
       return response.json() as Promise<T>
     },
@@ -58,25 +59,34 @@ const OwnerAuth = createContext<{
 
 export function OwnerAuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<OwnerSession | null>(null)
+  const active = useRef<OwnerSession | null>(null)
   const client = useQueryClient()
+
+  function endSession(target: OwnerSession) {
+    if (active.current !== target) return
+    active.current = null
+    target.close()
+    setSession(null)
+    client.removeQueries({ queryKey: ['owner'] })
+  }
+
+  function lock() {
+    if (active.current) endSession(active.current)
+  }
 
   async function unlock(token: string) {
     if (!/^kz_owner_[A-Za-z0-9_-]+$/.test(token)) throw new OwnerApiError(401)
-    const next = ownerSession(token)
+    const next = ownerSession(token, () => endSession(next))
     try {
       const credentials = await next.request<Credential[]>(credentialsPath)
+      lock()
+      active.current = next
       client.setQueryData(credentialsKey, credentials)
       setSession(next)
     } catch (error) {
       next.close()
       throw error
     }
-  }
-
-  function lock() {
-    session?.close()
-    setSession(null)
-    client.removeQueries({ queryKey: ['owner'] })
   }
 
   return <OwnerAuth.Provider value={{ session, unlock, lock }}>{children}</OwnerAuth.Provider>
