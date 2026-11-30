@@ -54,6 +54,9 @@ Old immutable snapshots are preserved.
 
 ## Manual publication packages
 
+The supervised multi-platform publishing lifecycle is specified in
+[`supervised-publishing.md`](supervised-publishing.md).
+
 The Rust publishing workflow replaces legacy ArtiPub's Puppeteer and
 cookie-scraping design with local deterministic handoff packages. The core
 makes no network calls, uses no publishing credentials, and does not automate
