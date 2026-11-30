@@ -5,6 +5,7 @@ mod juejin;
 mod oschina;
 mod segmentfault;
 mod v2ex;
+mod wechat_oa;
 mod zhihu;
 
 use super::{Article, GenericAdapter, PlatformArticle, PublisherAdapter, Result, invalid};
@@ -15,10 +16,11 @@ use juejin::Juejin;
 use oschina::Oschina;
 use segmentfault::Segmentfault;
 use v2ex::V2ex;
+use wechat_oa::WechatOa;
 use zhihu::Zhihu;
 
 const MAX_TITLE_CHARS: usize = 100;
-const ADAPTERS: [&(dyn PublisherAdapter + Sync); 9] = [
+const ADAPTERS: [&(dyn PublisherAdapter + Sync); 10] = [
     &GenericAdapter,
     &Juejin,
     &Zhihu,
@@ -28,6 +30,7 @@ const ADAPTERS: [&(dyn PublisherAdapter + Sync); 9] = [
     &V2ex,
     &Jianshu,
     &Oschina,
+    &WechatOa,
 ];
 
 pub(super) fn lookup(platform: &str) -> Result<&'static (dyn PublisherAdapter + Sync)> {
@@ -93,6 +96,7 @@ mod tests {
             "v2ex",
             "jianshu",
             "oschina",
+            "wechat_oa",
         ] {
             let adapter = lookup(id).unwrap();
             let limit = if id == "v2ex" { 120 } else { 100 };
@@ -148,6 +152,7 @@ mod tests {
         for (id, creator) in [
             ("v2ex", "https://www.v2ex.com/write"),
             ("jianshu", "https://www.jianshu.com/writer"),
+            ("wechat_oa", "https://mp.weixin.qq.com/"),
         ] {
             let adapter = lookup(id).unwrap();
             assert_eq!(adapter.creator_url(), Some(creator));

@@ -137,7 +137,9 @@ function snapshotProposal(attempt: Attempt) {
 function SupervisedDraftPanel({ attempt }: { attempt: Attempt }) {
   const { workspace, save, busy } = useWorkspace()
   const pkg = attempt.publish_package
-  if (!pkg || pkg.platform !== 'zhihu') return null
+  if (!pkg || !['zhihu', 'wechat_oa'].includes(pkg.platform)) return null
+  const isWechat = pkg.platform === 'wechat_oa'
+  const platformName = isWechat ? 'WeChat Official Account' : 'Zhihu'
   const history = attempt.supervised_draft_history || []
   const latest = history.at(-1)
   const unresolved = latest?.state === 'unknown' && !latest.reconciliation_of
@@ -156,7 +158,8 @@ function SupervisedDraftPanel({ attempt }: { attempt: Attempt }) {
   })
   return <section className="subpanel supervised-draft" aria-label="Supervised Draft Verification">
     <div className="row"><h3>Supervised Draft Verification</h3><Status tone={currentState === 'verified_draft' || currentState === 'confirmed_public' ? 'good' : currentState === 'unknown' ? 'amber' : ''}>{currentState}</Status></div>
-    <p className="muted">Draft verification never publishes publicly. Use your visible Zhihu session. Manually publishing and recording the live URL is a separate operator action.</p>
+    <p className="muted">Draft verification never publishes publicly. Use your visible {platformName} session. Manually publishing and recording the live URL is a separate operator action.</p>
+    {isWechat && <p className="finding">Explicitly save the draft and confirm it appears in Draft Box before recording verification. WeChat editor autosave persistence is unverified until an owner-approved live check. The operator handles admin QR verification and the final Publish action.</p>}
     <p className="technical">Bound to proposal version {attempt.proposal_version} · package digest <code>{pkg.digest}</code></p>
     {staleVersion && <p role="status" className="finding">This handoff is for proposal version {attempt.proposal_version}, while the current proposal is version {currentProposal?.version ?? 'unavailable'}. New draft preparation, verification, and unknown outcome records are disabled for this stale version.</p>}
     {history.length > 0 && <ol className="draft-history">{history.map((event: SupervisedDraftEvent) => <li key={event.id}>
@@ -168,7 +171,7 @@ function SupervisedDraftPanel({ attempt }: { attempt: Attempt }) {
       {event.note && <p>{event.note}</p>}{event.readback_evidence && <p>Read-back evidence: {event.readback_evidence}</p>}
     </li>)}</ol>}
     {!unresolved && !staleVersion && <>
-      <details><summary>Record prepared in editor</summary><p className="muted">Confirm the Zhihu editor was empty or already matched this digest. A populated conflict is refused without changing workspace state. Use the separate unknown outcome form only when the result is genuinely ambiguous.</p>
+      <details><summary>Record prepared in editor</summary><p className="muted">Confirm the {platformName} editor was empty or already matched this digest. A populated conflict is refused without changing workspace state. Use the separate unknown outcome form only when the result is genuinely ambiguous.</p>
         <Form key={`draft-prepare-${workspace.revision}-${attempt.id}`} submit="Record prepared in editor" busy={busy} onSubmit={data => {
           const overwriteCheck = text(data, 'overwrite_check')
           return overwriteCheck === 'populated_conflict'
@@ -180,7 +183,7 @@ function SupervisedDraftPanel({ attempt }: { attempt: Attempt }) {
           <Field name="evidence" label="Preparation evidence or note"/>
         </Form>
       </details>
-      <details><summary>Verify saved draft by read-back</summary><p className="muted">Check the title and the normalized content digest against the package manifest, confirm the draft identity, and ensure the article remains unpublished.</p>
+      <details><summary>Verify saved draft by read-back</summary><p className="muted">{isWechat ? 'After explicitly saving, confirm the article appears in Draft Box; check the title, summary, content, and uploaded images, and ensure the article remains unpublished.' : 'Check the title and the normalized content digest against the package manifest, confirm the draft identity, and ensure the article remains unpublished.'}</p>
         <Form key={`draft-verify-${workspace.revision}-${attempt.id}`} submit="Record verified draft" busy={busy} onSubmit={data => save({ ...command(data, 'verify_draft'), draft_id: text(data, 'draft_id'), draft_url: text(data, 'draft_url') || null, readback_digest: text(data, 'readback_digest').trim() })}>
           <Field name="draft_id" label="Saved draft ID" short/>
           <Field name="draft_url" label="Saved draft URL" short required={false}/>
