@@ -130,15 +130,25 @@ async function seedBusiness() {
   return { product, opportunity: withOpportunity.opportunities[0], handoff, original, result }
 }
 
-async function seedPublishing() {
+async function seedPublishing(page) {
   const article = await api('/api/articles', {
     title, summary: 'SYNTHETIC browser fixture for publishing review.',
     body_markdown: markdown, tags: ['synthetic', 'draft'], category: 'Review', cover: null,
   }, 201)
-  // The fixture stands in for the operator triggering package preparation.
   const { packages, experiment_id } = await api(`/api/articles/${article.id}/package`, {
     platforms: [...variants.map(item => item.draft), 'juejin', 'csdn', ...variants.map(item => item.manual)],
   })
+  await visit(page, '/', 'Exception queue')
+  const pending = page.getByRole('article', { name: title, exact: true })
+  await pending.getByRole('link', { name: 'View packages', exact: true }).click()
+  await page.waitForURL(`${base}/articles/${article.id}`)
+  const zhihu = page.getByRole('article', { name: 'Zhihu', exact: true })
+  await zhihu.getByText('Publishing checklist and evidence', { exact: true }).click()
+  await zhihu.getByText('Preview exact packaged content', { exact: true }).click()
+  await zhihu.getByRole('region', { name: 'Zhihu packaged preview', exact: true }).getByText('Read-back evidence', { exact: true }).waitFor()
+  await visit(page, '/', 'Exception queue')
+  const approved = await workspaceClick(pending.getByRole('button', { name: 'Approve A', exact: true }), 'decide_proposal')
+  assert.equal(approved.workspace.experiments.find(item => item.id === experiment_id).decisions.at(-1).approved, true)
   const byPlatform = Object.fromEntries(packages.map(entry => [entry.platform, entry]))
   for (const { draft } of variants) {
     const { attempt_id, package_digest } = byPlatform[draft]
@@ -471,7 +481,7 @@ try {
   await empty.getByRole('heading', { name: 'No articles or drafts yet', exact: true }).waitFor()
 
   const business = await seedBusiness()
-  const publishing = await seedPublishing()
+  const publishing = await seedPublishing(page)
 
   for (const [i, variant] of variants.entries()) {
     await page.setViewportSize({ width: variant.width, height: variant.height })
