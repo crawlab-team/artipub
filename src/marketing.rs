@@ -175,18 +175,30 @@ fn ensure_draft_outcome_resolved(attempt: &Attempt) -> Result<()> {
 }
 
 fn ensure_unknown_draft_allowed(attempt: &Attempt, version: u32, digest: &str) -> Result<()> {
-    let allowed = attempt.supervised_draft_history.last().is_none_or(|event| {
-        (event.state == SupervisedDraftState::Unknown && event.reconciliation_of.is_some())
-            || (event.state == SupervisedDraftState::PreparedInEditor
+    match attempt.supervised_draft_history.last() {
+        None => Ok(()),
+        Some(event)
+            if event.state == SupervisedDraftState::Unknown
+                && event.reconciliation_of.is_some() =>
+        {
+            Ok(())
+        }
+        Some(event)
+            if event.state == SupervisedDraftState::PreparedInEditor
                 && event.proposal_version == version
-                && event.package_digest == digest)
-    });
-    if allowed {
-        Ok(())
-    } else {
-        Err(BusinessError::Conflict(
+                && event.package_digest == digest =>
+        {
+            Ok(())
+        }
+        Some(event) if event.state == SupervisedDraftState::Unknown => Err(
+            BusinessError::Conflict("Reconcile the unknown draft outcome before retrying".into()),
+        ),
+        Some(event) if event.state == SupervisedDraftState::VerifiedDraft => Err(
+            BusinessError::Conflict("The draft outcome is already verified".into()),
+        ),
+        Some(_) => Err(BusinessError::Conflict(
             "Record matching editor preparation before an unknown outcome".into(),
-        ))
+        )),
     }
 }
 
@@ -907,11 +919,9 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                 ));
             }
             let index = authorized_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
-            if workspace
-                .attempts
-                .iter()
-                .find(|attempt| attempt.id == attempt_id)
-                .and_then(|attempt| attempt.supervised_draft_history.last())
+            if workspace.attempts[index]
+                .supervised_draft_history
+                .last()
                 .is_some_and(|event| {
                     event.state == SupervisedDraftState::Unknown
                         && event.proposal_version == version

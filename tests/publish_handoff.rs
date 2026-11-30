@@ -333,7 +333,7 @@ impl Fixture {
             let index = args.len() - 2;
             args.splice(index..index, ["--draft-url", url]);
         }
-        self.cli(&args.iter().map(|arg| OsStr::new(arg)).collect::<Vec<_>>())
+        self.cli(&args.iter().map(OsStr::new).collect::<Vec<_>>())
     }
 
     fn verify_draft(&self, attempt: &str, version: &str, digest: &str) -> Output {
@@ -773,6 +773,47 @@ async fn unknown_draft_can_start_empty_or_follow_reconciliation() {
             Err(kirzner::model::BusinessError::Invalid(_))
         ));
     }
+}
+
+#[tokio::test]
+async fn identical_unknown_draft_replay_still_requires_current_authorization() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nBody\n");
+    let fields = stdout(fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out")))
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let (attempt_id, digest) = (&fields[0], &fields[1]);
+    let reason = "Synthetic ambiguous save result";
+    assert!(
+        fixture
+            .unknown_draft(attempt_id, "1", digest)
+            .status
+            .success()
+    );
+
+    fixture
+        .apply(Command::ReviseProposal {
+            experiment_id: "experiment-1".into(),
+            proposal: proposal("Draft two"),
+        })
+        .await;
+
+    let mut workspace = fixture.store.load_workspace("local").await.unwrap();
+    assert!(matches!(
+        marketing::apply(
+            &mut workspace,
+            Command::UnknownDraft {
+                attempt_id: attempt_id.clone(),
+                version: 1,
+                package_digest: digest.clone(),
+                evidence_kind: kirzner::model::DraftEvidenceKind::Synthetic,
+                reason: reason.into(),
+            }
+        ),
+        Err(kirzner::model::BusinessError::Conflict(_))
+    ));
 }
 
 #[tokio::test]
