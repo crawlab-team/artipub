@@ -116,7 +116,7 @@ impl<'a> Bundle<'a> {
                 editor_url: "https://zhuanlan.zhihu.com/write",
                 proposal_version: proposal_version.unwrap_or_default(),
                 package_digest: &digest,
-                expected_title: &manifest.title,
+                expected_title: manifest.title,
                 overwrite_policy: "refuse_populated_conflict",
                 lifecycle_states: [
                     "prepared_in_editor",
