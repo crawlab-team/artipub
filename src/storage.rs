@@ -71,6 +71,10 @@ impl BusinessStore {
         crate::credentials::Database::new(self.pool.clone())
     }
 
+    pub fn monitoring_store(&self) -> crate::monitoring::MonitoringStore {
+        crate::monitoring::MonitoringStore::new(self.pool.clone())
+    }
+
     pub async fn connect(url: &str) -> Result<Self> {
         let options = SqliteConnectOptions::from_str(url)?
             .create_if_missing(true)
@@ -112,7 +116,9 @@ impl BusinessStore {
         )
         .execute(&pool)
         .await?;
-        Ok(Self { pool })
+        let store = Self { pool };
+        store.monitoring_store().migrate().await?;
+        Ok(store)
     }
 
     /// Open an existing SQLite workspace without migrations or write access.

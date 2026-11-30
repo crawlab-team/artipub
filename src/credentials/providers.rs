@@ -136,6 +136,32 @@ pub(crate) fn check_status(status: StatusCode) -> Result<()> {
 }
 
 impl Store {
+    pub(crate) async fn use_monitoring<T>(
+        &self,
+        id: &str,
+        provider: Provider,
+        run: impl AsyncFnOnce(&Payload) -> Result<T>,
+    ) -> Result<T> {
+        let admitted = self
+            .admit(
+                &Actor::system(),
+                id,
+                TargetAction::MonitoringFetch,
+                |payload| {
+                    payload.provider() == provider
+                        && matches!(provider, Provider::Bluesky | Provider::Vercel)
+                },
+            )
+            .await?;
+        let result = run(&admitted.payload).await;
+        self.finish(
+            &admitted,
+            result.as_ref().map(|_| ()).map_err(|error| *error),
+        )
+        .await?;
+        result
+    }
+
     /// Import the selected environment values with injectable, read-only verification.
     pub async fn import_environment(
         &self,

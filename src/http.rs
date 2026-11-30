@@ -1,6 +1,7 @@
 use crate::{
     credentials, handoffs, marketing,
     model::{BusinessError, Mutation, Workspace},
+    monitoring,
     publish::{self, PublishError},
     storage::{BusinessStore, LOCAL_WORKSPACE_ID, StorageError, StoredArticle},
 };
@@ -195,6 +196,7 @@ pub fn router_with_allowed_origins(
     Router::new()
         .route("/api/workspace", get(workspace).post(mutate))
         .route("/api/health", get(health))
+        .route("/api/monitoring/summary", get(monitoring::summary))
         .route("/api/handoffs/{id}", get(handoff))
         .route("/api/handoffs/{id}/continuation", get(continuation))
         .route("/api/files", post(upload))

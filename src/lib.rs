@@ -4,6 +4,7 @@ pub mod handoffs;
 pub mod http;
 pub mod marketing;
 pub mod model;
+pub mod monitoring;
 pub mod publish;
 pub mod storage;
 
