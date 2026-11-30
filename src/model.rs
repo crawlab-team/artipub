@@ -200,6 +200,24 @@ pub struct Attempt {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
+pub enum DraftReviewChoice {
+    Approve,
+    Hold,
+    RequestChanges,
+    RequestReadback,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DraftReview {
+    pub attempt_id: String,
+    pub event_id: String,
+    pub choice: DraftReviewChoice,
+    pub note: String,
+    pub recorded_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum SupervisedDraftState {
     PreparedInEditor,
     VerifiedDraft,
@@ -344,6 +362,8 @@ pub struct Workspace {
     pub return_conflicts: Vec<ReturnConflict>,
     pub adopted_learning: Vec<AdoptedLearning>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draft_reviews: Vec<DraftReview>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub articles: Vec<ArticleRecord>,
 }
 
@@ -359,6 +379,7 @@ impl Workspace {
             attempts: vec![],
             return_conflicts: vec![],
             adopted_learning: vec![],
+            draft_reviews: vec![],
             articles: vec![],
         }
     }
@@ -472,6 +493,13 @@ pub enum Command {
         note: String,
         readback_evidence: String,
         evidence_kind: DraftEvidenceKind,
+    },
+    ReviewDraft {
+        attempt_id: String,
+        event_id: String,
+        choice: DraftReviewChoice,
+        #[serde(default)]
+        note: String,
     },
     RecordHistoricalAction {
         experiment_id: String,

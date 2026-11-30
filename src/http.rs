@@ -220,6 +220,7 @@ pub fn router_with_allowed_origins(
         .route("/articles/{id}", get(index))
         .route("/publishing", get(index))
         .route("/platforms", get(index))
+        .route("/credentials", get(index))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             allowed_origins,

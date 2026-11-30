@@ -5,18 +5,18 @@ import { Icon } from './icons'
 import { Button } from './ui/button'
 
 const publishing = [
-  { to: '/articles', label: 'Articles', icon: 'articles' },
-  { to: '/articles/new', label: 'New Article', icon: 'plus' },
-  { to: '/publishing', label: 'Publishing', icon: 'publishing' },
-  { to: '/platforms', label: 'Platforms', icon: 'platforms' },
+  { to: '/', label: 'Exception queue' },
+  { to: '/articles', label: 'Articles' },
+  { to: '/platforms', label: 'Platforms' },
+  { to: '/credentials', label: 'Credentials' },
 ] as const
 
 const businessLoop = [
-  { to: '/brief', label: 'Business brief', icon: 'brief' },
-  { to: '/opportunities', label: 'Opportunities', icon: 'opportunities' },
-  { to: '/experiments', label: 'Experiment workspace', icon: 'experiments' },
-  { to: '/handoffs', label: 'Handoffs', icon: 'handoffs' },
-  { to: '/results', label: 'Results & learning', icon: 'results' },
+  { to: '/brief', label: 'Brief' },
+  { to: '/opportunities', label: 'Opportunities' },
+  { to: '/experiments', label: 'Experiments' },
+  { to: '/results', label: 'Results' },
+  { to: '/handoffs', label: 'Handoffs' },
 ] as const
 
 const themeKey = 'kirzner-theme'
@@ -37,7 +37,7 @@ function ThemeToggle() {
   }, [dark])
 
   const label = dark ? 'Switch to light mode' : 'Switch to dark mode'
-  return <Button type="button" variant="outline" className="icon-button" aria-label={label} title={label}
+  return <Button type="button" variant="outline" className="theme-button" aria-label={label} title={label}
     onClick={() => {
       const next = dark ? 'light' : 'dark'
       localStorage.setItem(themeKey, next)
@@ -48,56 +48,26 @@ function ThemeToggle() {
 export function Shell() {
   const { workspace } = useWorkspace()
   const pathname = useLocation({ select: location => location.pathname })
-  const [collapsed, setCollapsed] = useState(false)
-  const [mobileOpen, setMobileOpen] = useState(false)
-  const isArticle = pathname === '/' || pathname.startsWith('/articles/')
-  const editing = pathname.startsWith('/articles/') && pathname !== '/articles/new'
-  const section = [...publishing, ...businessLoop].find(item => item.to === pathname)
-  const title = editing ? 'Edit Article' : section?.label ?? 'Articles'
-  const pending = workspace.attempts.filter(attempt => attempt.returns.length === 0).length
 
   function links(items: typeof publishing | typeof businessLoop) {
     return items.map(item => {
-      const active = pathname === item.to || (item.to === '/articles' && isArticle && pathname !== '/articles/new')
-      return <Link key={item.to} to={item.to} className={`nav-item${active ? ' active' : ''}`}
-        activeProps={{}} inactiveProps={{}} activeOptions={{ exact: true }} aria-current={active ? 'page' : undefined}
-        aria-label={item.label} title={item.label} onClick={() => setMobileOpen(false)}>
-        <Icon name={item.icon}/><span className="nav-text">{item.label}</span>
-        {item.to === '/handoffs' && pending > 0 && <b aria-hidden="true">{pending}</b>}
-      </Link>
+      const active = pathname === item.to || (item.to === '/articles' && pathname.startsWith('/articles/'))
+      return <Link key={item.to} to={item.to} activeOptions={{ exact: true }}
+        className="nav-item" aria-current={active ? 'page' : undefined}>{item.label}</Link>
     })
   }
 
-  return <div className="studio" data-rail={collapsed}>
-    <header className="studio-topbar">
-      <div className="topbar-section">
-        <Button type="button" variant="ghost" className="icon-button mobile-menu" aria-label="Toggle navigation"
-          aria-expanded={mobileOpen} aria-controls="studio-sidebar" onClick={() => setMobileOpen(!mobileOpen)}>
-          <Icon name="menu"/>
-        </Button>
-        <Button type="button" variant="ghost" className="icon-button desktop-menu"
-          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          aria-expanded={!collapsed} aria-controls="studio-sidebar" onClick={() => setCollapsed(!collapsed)}>
-          <Icon name="panel"/>
-        </Button>
-        <span className="section-title">{title}</span>
-      </div>
-      <div className="topbar-actions">
-        <span className="local-label" title="Local SQLite workspace"><span className="green-dot"/>Local · rev {workspace.revision}</span>
-        <Button asChild size="sm" className="quick-new"><Link to="/articles/new" aria-label="New Article" onClick={() => setMobileOpen(false)}>
-          <Icon name="plus"/><span>New Article</span>
-        </Link></Button>
-        <ThemeToggle/>
+  return <>
+    <header className="mast">
+      <div className="wrap mast-inner">
+        <Link to="/" className="brand" aria-label="Kirzner home"><span aria-hidden="true">K</span> Kirzner</Link>
+        <div className="inline"><span className="local-label">Local · rev {workspace.revision}</span><ThemeToggle/></div>
+        <nav aria-label="Publishing" className="primary-nav inline">{links(publishing)}</nav>
       </div>
     </header>
-    <aside id="studio-sidebar" className="studio-sidebar" data-open={mobileOpen}>
-      <Link to="/" className="studio-brand" aria-label="Kirzner home" onClick={() => setMobileOpen(false)}>
-        <span className="brand-icon"><Icon name="brand" width="20" height="20"/></span>
-        <span className="nav-text"><strong>Kirzner</strong><small>Draft-first publishing</small></span>
-      </Link>
-      <nav aria-label="Publishing"><span className="nav-heading">Publishing</span>{links(publishing)}</nav>
-      <nav aria-label="Business loop"><span className="nav-heading">Business loop</span>{links(businessLoop)}</nav>
-    </aside>
-    <main className={`studio-content${section && businessLoop.some(item => item.to === section.to) ? ' founder-content' : ''}`}><Outlet/></main>
-  </div>
+    <div className="business-bar">
+      <nav className="wrap inline" aria-label="Business loop"><strong>Business loop</strong>{links(businessLoop)}</nav>
+    </div>
+    <main className="wrap page"><Outlet/></main>
+  </>
 }

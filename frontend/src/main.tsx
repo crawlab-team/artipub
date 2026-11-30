@@ -1,12 +1,12 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
+import { createRootRoute, createRoute, createRouter, redirect, RouterProvider, useLocation } from '@tanstack/react-router'
 import { WorkspaceProvider } from './store'
 import { Shell } from './components/shell'
 import { ArticlesPage } from './pages/articles'
-import { ArticleEditorPage } from './pages/article-editor'
-import { PublishingPage } from './pages/publishing'
+import { ExceptionQueue, QueueSummary } from './pages/exception-queue'
+import { CredentialsPage } from './pages/credentials'
 import { PlatformsPage } from './pages/platforms'
 import { BriefPage } from './pages/brief'
 import { OpportunitiesPage } from './pages/opportunities'
@@ -14,30 +14,38 @@ import { ExperimentsPage } from './pages/experiments'
 import { HandoffsPage } from './pages/handoffs'
 import { ResultsPage } from './pages/results'
 import './styles.css'
-import './workspace.css'
-import './publishing.css'
 
-const rootRoute = createRootRoute({ component: () => <WorkspaceProvider><Shell/></WorkspaceProvider> })
+function WorkspaceRoot() {
+  const isQueue = useLocation({ select: location => location.pathname === '/' })
+  return <WorkspaceProvider unavailable={isQueue ? <QueueSummary/> : undefined}><Shell/></WorkspaceProvider>
+}
+
+const rootRoute = createRootRoute({ component: WorkspaceRoot })
 const getParentRoute = () => rootRoute
-const home = createRoute({ getParentRoute, path: '/', component: ArticlesPage })
-const articles = createRoute({ getParentRoute, path: '/articles', component: ArticlesPage })
-const newArticle = createRoute({ getParentRoute, path: '/articles/new', component: () => <ArticleEditorPage/> })
+const home = createRoute({ getParentRoute, path: '/', component: ExceptionQueue })
+const articles = createRoute({ getParentRoute, path: '/articles', component: () => <ArticlesPage/> })
+const newArticle = createRoute({ getParentRoute, path: '/articles/new', beforeLoad: () => { throw redirect({ to: '/articles' }) } })
 const article = createRoute({
   getParentRoute,
   path: '/articles/$id',
-  component: function EditArticle(): React.JSX.Element {
+  component: function ArticleDetail(): React.JSX.Element {
     const { id } = article.useParams()
-    return <ArticleEditorPage key={id} id={id}/>
+    return <ArticlesPage id={id}/>
   },
 })
 const routes = [
   home, articles, newArticle, article,
-  createRoute({ getParentRoute, path: '/publishing', component: PublishingPage }),
+  createRoute({ getParentRoute, path: '/publishing', beforeLoad: () => { throw redirect({ to: '/' }) } }),
   createRoute({ getParentRoute, path: '/platforms', component: PlatformsPage }),
+  createRoute({ getParentRoute, path: '/credentials', component: CredentialsPage }),
   createRoute({ getParentRoute, path: '/brief', component: BriefPage }),
   createRoute({ getParentRoute, path: '/opportunities', component: OpportunitiesPage }),
-  createRoute({ getParentRoute, path: '/experiments', component: ExperimentsPage }),
-  createRoute({ getParentRoute, path: '/handoffs', component: HandoffsPage }),
+  createRoute({ getParentRoute, path: '/experiments', validateSearch: (search: Record<string, unknown>): { experiment?: string } => ({
+    experiment: typeof search.experiment === 'string' ? search.experiment : undefined,
+  }), component: ExperimentsPage }),
+  createRoute({ getParentRoute, path: '/handoffs', validateSearch: (search: Record<string, unknown>): { attempt?: string } => ({
+    attempt: typeof search.attempt === 'string' ? search.attempt : undefined,
+  }), component: HandoffsPage }),
   createRoute({ getParentRoute, path: '/results', component: ResultsPage }),
 ]
 const router = createRouter({ routeTree: rootRoute.addChildren(routes), scrollRestoration: true })
@@ -48,5 +56,5 @@ declare module '@tanstack/react-router' {
   }
 }
 
-const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 5000, refetchOnWindowFocus: false } } })
+const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 5000 } } })
 ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><QueryClientProvider client={queryClient}><RouterProvider router={router}/></QueryClientProvider></React.StrictMode>)
