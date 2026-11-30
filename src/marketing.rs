@@ -123,7 +123,7 @@ pub fn authorized(experiment: &Experiment, version: u32) -> Result<()> {
     Ok(())
 }
 
-fn current_draft_attempt(
+fn authorized_draft_attempt(
     workspace: &Workspace,
     attempt_id: &str,
     version: u32,
@@ -156,6 +156,10 @@ fn current_draft_attempt(
         .find(|experiment| experiment.id == experiment_id)
         .ok_or_else(|| BusinessError::NotFound("Experiment not found".into()))?;
     authorized(experiment, version)?;
+    Ok(index)
+}
+
+fn ensure_draft_outcome_resolved(attempt: &Attempt) -> Result<()> {
     if attempt
         .supervised_draft_history
         .last()
@@ -167,7 +171,23 @@ fn current_draft_attempt(
             "Reconcile the unknown draft outcome before retrying".into(),
         ));
     }
-    Ok(index)
+    Ok(())
+}
+
+fn ensure_unknown_draft_allowed(attempt: &Attempt, version: u32, digest: &str) -> Result<()> {
+    let allowed = attempt.supervised_draft_history.last().is_none_or(|event| {
+        (event.state == SupervisedDraftState::Unknown && event.reconciliation_of.is_some())
+            || (event.state == SupervisedDraftState::PreparedInEditor
+                && event.proposal_version == version
+                && event.package_digest == digest)
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(BusinessError::Conflict(
+            "Record matching editor preparation before an unknown outcome".into(),
+        ))
+    }
 }
 
 fn append_draft_event(attempt: &mut Attempt, mut event: SupervisedDraftEvent) -> bool {
@@ -760,7 +780,8 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     "Package digest must be a lowercase SHA-256 hex string".into(),
                 ));
             }
-            let index = current_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
+            let index = authorized_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
+            ensure_draft_outcome_resolved(&workspace.attempts[index])?;
             let attempt = &mut workspace.attempts[index];
             let latest = attempt.supervised_draft_history.last();
             if latest.is_some_and(|event| {
@@ -784,7 +805,7 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     draft_url: None,
                     evidence_kind,
                     overwrite_check: Some(overwrite_check),
-                    reconciliation_note: Some(evidence),
+                    note: Some(evidence),
                     readback_evidence: None,
                     reconciliation_of: None,
                 },
@@ -803,7 +824,12 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
             evidence_kind,
         } => {
             required(&draft_id, "remote draft ID")?;
-            if !crate::publish::is_digest(&package_digest) || readback_digest != package_digest {
+            if !crate::publish::is_digest(&package_digest) {
+                return Err(BusinessError::Invalid(
+                    "Package digest must be a lowercase SHA-256 hex string".into(),
+                ));
+            }
+            if readback_digest != package_digest {
                 return Err(BusinessError::Conflict(
                     "Read-back digest does not match the prepared package".into(),
                 ));
@@ -815,7 +841,8 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     "Draft URL must be an absolute HTTPS URL".into(),
                 ));
             }
-            let index = current_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
+            let index = authorized_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
+            ensure_draft_outcome_resolved(&workspace.attempts[index])?;
             let attempt = &mut workspace.attempts[index];
             if attempt
                 .supervised_draft_history
@@ -857,7 +884,7 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     draft_url,
                     evidence_kind,
                     overwrite_check: None,
-                    reconciliation_note: None,
+                    note: None,
                     readback_evidence: Some(readback_digest),
                     reconciliation_of: None,
                 },
@@ -879,6 +906,7 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     "Package digest must be a lowercase SHA-256 hex string".into(),
                 ));
             }
+            let index = authorized_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
             if workspace
                 .attempts
                 .iter()
@@ -888,28 +916,15 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     event.state == SupervisedDraftState::Unknown
                         && event.proposal_version == version
                         && event.package_digest == package_digest
-                        && event.reconciliation_note.as_deref() == Some(reason.as_str())
+                        && event.note.as_deref() == Some(reason.as_str())
                         && event.evidence_kind == evidence_kind
                         && event.reconciliation_of.is_none()
                 })
             {
                 return Ok(unchanged());
             }
-            let index = current_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
             let attempt = &mut workspace.attempts[index];
-            if !attempt
-                .supervised_draft_history
-                .last()
-                .is_some_and(|event| {
-                    event.state == SupervisedDraftState::PreparedInEditor
-                        && event.proposal_version == version
-                        && event.package_digest == package_digest
-                })
-            {
-                return Err(BusinessError::Conflict(
-                    "Record matching editor preparation before an unknown outcome".into(),
-                ));
-            }
+            ensure_unknown_draft_allowed(attempt, version, &package_digest)?;
             let changed = append_draft_event(
                 attempt,
                 SupervisedDraftEvent {
@@ -922,7 +937,7 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     draft_url: None,
                     evidence_kind,
                     overwrite_check: None,
-                    reconciliation_note: Some(reason),
+                    note: Some(reason),
                     readback_evidence: None,
                     reconciliation_of: None,
                 },
@@ -946,7 +961,7 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                 .is_some_and(|event| {
                     event.state == SupervisedDraftState::Unknown
                         && event.reconciliation_of.is_some()
-                        && event.reconciliation_note.as_deref() == Some(note.as_str())
+                        && event.note.as_deref() == Some(note.as_str())
                         && event.readback_evidence.as_deref() == Some(readback_evidence.as_str())
                         && event.evidence_kind == evidence_kind
                 })
@@ -976,7 +991,7 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     draft_url: unresolved.draft_url,
                     evidence_kind,
                     overwrite_check: None,
-                    reconciliation_note: Some(note),
+                    note: Some(note),
                     readback_evidence: Some(readback_evidence),
                     reconciliation_of: Some(unresolved.id),
                 },

@@ -1,3 +1,5 @@
+use axum::{body::Body, http::Request};
+use http_body_util::BodyExt;
 use kirzner::{
     BusinessStore, marketing,
     model::{Brief, Command, ProposalInput},
@@ -304,8 +306,14 @@ impl Fixture {
         self.cli(&args.map(OsStr::new))
     }
 
-    fn verify_draft(&self, attempt: &str, version: &str, digest: &str) -> Output {
-        let args = [
+    fn verify_draft_with_url(
+        &self,
+        attempt: &str,
+        version: &str,
+        digest: &str,
+        draft_url: Option<&str>,
+    ) -> Output {
+        let mut args = vec![
             "publish",
             "verify-draft",
             "--attempt",
@@ -321,7 +329,15 @@ impl Fixture {
             "--evidence-kind",
             "synthetic",
         ];
-        self.cli(&args.map(OsStr::new))
+        if let Some(url) = draft_url {
+            let index = args.len() - 2;
+            args.splice(index..index, ["--draft-url", url]);
+        }
+        self.cli(&args.iter().map(|arg| OsStr::new(arg)).collect::<Vec<_>>())
+    }
+
+    fn verify_draft(&self, attempt: &str, version: &str, digest: &str) -> Output {
+        self.verify_draft_with_url(attempt, version, digest, None)
     }
 
     fn unknown_draft(&self, attempt: &str, version: &str, digest: &str) -> Output {
@@ -540,6 +556,20 @@ async fn supervised_draft_lifecycle_is_append_only_and_never_records_publication
             .as_deref(),
         Some(digest.as_str())
     );
+    let mut already_verified = verified.clone();
+    assert!(matches!(
+        marketing::apply(
+            &mut already_verified,
+            Command::UnknownDraft {
+                attempt_id: attempt_id.clone(),
+                version: 1,
+                package_digest: digest.clone(),
+                evidence_kind: kirzner::model::DraftEvidenceKind::Synthetic,
+                reason: "Synthetic second outcome".into(),
+            }
+        ),
+        Err(kirzner::model::BusinessError::Conflict(_))
+    ));
 
     let mut legacy = serde_json::to_value(&verified).unwrap();
     legacy["attempts"][0]
@@ -606,11 +636,233 @@ async fn supervised_draft_refusal_version_binding_and_unknown_reconciliation() {
         })
         .await;
     fixture.decide(2, true).await;
+    let replay = fixture.unknown_draft(attempt_id, "1", digest);
+    assert!(!replay.status.success());
     let invalidated = fixture.verify_draft(attempt_id, "1", digest);
     assert!(!invalidated.status.success());
     let workspace = fixture.store.load_workspace("local").await.unwrap();
     assert_eq!(workspace.attempts[0].supervised_draft_history.len(), 4);
     assert!(workspace.experiments[0].actions.is_empty());
+}
+
+#[tokio::test]
+async fn supervised_draft_verification_validates_evidence_and_state() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nBody\n");
+    let fields = stdout(fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out")))
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let (attempt, digest) = (&fields[0], &fields[1]);
+    let before = fixture.store.load_workspace("local").await.unwrap();
+
+    let verify = |package_digest: &str, readback_digest: &str, draft_url: Option<&str>| {
+        let mut candidate = before.clone();
+        marketing::apply(
+            &mut candidate,
+            Command::VerifyDraft {
+                attempt_id: attempt.clone(),
+                version: 1,
+                package_digest: package_digest.into(),
+                draft_id: "draft-1".into(),
+                draft_url: draft_url.map(str::to_owned),
+                readback_digest: readback_digest.into(),
+                evidence_kind: kirzner::model::DraftEvidenceKind::Synthetic,
+            },
+        )
+    };
+    for url in [
+        "http://example.com/draft",
+        "javascript:alert(1)",
+        "https://bad url",
+    ] {
+        assert!(matches!(
+            verify(digest, digest, Some(url)),
+            Err(kirzner::model::BusinessError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        verify("bad-digest", "bad-digest", None),
+        Err(kirzner::model::BusinessError::Invalid(_))
+    ));
+    assert!(matches!(
+        verify(digest, "0".repeat(64).as_str(), None),
+        Err(kirzner::model::BusinessError::Conflict(_))
+    ));
+    assert!(matches!(
+        verify(digest, digest, None),
+        Err(kirzner::model::BusinessError::Conflict(_))
+    ));
+
+    stdout(fixture.prepare_draft(attempt, "1", digest));
+    assert!(
+        fixture
+            .verify_draft_with_url(attempt, "1", digest, Some("https://example.com/draft"))
+            .status
+            .success()
+    );
+
+    let other = Fixture::new().await;
+    other.decide(1, true).await;
+    let article = source(&other.dir.0, "---\ntitle: Draft\n---\nBody\n");
+    let fields = stdout(other.package("1", article.as_os_str(), &other.dir.0.join("out")))
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let (attempt, digest) = (&fields[0], &fields[1]);
+    stdout(other.prepare_draft(attempt, "1", digest));
+    stdout(other.unknown_draft(attempt, "1", digest));
+    assert!(!other.verify_draft(attempt, "1", digest).status.success());
+}
+
+#[tokio::test]
+async fn unknown_draft_can_start_empty_or_follow_reconciliation() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nBody\n");
+    let fields = stdout(fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out")))
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let (attempt, digest) = (&fields[0], &fields[1]);
+    let before_unknown = fixture.store.load_workspace("local").await.unwrap();
+    let mut no_unknown = before_unknown.clone();
+    assert!(matches!(
+        marketing::apply(
+            &mut no_unknown,
+            Command::ReconcileDraft {
+                attempt_id: attempt.clone(),
+                note: "note".into(),
+                readback_evidence: "evidence".into(),
+                evidence_kind: kirzner::model::DraftEvidenceKind::Synthetic,
+            }
+        ),
+        Err(kirzner::model::BusinessError::Conflict(_))
+    ));
+    assert!(fixture.unknown_draft(attempt, "1", digest).status.success());
+    let mut unresolved = fixture.store.load_workspace("local").await.unwrap();
+    assert!(matches!(
+        marketing::apply(
+            &mut unresolved,
+            Command::UnknownDraft {
+                attempt_id: attempt.clone(),
+                version: 1,
+                package_digest: digest.clone(),
+                evidence_kind: kirzner::model::DraftEvidenceKind::Synthetic,
+                reason: "Different unresolved outcome".into(),
+            }
+        ),
+        Err(kirzner::model::BusinessError::Conflict(_))
+    ));
+    stdout(fixture.reconcile_draft(attempt));
+    assert!(fixture.unknown_draft(attempt, "1", digest).status.success());
+    for (note, readback_evidence) in [("", "evidence"), ("note", "")] {
+        let mut candidate = before_unknown.clone();
+        let result = marketing::apply(
+            &mut candidate,
+            Command::ReconcileDraft {
+                attempt_id: attempt.clone(),
+                note: note.into(),
+                readback_evidence: readback_evidence.into(),
+                evidence_kind: kirzner::model::DraftEvidenceKind::Synthetic,
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(kirzner::model::BusinessError::Invalid(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn supervised_draft_mutations_round_trip_through_http() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nBody\n");
+    let fields = stdout(fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out")))
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let (attempt, digest) = (&fields[0], &fields[1]);
+    let app = kirzner::router(
+        kirzner::AppState::new(fixture.store.clone(), fixture.dir.0.clone()),
+        fixture.dir.0.clone(),
+    );
+    for (kind, body) in [
+        (
+            "unknown_draft",
+            serde_json::json!({
+                "attempt_id": attempt, "version": 1, "package_digest": digest,
+                "evidence_kind": "synthetic", "reason": "Synthetic uncertain save"
+            }),
+        ),
+        (
+            "reconcile_draft",
+            serde_json::json!({
+                "attempt_id": attempt, "note": "Synthetic reconciliation",
+                "readback_evidence": "Digest absent from editor", "evidence_kind": "synthetic"
+            }),
+        ),
+        (
+            "prepare_draft",
+            serde_json::json!({
+                "attempt_id": attempt, "version": 1, "package_digest": digest,
+                "evidence_kind": "synthetic", "overwrite_check": "empty", "evidence": "Editor clear"
+            }),
+        ),
+        (
+            "verify_draft",
+            serde_json::json!({
+                "attempt_id": attempt, "version": 1, "package_digest": digest,
+                "draft_id": "draft-http", "draft_url": "https://example.com/draft",
+                "readback_digest": digest, "evidence_kind": "synthetic"
+            }),
+        ),
+    ] {
+        let revision = fixture
+            .store
+            .load_workspace("local")
+            .await
+            .unwrap()
+            .revision;
+        let mut command = body;
+        command["type"] = kind.into();
+        let response = tower::ServiceExt::oneshot(
+            app.clone(),
+            Request::builder()
+                .method("POST")
+                .uri("/api/workspace")
+                .header("Host", "127.0.0.1:4317")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_revision": revision,
+                        "command": command
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            response.status().is_success(),
+            "HTTP mutation failed: {}",
+            response.status()
+        );
+        let _ = response.into_body().collect().await.unwrap();
+    }
+    let workspace = fixture.store.load_workspace("local").await.unwrap();
+    assert_eq!(workspace.attempts[0].supervised_draft_history.len(), 4);
+    assert_eq!(
+        workspace.attempts[0]
+            .supervised_draft_history
+            .last()
+            .unwrap()
+            .state,
+        kirzner::model::SupervisedDraftState::VerifiedDraft
+    );
 }
 
 #[tokio::test]

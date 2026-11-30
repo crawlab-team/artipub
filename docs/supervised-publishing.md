@@ -58,7 +58,8 @@ and its `publish_package` reference (`article_id`, `platform`, `digest`). Add
 an optional, append-only lifecycle history to that record, containing state,
 proposal version, package digest, timestamp, and only the evidence appropriate
 to the state (for example, editor-preparation evidence, remote draft ID and
-read-back match, or operator-supplied public URL). Preserve older serialized
+read-back match, or operator-supplied public URL). Optional operator text uses
+the event's `note` field. Preserve older serialized
 workspace documents with an absent history default. Do not add a second draft
 or publication table: SQLite currently stores the aggregate in
 `business_workspaces`; the same JSON aggregate and migration-free field

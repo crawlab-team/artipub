@@ -18,10 +18,11 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     kirzner publish record --experiment <id> --version <n> --package-digest <sha256> \
     --url <https-url>\n  kirzner campaign <plan|status|approve|run> <campaign.md>\n  \
     kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> \
-    --overwrite-check <empty|matching_digest> --evidence-kind <synthetic|operator_live> \
+    --overwrite-check <empty|matching_digest|populated_conflict> \
+    --evidence-kind <synthetic|operator_live> \
     --evidence <text>\n  \
     kirzner publish verify-draft --attempt <id> --version <n> --package-digest <sha256> \
-    --draft-id <id> --draft-url <https-url> --readback-digest <sha256> \
+    --draft-id <id> [--draft-url <https-url>] --readback-digest <sha256> \
     --evidence-kind <synthetic|operator_live>\n  \
     kirzner publish unknown --attempt <id> --version <n> --package-digest <sha256> \
     --evidence-kind <synthetic|operator_live> --reason <text>\n  \
@@ -77,7 +78,7 @@ fn flags_optional<'a>(
     required: &[&str],
     optional: &[&str],
 ) -> io::Result<BTreeMap<&'a str, &'a OsStr>> {
-    if args.len() % 2 != 0 {
+    if !args.len().is_multiple_of(2) {
         return Err(usage());
     }
     let mut found = BTreeMap::new();

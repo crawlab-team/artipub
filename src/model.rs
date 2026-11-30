@@ -235,8 +235,12 @@ pub struct SupervisedDraftEvent {
     pub evidence_kind: DraftEvidenceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overwrite_check: Option<OverwriteCheck>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reconciliation_note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "reconciliation_note"
+    )]
+    pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readback_evidence: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
