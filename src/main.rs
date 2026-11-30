@@ -1,6 +1,7 @@
 use kirzner::{
     AppState, BusinessStore, campaign, credentials,
     model::{Command, DraftEvidenceKind, OverwriteCheck},
+    monitoring::{Collector, Platforms},
     publish, router_with_allowed_origins,
 };
 use std::{
@@ -36,6 +37,7 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     kirzner campaign check-bluesky-health [url]\n  \
     kirzner campaign run <campaign.md> --use-credential-store \
     [--bluesky-credential <id>] [--github-credential <id>]\n  \
+    kirzner monitoring collect [--platform bluesky|vercel|all] [--track-path <project_id>=<path>]...\n  \
     kirzner credentials <import-env|rotate-kek|list>\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
@@ -342,6 +344,57 @@ impl Cli<'_> {
 async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let data = PathBuf::from(std::env::var("KIRZNER_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    if let [group, rest @ ..] = args.as_slice()
+        && group == "monitoring"
+    {
+        let [verb, flags @ ..] = rest else {
+            return Err(usage().into());
+        };
+        if verb != "collect" {
+            return Err(usage().into());
+        }
+        let mut platforms = None;
+        let mut track_paths = Vec::new();
+        for pair in flags.chunks(2) {
+            let [flag, value] = pair else {
+                return Err(usage().into());
+            };
+            match text(flag)? {
+                "--platform" if platforms.is_none() => {
+                    platforms = Some(match text(value)? {
+                        "bluesky" => Platforms::Bluesky,
+                        "vercel" => Platforms::Vercel,
+                        "all" => Platforms::All,
+                        _ => return Err(usage().into()),
+                    });
+                }
+                "--track-path" => {
+                    let spec = text(value)?;
+                    if spec.split_once('=').is_none() {
+                        return Err(usage().into());
+                    }
+                    track_paths.push(spec.to_owned());
+                }
+                _ => return Err(usage().into()),
+            }
+        }
+        let store = open_business_store(&data).await?;
+        let credentials = store
+            .credential_database()
+            .open(credentials::crypto::Keys::from_env()?)
+            .await?;
+        let collected = Collector::live()?
+            .collect(
+                &store,
+                &credentials,
+                platforms.unwrap_or(Platforms::All),
+                time::OffsetDateTime::now_utc(),
+                &track_paths,
+            )
+            .await?;
+        println!("{}", serde_json::to_string(&collected)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if let [group, rest @ ..] = args.as_slice()
         && group == "credentials"
     {
