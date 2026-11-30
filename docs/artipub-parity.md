@@ -1,4 +1,4 @@
-Current status: port ~75% (21/28 active parity items done; 31 dropped on purpose)
+Current status: UI 1/6, live at f3ad0d78, backend 20/22 (31 dropped on purpose)
 
 # ArtiPub parity checklist
 

@@ -5,6 +5,7 @@ mod platforms;
 
 pub use article::{Article, ArticleRecord, Asset};
 pub use bundle::Bundle;
+pub(crate) use platforms::supports_supervised_draft;
 pub use platforms::{PlatformInfo, is_valid_platform, platform_catalog};
 
 use crate::{

@@ -147,7 +147,7 @@ fn authorized_draft_attempt(
         ));
     }
     let package = attempt.publish_package.as_ref().expect("validated package");
-    if !crate::publish::platforms::supports_supervised_draft(&package.platform) {
+    if !crate::publish::supports_supervised_draft(&package.platform) {
         return Err(BusinessError::Invalid(format!(
             "Platform {:?} does not support supervised drafts",
             package.platform
