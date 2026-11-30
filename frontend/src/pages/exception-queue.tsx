@@ -1,8 +1,9 @@
 import { Link } from '@tanstack/react-router'
 import { OwnerChoices, PageHeading, Status } from '../components/forms'
 import {
-  AgentArticleEmpty, collectorNote, DestinationBadge, DraftDecision, draftShortcuts, ManualOverride, PostActivity,
+  AgentArticleEmpty, DestinationBadge, DraftDecision, draftShortcuts, ManualOverride,
 } from '../components/publishing'
+import { MonitoringNote, monitoringPostMatches, PlatformMetrics, PostActivity, ReplyAttention, unrepliedComments, useMonitoring } from '../components/monitoring'
 import { proposalChoices } from './experiments'
 import { failed, inFlight, isArticlePackageExperiment, live, pendingProposal, usePublishingView, waiting } from '../lib/publishing-view'
 import { useWorkspace } from '../store'
@@ -15,10 +16,10 @@ const summaryItems = [
   ['Replies to review', 'neutral', 'replies'],
 ] as const
 
-export function QueueSummary({ counts }: { counts?: number[] }) {
+export function QueueSummary({ counts }: { counts?: (number | undefined)[] }) {
   return <nav aria-label="Decision summary" className="card summary-strip inline">
     {summaryItems.map(([label, tone, section], index) => {
-      const badge = <Status tone={counts ? tone : 'neutral'}>{counts?.[index] ?? '—'} {label}</Status>
+      const badge = <Status tone={counts?.[index] === undefined ? 'neutral' : tone}>{counts?.[index] ?? '—'} {label}</Status>
       return counts ? <a key={label} href={`#${section}`}>{badge}</a> : <span key={label}>{badge}</span>
     })}
   </nav>
@@ -27,10 +28,14 @@ export function QueueSummary({ counts }: { counts?: number[] }) {
 export function ExceptionQueue() {
   const { workspace } = useWorkspace()
   const view = usePublishingView()
+  const monitoring = useMonitoring()
+  const replies = unrepliedComments(monitoring.data)
   const needsApproval = view.destinations.filter(waiting)
   const exceptions = view.destinations.filter(failed)
   const inProgress = view.destinations.filter(inFlight)
   const published = view.destinations.filter(live)
+  const unmonitored = published.filter(destination =>
+    !monitoring.data?.posts.some(post => monitoringPostMatches(destination, post.url)))
   const proposals = workspace.experiments.flatMap(experiment => {
     const proposal = pendingProposal(experiment)
     if (!proposal) return []
@@ -47,7 +52,7 @@ export function ExceptionQueue() {
       <p className="error" role="alert">Could not load the exception queue. {view.error.message}</p>
       <QueueSummary/>
     </> : view.loading ? <p role="status">Loading the exception queue…</p> : <>
-      <QueueSummary counts={[needsApproval.length + proposals.length, exceptions.length, inProgress.length, published.length]}/>
+      <QueueSummary counts={[needsApproval.length + proposals.length, exceptions.length, inProgress.length, published.length, monitoring.data?.collected_at ? replies.length : undefined]}/>
       {view.articles.length === 0 && view.destinations.length === 0 && <AgentArticleEmpty/>}
       <section id="decisions" aria-labelledby="decision-heading">
         <h2 id="decision-heading">Needs your decision</h2>
@@ -109,14 +114,17 @@ export function ExceptionQueue() {
       </section>
       <section id="performance" aria-labelledby="performance-heading">
         <h2 id="performance-heading">Platform performance</h2>
-        <p className="muted">{collectorNote}</p>
-        {published.length === 0 && <p className="card">No published posts recorded yet.</p>}
-        <div className="card-grid">{published.map(destination => <article className="card" key={destination.item.attempt_id}>
+        <MonitoringNote state={monitoring.state}/>
+        {monitoring.data?.collected_at && <PlatformMetrics data={monitoring.data}/>}
+        {unmonitored.length > 0 && <div className="card-grid">{unmonitored.map(destination => <article className="card" key={destination.item.attempt_id}>
           <h3>{titleOf(destination.item.article_id, destination.item.video_id)}</h3>
           <PostActivity destination={destination}/>
-        </article>)}</div>
+        </article>)}</div>}
       </section>
-      <section id="replies" className="card"><h2>Unreplied comments</h2><p className="muted">Reply data is unavailable.</p></section>
+      <section id="replies" className="card" aria-labelledby="replies-heading">
+        <h2 id="replies-heading">Unreplied comments</h2>
+        <ReplyAttention items={replies} collected={Boolean(monitoring.data?.collected_at)}/>
+      </section>
     </>}
   </>
 }

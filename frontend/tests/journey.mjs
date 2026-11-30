@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { chromium } from 'playwright-core'
+import { articlePostUrl, withOwnerFixture } from './owner-fixture.mjs'
 
 const base = process.env.KIRZNER_TEST_URL || 'http://127.0.0.1:4317'
 const artifacts = 'test-results'
@@ -31,8 +32,8 @@ const variants = [
 const screenshots = []
 const browserErrors = []
 
-async function api(path, body, status = 200) {
-  const response = await fetch(`${base}${path}`, body === undefined ? undefined : {
+async function api(path, body, status = 200, origin = base) {
+  const response = await fetch(`${origin}${path}`, body === undefined ? undefined : {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -142,7 +143,8 @@ async function seedPublishing(page) {
   const pending = page.getByRole('article', { name: title, exact: true })
   await pending.getByRole('link', { name: 'View packages', exact: true }).click()
   await page.waitForURL(`${base}/articles/${article.id}`)
-  const zhihu = page.getByRole('article', { name: 'Zhihu', exact: true })
+  const zhihu = page.getByRole('region', { name: 'Platform results', exact: true })
+    .getByRole('article', { name: 'Zhihu', exact: true })
   await zhihu.getByText('Publishing checklist and evidence', { exact: true }).click()
   await zhihu.getByText('Preview exact packaged content', { exact: true }).click()
   await zhihu.getByRole('region', { name: 'Zhihu packaged preview', exact: true }).getByText('Read-back evidence', { exact: true }).waitFor()
@@ -169,7 +171,7 @@ async function seedPublishing(page) {
   return { article, byPlatform, experiment_id }
 }
 
-async function assertLayout(page, width, theme) {
+async function assertLayout(page, width, theme, expectedForms = 0) {
   const layout = await page.evaluate(() => {
     const small = []
     const walker = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT)
@@ -196,11 +198,12 @@ async function assertLayout(page, width, theme) {
   assert.deepEqual(layout.small, [])
   assert.equal(layout.dark, theme === 'dark')
   assert.ok(layout.grids.every(count => count <= (width === 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
-  assert.equal(await page.locator('main textarea:visible, main form:visible, main input:visible').count(), 0, 'Agent authoring inputs are hidden')
+  assert.equal(await page.locator('main form:visible').count(), expectedForms)
+  assert.equal(await page.locator('main textarea:visible, main input:visible').count(), expectedForms, 'Agent authoring inputs are hidden')
 }
 
-async function visit(page, path, heading) {
-  await page.goto(`${base}${path}`)
+async function visit(page, path, heading, origin = base) {
+  await page.goto(`${origin}${path}`)
   await page.getByRole('main').getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
 }
 
@@ -297,8 +300,19 @@ async function verifyRadar(page, variant, fixture) {
   await decision.getByRole('heading', { name: title, exact: true }).waitFor()
   await decision.getByRole('button', { name: 'Approve A', exact: true }).waitFor()
   await decision.getByRole('button', { name: 'Hold H', exact: true }).waitFor()
-  assert.equal(await decision.evaluate(node => getComputedStyle(node).position), variant.width === 1280 ? 'sticky' : 'static')
   const platformResults = canvas.getByRole('region', { name: 'Platform results', exact: true })
+  if (variant.width === 1280) {
+    const assertNoOverlap = async () => {
+      const [header, results] = await Promise.all([decision.boundingBox(), platformResults.boundingBox()])
+      assert.ok(header && results && header.y + header.height < results.y, 'Decision header sits above Platform results')
+    }
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await assertNoOverlap()
+    await platformResults.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }))
+    assert.ok(await page.evaluate(() => window.scrollY > 0), 'Desktop layout scrolled')
+    await assertNoOverlap()
+    await page.evaluate(() => window.scrollTo(0, 0))
+  }
   const result = platformResults.getByRole('article', { name: variant.name, exact: true })
   await result.getByText(`synthetic-${variant.draft}-draft`, { exact: true }).waitFor()
   await result.getByText('Digest match', { exact: true }).waitFor()
@@ -351,11 +365,11 @@ async function verifyDirectory(page, variant) {
   await capture(page, 'platforms', variant)
 
   await visit(page, '/credentials', 'Credentials')
-  await main.locator('header').getByText('Encrypted credential store awaiting security review — no secrets stored yet.', { exact: true }).waitFor()
-  const connections = main.getByRole('region', { name: 'Planned connections', exact: true })
-  for (const name of ['Bluesky', 'GitHub', 'Vercel']) await connections.getByRole('heading', { name, exact: true }).waitFor()
-  assert.equal(await main.locator('input').count(), 0)
-  await assertLayout(page, variant.width, variant.theme)
+  const unlock = main.getByRole('region', { name: 'Unlock credentials and monitoring', exact: true })
+  await unlock.getByText('kirzner credentials issue-token --scope owner --actor owner', { exact: true }).waitFor()
+  assert.equal(await unlock.getByLabel('Owner token', { exact: true }).getAttribute('type'), 'password')
+  assert.equal(await main.getByRole('article').count(), 0)
+  await assertLayout(page, variant.width, variant.theme, 1)
   await capture(page, 'credentials', variant)
 }
 
@@ -373,7 +387,8 @@ async function verifyQueue(page, variant, fixture, index) {
   await unknown.getByText('Conflict', { exact: true }).waitFor()
   await summary.getByText('— Replies to review', { exact: true }).waitFor()
   await summary.getByText(/^\d+ Waiting on you$/).waitFor()
-  await csdnPost.getByText('Account follower delta —', { exact: true }).waitFor()
+  await perf.getByRole('link', { name: 'Unlock monitoring', exact: true }).waitFor()
+  await csdnPost.getByText('Views —', { exact: true }).waitFor()
   assert.equal(await decision.getByRole('link', { name: 'View detail', exact: true }).getAttribute('href'), `/articles/${fixture.article.id}`)
   await assertLayout(page, variant.width, variant.theme)
   await capture(page, 'exception-queue', variant)
@@ -462,6 +477,239 @@ async function verifyQueue(page, variant, fixture, index) {
   assert.equal(status.items[0].public_url, publicUrl)
 }
 
+async function verifyOwnerJourney(browser) {
+  await withOwnerFixture(async ({ origin, token, credentialId, seedMonitoring }) => {
+    // Keep bearer-header and password input activity out of the exported Playwright trace.
+    const context = await browser.newContext()
+    try {
+      const page = await context.newPage()
+      page.setDefaultTimeout(12_000)
+      page.on('pageerror', error => browserErrors.push(error.message))
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await page.emulateMedia({ colorScheme: 'light' })
+      const main = page.getByRole('main')
+      const summary = main.getByRole('navigation', { name: 'Decision summary', exact: true })
+      const performance = main.getByRole('region', { name: 'Platform performance', exact: true })
+      const unlock = main.getByRole('region', { name: 'Unlock credentials and monitoring', exact: true })
+      const ownerInput = unlock.getByLabel('Owner token', { exact: true })
+      const unlockButton = unlock.getByRole('button', { name: 'Unlock session', exact: true })
+      const status = main.getByRole('region', { name: 'Connection status', exact: true })
+      const lockButton = status.getByRole('button', { name: 'Lock session', exact: true })
+      const nav = page.getByRole('navigation', { name: 'Publishing', exact: true })
+      const queueLink = nav.getByRole('link', { name: 'Exception queue', exact: true })
+      const credentialsLink = nav.getByRole('link', { name: 'Credentials', exact: true })
+
+      for (const path of ['/api/credentials', '/api/credentials/audit', '/api/monitoring/summary']) {
+        assert.equal((await fetch(`${origin}${path}`)).status, 401, path)
+      }
+      const get = (path, body, expectedStatus) => api(path, body, expectedStatus, origin)
+      const article = await get('/api/articles', { title: 'SYNTHETIC · Monitored article', body_markdown: '# Synthetic article' }, 201)
+      const pkg = await get(`/api/articles/${article.id}/package`, { platforms: ['csdn'] })
+      const ws = await get('/api/workspace')
+      await get('/api/workspace', {
+        expected_revision: ws.revision,
+        command: { type: 'decide_proposal', experiment_id: pkg.experiment_id, version: 1, approved: true, reason: 'Synthetic monitoring fixture approval.' },
+      })
+      await get('/api/publish/record', {
+        experiment_id: pkg.experiment_id, version: 1, package_digest: pkg.packages[0].package_digest, url: articlePostUrl,
+      })
+
+      let monitoringReads = 0
+      page.on('request', request => {
+        if (new URL(request.url()).pathname === '/api/monitoring/summary') monitoringReads++
+      })
+      await visit(page, '/', 'Exception queue', origin)
+      await summary.getByText('— Replies to review', { exact: true }).waitFor()
+      await performance.getByRole('link', { name: 'Unlock monitoring', exact: true }).click()
+      await unlock.waitFor()
+      assert.equal(monitoringReads, 0)
+      assert.equal(await ownerInput.getAttribute('type'), 'password')
+      await ownerInput.fill('kz_owner_synthetic_invalid')
+      await unlockButton.click()
+      await unlock.getByRole('alert').filter({ hasText: /^The owner token was rejected\.$/ }).waitFor()
+      assert.equal(await ownerInput.inputValue(), '')
+
+      async function unlockOwner() {
+        await ownerInput.fill(token)
+        await unlockButton.click()
+        await status.waitFor()
+        assert.equal(await ownerInput.count(), 0)
+      }
+
+      await unlockOwner()
+      const credential = status.getByRole('article', { name: 'GitHub · synthetic-reviewer', exact: true })
+      await credential.getByText('failed', { exact: true }).waitFor()
+      await credential.getByText('Provider rejected credential authentication', { exact: true }).waitFor()
+      await credential.getByText('2026-11-30T11:00:00.000Z', { exact: true }).waitFor()
+      await credential.getByText('2026-12-15T11:00:00.000Z', { exact: true }).waitFor()
+      const connection = main.getByRole('region', { name: 'Connect a provider', exact: true })
+      const manual = connection.getByText('Manual token fallback', { exact: true })
+      assert.equal(await connection.locator('input').count(), 0)
+      await assertLayout(page, 1280, 'light')
+
+      await credential.getByRole('button', { name: 'Activity', exact: true }).click()
+      const activity = credential.getByRole('region', { name: 'Credential activity', exact: true })
+      await activity.getByText('create · ok', { exact: true }).waitFor()
+      await activity.getByText('user synthetic-owner', { exact: true }).waitFor()
+
+      // Fail writes synthetically to verify write-only request shapes without calling a live provider.
+      async function verifyClearedWrite(path, section, fields, body, submitName) {
+        let requestBody
+        let release
+        const released = new Promise(resolve => { release = resolve })
+        const pattern = `${origin}${path}`
+        await page.route(pattern, async route => {
+          if (route.request().method() !== 'POST') return route.continue()
+          requestBody = route.request().postDataJSON()
+          await released
+          await route.fulfill({ status: 422, json: { error: 'Synthetic provider error echoing synthetic-password-value' } })
+        })
+        try {
+          for (const [label, value] of Object.entries(fields)) {
+            const input = section.getByLabel(label, { exact: true })
+            assert.equal(await input.getAttribute('type'), 'password')
+            await input.fill(value)
+          }
+          assert.equal(await section.getByLabel(/account label/i).count(), 0)
+          await section.getByRole('button', { name: submitName, exact: true }).click()
+          for (const label of Object.keys(fields)) assert.equal(await section.getByLabel(label, { exact: true }).inputValue(), '')
+          release()
+          await section.getByRole('alert').filter({ hasText: /^The provider could not verify the credential or its target\.$/ }).waitFor()
+          assert.deepEqual(requestBody, body)
+          assert.equal((await main.textContent()).includes('synthetic-password-value'), false)
+        } finally {
+          release()
+          await page.unroute(pattern)
+        }
+      }
+
+      await credential.getByRole('button', { name: 'Rotate', exact: true }).click()
+      const rotation = credential.getByRole('region', { name: 'Rotate credential', exact: true })
+      await verifyClearedWrite(`/api/credentials/${credentialId}/rotate`, credential,
+        { Token: 'synthetic-password-value' }, { expected_version: 1, payload: { token: 'synthetic-password-value' } }, 'Save replacement')
+      await rotation.waitFor()
+      await credential.getByRole('button', { name: 'Rotate', exact: true }).click()
+      await manual.click()
+      const picker = connection.getByRole('combobox', { name: 'Provider', exact: true })
+      await connection.getByLabel('Identifier', { exact: true }).waitFor()
+      assert.equal(await connection.getByLabel('App password', { exact: true }).getAttribute('type'), 'password')
+      await picker.selectOption('vercel')
+      await verifyClearedWrite('/api/credentials', connection,
+        { Token: 'synthetic-password-value', 'Project ID': 'synthetic-project' },
+        { provider: 'vercel', kind: 'api_token', payload: { token: 'synthetic-password-value', project_id: 'synthetic-project' } },
+        'Connect credential')
+      assert.equal(await connection.getByLabel('Team ID (optional)', { exact: true }).getAttribute('type'), 'password')
+      await manual.click()
+
+      const revoke = credential.getByRole('button', { name: 'Revoke', exact: true })
+      const confirmation = credential.getByRole('region', { name: 'Confirm revocation', exact: true })
+      await revoke.click()
+      await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await confirmation.waitFor({ state: 'hidden' })
+      await credential.getByText('failed', { exact: true }).waitFor()
+      await revoke.click()
+      await confirmation.getByRole('button', { name: 'Confirm revocation', exact: true }).click()
+      await credential.getByText('revoked', { exact: true }).waitFor()
+      await activity.getByText('revoke · ok', { exact: true }).waitFor()
+
+      await queueLink.click()
+      await performance.getByText('— No monitoring snapshots collected yet.', { exact: true }).waitFor()
+      await summary.getByText('— Replies to review', { exact: true }).waitFor()
+      assert.ok(monitoringReads > 0)
+      await credentialsLink.click()
+      await lockButton.click()
+      await unlock.waitFor()
+      seedMonitoring()
+      await unlockOwner()
+      await queueLink.click()
+      await summary.getByText('2 Replies to review', { exact: true }).waitFor()
+      const post = performance.getByRole('article').filter({
+        has: page.getByRole('heading', { name: 'Synthetic monitored post', exact: true }),
+      })
+      await post.getByText('Views —', { exact: true }).waitFor()
+      for (const metric of ['Likes 9', 'Comments / replies 3', 'Reposts 2', 'Quotes 1']) {
+        await post.getByText(metric, { exact: true }).waitFor()
+      }
+      assert.equal(await post.getByRole('link', { name: 'Open live', exact: true }).getAttribute('href'), articlePostUrl)
+      await performance.getByText('Followers 42', { exact: true }).waitFor()
+      await performance.getByText('Followers 7d WoW +11', { exact: true }).waitFor()
+      await performance.getByText('/blog/synthetic', { exact: true }).waitFor()
+      for (const metric of ['1d views 7 (WoW +2)', '1d visitors 5 (WoW +1)', '7d views 52 (WoW +8)', '7d visitors 39 (WoW +6)']) {
+        await performance.getByText(metric, { exact: true }).waitFor()
+      }
+      const replies = main.getByRole('region', { name: 'Unreplied comments', exact: true })
+      assert.equal(await replies.getByText('A comment is awaiting a reply.', { exact: true }).count(), 2)
+      assert.equal(await replies.getByRole('link', { name: 'Open thread', exact: true }).getAttribute('href'), articlePostUrl)
+      assert.equal(await main.locator('[href^="javascript:"], [href^="mailto:"]').count(), 0)
+      assert.equal((await replies.textContent()).includes('Synthetic raw comment'), false)
+      await assertLayout(page, 1280, 'light')
+
+      // Client-side navigation preserves the owner session and scopes activity to the selected article.
+      await main.getByRole('region', { name: 'In flight & published', exact: true })
+        .getByRole('link', { name: article.title, exact: true }).click()
+      const postActivity = main.getByRole('region', { name: 'Post activity', exact: true })
+      await postActivity.getByText('Likes 9', { exact: true }).waitFor()
+      assert.equal(await postActivity.getByText('Likes 77', { exact: true }).count(), 0)
+      await replies.getByRole('link', { name: 'Open thread', exact: true }).waitFor()
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await page.waitForFunction(() => document.documentElement.classList.contains('dark'))
+      await assertLayout(page, 390, 'dark')
+      await queueLink.click()
+      await summary.getByText('2 Replies to review', { exact: true }).waitFor()
+      await assertLayout(page, 390, 'dark')
+      await credentialsLink.click()
+      await status.waitFor()
+      await assertLayout(page, 390, 'dark')
+      const leaked = await page.evaluate(secret => {
+        const values = [location.href, document.cookie, document.body.textContent]
+        for (const storage of [localStorage, sessionStorage]) {
+          for (const key of Object.keys(storage)) values.push(key, storage.getItem(key))
+        }
+        return values.some(value => value?.includes(secret) || value?.includes('kz_owner_') || value?.includes('synthetic-password-value'))
+      }, token)
+      assert.equal(leaked, false)
+
+      // Age the monitoring cache so returning to the queue starts a background refetch.
+      await page.clock.setFixedTime(new Date(Date.now() + 60_000))
+      const monitoringUrl = `${origin}/api/monitoring/summary`
+      let rejectRefetch
+      const rejected = new Promise(resolve => { rejectRefetch = resolve })
+      await page.route(monitoringUrl, async route => {
+        await rejected
+        await route.fulfill({ status: 401 })
+      }, { times: 1 })
+      try {
+        const refetch = page.waitForRequest(monitoringUrl)
+        await queueLink.click()
+        await refetch
+        await summary.getByText('2 Replies to review', { exact: true }).waitFor()
+        await performance.getByText('Followers 42', { exact: true }).waitFor()
+        rejectRefetch()
+        await performance.getByRole('link', { name: 'Unlock monitoring', exact: true }).waitFor()
+        await summary.getByText('— Replies to review', { exact: true }).waitFor()
+        assert.equal(await performance.getByText('Followers 42', { exact: true }).count(), 0)
+        assert.equal(await post.count(), 0)
+        assert.equal(await replies.getByRole('link', { name: 'Open thread', exact: true }).count(), 0)
+        await credentialsLink.click()
+        await unlock.waitFor()
+        assert.equal(await credential.count(), 0)
+      } finally {
+        rejectRefetch()
+        await page.unroute(monitoringUrl)
+      }
+
+      await unlockOwner()
+      await page.reload()
+      await unlock.waitFor()
+      assert.equal(await ownerInput.inputValue(), '')
+      await assertLayout(page, 390, 'dark', 1)
+    } finally {
+      await context.close()
+    }
+  })
+}
+
 await mkdir(artifacts, { recursive: true })
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', args: ['--no-sandbox'] })
 const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] })
@@ -524,6 +772,7 @@ try {
     assert.equal(await main.getByRole('region', { name: 'Needs your decision', exact: true }).count(), 0)
     await page.unroute(pattern)
   }
+  await verifyOwnerJourney(browser)
   assert.deepEqual(browserErrors, [])
   assert.equal(screenshots.length, 16)
   console.log('PASS: synthetic agent-first journey at 1280px and 390px in light and dark.')
