@@ -21,8 +21,8 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
-        Arc,
-        atomic::{AtomicI64, Ordering::Relaxed},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI64, Ordering::Relaxed},
     },
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -35,11 +35,16 @@ const DID: &str = "did:plc:abcdefghijklmnopqrstuvwxyz";
 const POST: &str = "at://did:plc:abcdefghijklmnopqrstuvwxyz/app.bsky.feed.post/one";
 const PASSWORD: &str = "local synthetic app password";
 const VERCEL_TOKEN: &str = "synthetic-vercel-token";
+const SECOND_VERCEL_TOKEN: &str = "synthetic-second-vercel-token";
 
 struct Metrics {
     followers: AtomicI64,
     replies: AtomicI64,
     views: AtomicI64,
+    omit_older_path: AtomicBool,
+    omit_older_post: AtomicBool,
+    duplicate_reply: AtomicBool,
+    windows: Mutex<Vec<(String, String)>>,
 }
 
 struct Mock {
@@ -56,6 +61,10 @@ impl Mock {
             followers: AtomicI64::new(5),
             replies: AtomicI64::new(1),
             views: AtomicI64::new(4),
+            omit_older_path: AtomicBool::new(false),
+            omit_older_post: AtomicBool::new(false),
+            duplicate_reply: AtomicBool::new(false),
+            windows: Mutex::new(Vec::new()),
         });
         let app = Router::new().fallback(mock_api).with_state(metrics.clone());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -106,18 +115,41 @@ async fn mock_api(
                 "字".repeat(160)
             );
             let own = author(DID, HANDLE);
-            json!({"feed": [
+            let mut feed = vec![
+                json!({"post": {"uri": format!("at://{DID}/app.bsky.feed.post/two"),
+                    "author": own, "record": {"text": "No createdAt"},
+                    "indexedAt": "2026-11-26T00:00:00Z"}}),
+                json!({"post": {"uri": "at://did:plc:someone/app.bsky.feed.post/reposted",
+                    "author": author("did:plc:someone", "someone.bsky.social")}}),
+            ];
+            if !metrics.omit_older_post.load(Relaxed) {
+                feed.extend([
+                    json!(
                 {"post": {"uri": format!("at://{HANDLE}/app.bsky.feed.post/one"),
                     "author": own, "record": {"text": text, "createdAt": "2026-11-01T12:00:00Z"},
                     "indexedAt": "2026-11-26T00:00:00Z", "likeCount": followers, "repostCount": 0,
-                    "replyCount": 3}},
-                {"post": {"uri": format!("at://{DID}/app.bsky.feed.post/two"),
-                    "author": own, "record": {"text": "No createdAt"},
-                    "indexedAt": "2026-11-26T00:00:00Z"}},
-                {"post": {"uri": POST, "author": own}},
-                {"post": {"uri": "at://did:plc:someone/app.bsky.feed.post/reposted",
-                    "author": author("did:plc:someone", "someone.bsky.social")}}
-            ]})
+                    "replyCount": 3}}),
+                    json!({"post": {"uri": POST, "author": own}}),
+                ]);
+            }
+            json!({"feed": feed})
+        }
+        "/xrpc/app.bsky.feed.getPosts" => {
+            let uris: Vec<_> = url::form_urlencoded::parse(uri.query().unwrap().as_bytes())
+                .inspect(|(key, _)| assert_eq!(key, "uris"))
+                .map(|(_, value)| value)
+                .collect();
+            assert!((1..=25).contains(&uris.len()));
+            let posts: Vec<_> = uris
+                .into_iter()
+                .map(|uri| {
+                    assert!(uri.starts_with(&format!("at://{DID}/app.bsky.feed.post/")));
+                    json!({"uri": uri, "author": author(DID, HANDLE),
+                    "record": {"createdAt": "2026-11-01T12:00:00Z", "text": "Refreshed"},
+                    "likeCount": followers, "replyCount": 3})
+                })
+                .collect();
+            json!({"posts": posts})
         }
         "/xrpc/app.bsky.feed.getPostThread" => {
             assert_eq!(query["depth"], "2");
@@ -132,7 +164,7 @@ async fn mock_api(
             } else {
                 Vec::new()
             };
-            json!({"thread": {
+            let mut thread = json!({"thread": {
                 "post": {"uri": POST, "author": author(DID, HANDLE), "replyCount": 3},
                 "replies": [
                     {"post": {"uri": "at://did:plc:readerone/app.bsky.feed.post/comment",
@@ -146,27 +178,43 @@ async fn mock_api(
                     {"post": {"uri": format!("at://{DID}/app.bsky.feed.post/selfreply"),
                         "author": author(DID, HANDLE), "replyCount": 0}}
                 ]
-            }})
+            }});
+            if metrics.duplicate_reply.load(Relaxed) {
+                let children = thread["thread"]["replies"].as_array_mut().unwrap();
+                children[2] = children[1].clone();
+            }
+            thread
         }
-        "/v9/projects/prj_synthetic" => {
-            verify_vercel(&headers, &query);
-            json!({"id": "prj_synthetic", "name": "kirzner-staging", "accountId": "team_synthetic"})
+        "/v9/projects/prj_synthetic" | "/v9/projects/prj_secondary" => {
+            let id = uri.path().rsplit('/').next().unwrap();
+            let (_, team) = verify_vercel(&headers, &query, id);
+            json!({"id": id, "name": "kirzner-staging", "accountId": team})
         }
         "/v1/query/web-analytics/visits/aggregate" => {
-            verify_vercel(&headers, &query);
-            assert_eq!(query["projectId"], "prj_synthetic");
+            let (multiplier, _) = verify_vercel(&headers, &query, &query["projectId"]);
+            let views = views * multiplier;
             assert_eq!(query["by"], "requestPath");
             assert_eq!(query["limit"], "100");
+            metrics
+                .windows
+                .lock()
+                .unwrap()
+                .push((query["since"].clone(), query["until"].clone()));
             let since = parse_time(&query["since"]);
             let until = parse_time(&query["until"]);
-            assert_eq!(since.hour(), 0);
-            assert_eq!(until.hour(), 0);
-            match (until - since).whole_days() {
+            assert!(query["since"].ends_with("T00:00:00.000Z"));
+            assert!(query["until"].ends_with("T23:59:59.999Z"));
+            match until.date().to_julian_day() - since.date().to_julian_day() + 1 {
                 1 => json!({"data": [{"requestPath": "/", "pageviews": views, "visitors": 0}]}),
-                7 => json!({"data": [
-                    {"requestPath": "/", "pageviews": views + 8},
-                    {"requestPath": "/blog/older", "pageviews": 8, "visitors": 7}
-                ]}),
+                7 => {
+                    let mut data = vec![json!({"requestPath": "/", "pageviews": views + 8})];
+                    if !metrics.omit_older_path.load(Relaxed) {
+                        data.push(
+                            json!({"requestPath": "/blog/older", "pageviews": 8, "visitors": 7}),
+                        );
+                    }
+                    json!({"data": data})
+                }
                 _ => panic!("unexpected UTC analytics window"),
             }
         }
@@ -175,12 +223,19 @@ async fn mock_api(
     Json(result).into_response()
 }
 
-fn verify_vercel(headers: &HeaderMap, query: &BTreeMap<String, String>) {
-    assert_eq!(
-        headers[header::AUTHORIZATION],
-        format!("Bearer {VERCEL_TOKEN}")
-    );
-    assert_eq!(query["teamId"], "team_synthetic");
+fn verify_vercel(
+    headers: &HeaderMap,
+    query: &BTreeMap<String, String>,
+    id: &str,
+) -> (i64, &'static str) {
+    let (multiplier, team, token) = match id {
+        "prj_synthetic" => (1, "team_synthetic", VERCEL_TOKEN),
+        "prj_secondary" => (10, "team_secondary", SECOND_VERCEL_TOKEN),
+        _ => panic!("unexpected Vercel project"),
+    };
+    assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {token}"));
+    assert_eq!(query["teamId"], team);
+    (multiplier, team)
 }
 
 fn parse_time(value: &str) -> OffsetDateTime {
@@ -220,18 +275,22 @@ async fn seed_bluesky(store: &Store) -> String {
 }
 
 async fn seed_vercel(store: &Store) -> String {
+    seed_vercel_project(store, "prj_synthetic", "team_synthetic", VERCEL_TOKEN).await
+}
+
+async fn seed_vercel_project(store: &Store, project: &str, team: &str, token: &str) -> String {
     store
         .create(
             &Actor::system(),
             &Payload::Vercel {
-                project_id: "prj_synthetic".into(),
-                team_id: Some("team_synthetic".into()),
-                token: VERCEL_TOKEN.into(),
+                project_id: project.into(),
+                team_id: Some(team.into()),
+                token: token.into(),
             },
             &Verification {
                 identity: VerifiedIdentity::Vercel {
                     project_name: "kirzner-staging".into(),
-                    project_id: "prj_synthetic".into(),
+                    project_id: project.into(),
                 },
                 expires_at: None,
             },
@@ -328,7 +387,7 @@ async fn bluesky_collects_canonical_posts_and_redacts_text() {
     let collected = mock
         .collector
         .collect(
-            &db.monitoring_store(),
+            &db,
             &store,
             Platforms::Bluesky,
             parse_time("2026-11-27T10:00:00Z"),
@@ -392,7 +451,7 @@ async fn vercel_uses_store_credentials_and_complete_utc_windows() {
     let collected = mock
         .collector
         .collect(
-            &db.monitoring_store(),
+            &db,
             &store,
             Platforms::Vercel,
             parse_time("2026-12-01T00:30:00+08:00"),
@@ -400,6 +459,21 @@ async fn vercel_uses_store_credentials_and_complete_utc_windows() {
         .await
         .unwrap();
     assert_eq!(collected.page_views, 2);
+    let mut windows = mock.metrics.windows.lock().unwrap().clone();
+    windows.sort_unstable();
+    assert_eq!(
+        windows,
+        [
+            (
+                "2026-11-23T00:00:00.000Z".to_owned(),
+                "2026-11-29T23:59:59.999Z".to_owned()
+            ),
+            (
+                "2026-11-29T00:00:00.000Z".to_owned(),
+                "2026-11-29T23:59:59.999Z".to_owned()
+            ),
+        ]
+    );
     let data = summary(&db).await;
     let pages = array(&data, "page_views");
     let home = &pages[0];
@@ -433,15 +507,114 @@ async fn vercel_uses_store_credentials_and_complete_utc_windows() {
 }
 
 #[tokio::test]
+async fn vercel_keeps_project_baselines_separate_and_marks_omitted_paths_unknown() {
+    let (db, store) = fixture().await;
+    seed_vercel(&store).await;
+    seed_vercel_project(
+        &store,
+        "prj_secondary",
+        "team_secondary",
+        SECOND_VERCEL_TOKEN,
+    )
+    .await;
+    let mock = Mock::start().await;
+    let run = async |date| {
+        mock.collector
+            .collect(&db, &store, Platforms::Vercel, parse_time(date))
+            .await
+            .unwrap();
+    };
+    run("2026-11-23T10:00:00Z").await;
+    let previous = summary(&db).await;
+    assert_eq!(array(&previous, "page_views").len(), 4);
+    assert_eq!(previous["page_views"][2]["pageviews_7d"], 8);
+    mock.metrics.omit_older_path.store(true, Relaxed);
+    mock.metrics.views.store(7, Relaxed);
+    run("2026-11-30T10:00:00Z").await;
+    let latest = summary(&db).await;
+    let pages = array(&latest, "page_views");
+    assert_eq!(pages.len(), 4);
+    for page in pages {
+        assert_eq!(page["snapshot_date"], "2026-11-30");
+        assert_eq!(page["project_slug"], "kirzner-staging");
+        assert_eq!(page["wow"]["baseline_date"], "2026-11-23");
+        assert!(page.get("project_id").is_none());
+    }
+    assert_eq!(pages[0]["pageviews_day"], 70);
+    assert_eq!(pages[0]["wow"]["pageviews_day"], 30);
+    assert_eq!(pages[1]["pageviews_day"], 7);
+    assert_eq!(pages[1]["wow"]["pageviews_day"], 3);
+    for older in &pages[2..] {
+        assert_eq!(older["request_path"], "/blog/older");
+        for field in [
+            "pageviews_day",
+            "visitors_day",
+            "pageviews_7d",
+            "visitors_7d",
+        ] {
+            assert!(older[field].is_null());
+            assert!(older["wow"][field].is_null());
+        }
+    }
+}
+
+#[tokio::test]
+async fn bluesky_refreshes_stored_and_confirmed_posts_outside_the_feed() {
+    let (db, store) = fixture().await;
+    seed_bluesky(&store).await;
+    let mock = Mock::start().await;
+    let run = async |date| {
+        mock.collector
+            .collect(&db, &store, Platforms::Bluesky, parse_time(date))
+            .await
+            .unwrap();
+    };
+    run("2026-11-23T10:00:00Z").await;
+    let mut workspace = db.load_workspace("local").await.unwrap();
+    workspace.revision = 1;
+    workspace.attempts.push(serde_json::from_value(json!({
+        "id": "confirmed-attempt", "kind": "publish_package", "experiment_id": "example",
+        "proposal_version": 1, "snapshot": {}, "brief_markdown": "", "execution_refs": [],
+        "returns": [], "reviews": [], "reconciliations": [], "created_at": 0,
+        "publish_package": {"article_id": "article", "platform": "bluesky", "digest": "synthetic"}
+    })).unwrap());
+    workspace.experiments.push(serde_json::from_value(json!({
+        "id": "example", "proposals": [], "decisions": [], "observations": [], "next_steps": [],
+        "actions": [{"id": "confirmed-action", "version": 1,
+            "reference": format!("https://bsky.app/profile/{HANDLE}/post/confirmed"),
+            "note": "", "self_prepared": false, "publish_attempt_id": "confirmed-attempt", "recorded_at": 0}]
+    })).unwrap());
+    db.commit_workspace(0, &workspace).await.unwrap();
+
+    mock.metrics.followers.store(10, Relaxed);
+    mock.metrics.omit_older_post.store(true, Relaxed);
+    run("2026-11-30T10:00:00Z").await;
+    let latest = summary(&db).await;
+    let posts = array(&latest, "posts");
+    assert_eq!(posts.len(), 3);
+    let older = posts.iter().find(|post| post["uri"] == POST).unwrap();
+    assert_eq!(older["snapshot_date"], "2026-11-30");
+    assert_eq!(older["likes"], 10);
+    assert_eq!(older["unreplied_comments_count"], 1);
+    assert_eq!(older["wow"]["likes"], 5);
+    let confirmed = posts
+        .iter()
+        .find(|post| post["uri"] == format!("at://{DID}/app.bsky.feed.post/confirmed"))
+        .unwrap();
+    assert_eq!(confirmed["snapshot_date"], "2026-11-30");
+    assert_eq!(confirmed["likes"], 10);
+    assert!(confirmed["wow"].is_null());
+}
+
+#[tokio::test]
 async fn wow_uses_latest_eligible_snapshot_and_resolves_attention() {
     let (db, store) = fixture().await;
     seed_bluesky(&store).await;
     seed_vercel(&store).await;
     let mock = Mock::start().await;
-    let monitoring = db.monitoring_store();
     let run = async |date| {
         mock.collector
-            .collect(&monitoring, &store, Platforms::All, parse_time(date))
+            .collect(&db, &store, Platforms::All, parse_time(date))
             .await
             .unwrap();
     };
@@ -466,7 +639,14 @@ async fn wow_uses_latest_eligible_snapshot_and_resolves_attention() {
     assert_eq!(current["attention"][0]["id"], initial_attention);
 
     mock.metrics.replies.store(0, Relaxed);
+    mock.metrics.duplicate_reply.store(true, Relaxed);
     run("2026-12-01T15:00:00Z").await;
+    let current = summary(&db).await;
+    assert!(current["posts"][0]["unreplied_comments_count"].is_null());
+    assert_eq!(current["attention"][0]["id"], initial_attention);
+
+    mock.metrics.duplicate_reply.store(false, Relaxed);
+    run("2026-12-01T16:00:00Z").await;
     let current = summary(&db).await;
     assert_eq!(
         current["accounts"][0]["wow"],
@@ -498,7 +678,7 @@ async fn provider_failure_finishes_audit_without_snapshots() {
     let result = mock
         .collector
         .collect(
-            &db.monitoring_store(),
+            &db,
             &store,
             Platforms::Bluesky,
             parse_time("2026-11-27T10:00:00Z"),

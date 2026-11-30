@@ -4,11 +4,17 @@ use crate::{
     credentials::Error,
     monitoring::store::{Account, Post},
 };
+use percent_encoding::percent_decode_str;
 use regex::Regex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 use time::{Date, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+use url::Url;
+use zeroize::Zeroizing;
 
 const POST_COLLECTION: &str = "app.bsky.feed.post";
 
@@ -18,6 +24,7 @@ impl Endpoint {
         monitoring: &MonitoringStore,
         verified_handle: &str,
         password: &str,
+        confirmed_posts: &[String],
         day: Date,
         total: &mut Collection,
     ) -> Result<(), Error> {
@@ -34,13 +41,19 @@ impl Endpoint {
             return Err(Error::Target);
         }
 
-        let feed: Feed = read(self.get("/xrpc/app.bsky.feed.getAuthorFeed").query(&[
-            ("actor", actor.did.as_str()),
-            ("filter", "posts_no_replies"),
-            ("limit", "50"),
-        ]))
-        .await?;
         let snapshot_date = day.to_string();
+        let known = monitoring.bluesky_uris(&actor.did, &snapshot_date).await?;
+        let tracked = known
+            .iter()
+            .chain(confirmed_posts)
+            .filter_map(|reference| reference_uri(reference, &actor));
+        let candidates = self.bluesky_posts(&actor, tracked).await?;
+        let secret = Zeroizing::new(
+            password
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect::<String>(),
+        );
         let collected_at = total.collected_at.clone();
         let account = Account {
             platform: "bluesky".into(),
@@ -53,18 +66,9 @@ impl Endpoint {
             collected_at: collected_at.clone(),
         };
         let mut posts = Vec::new();
-        let mut seen = BTreeSet::new();
-        for FeedEntry { post } in feed.feed {
-            if post.author.did != actor.did {
-                continue;
-            }
-            let Some(key) = post_key(&post.uri, &actor) else {
-                continue;
-            };
-            let uri = format!("at://{}/{POST_COLLECTION}/{key}", actor.did);
-            if !seen.insert(uri.clone()) {
-                continue;
-            }
+        for (uri, post) in candidates {
+            let key = uri.rsplit('/').next().expect("canonical post URI");
+            let replies = count(post.as_ref().and_then(|post| post.reply_count));
             let url = format!("https://bsky.app/profile/{}/post/{key}", actor.did);
             let thread: Result<ThreadResponse, _> =
                 read(self.get("/xrpc/app.bsky.feed.getPostThread").query(&[
@@ -75,8 +79,9 @@ impl Endpoint {
                 .await;
             let comments = thread
                 .ok()
-                .and_then(|result| result.unreplied(key, &actor, count(post.reply_count)));
+                .and_then(|result| result.unreplied(key, &actor, replies));
             let id = format!("bluesky:{:x}", Sha256::digest(uri.as_bytes()));
+            let record = post.as_ref().map(|post| &post.record);
             posts.push((
                 Post {
                     id,
@@ -87,20 +92,20 @@ impl Endpoint {
                     product_slug: None,
                     label: None,
                     title: None,
-                    text_excerpt: post
-                        .record
-                        .text
-                        .as_deref()
-                        .and_then(|text| sanitize(text, password)),
+                    text_excerpt: record
+                        .and_then(|record| record.text.as_deref())
+                        .and_then(|text| sanitize(text, &secret)),
                     url,
-                    published_at: post.record.created_at.as_deref().and_then(public_time),
+                    published_at: record
+                        .and_then(|record| record.created_at.as_deref())
+                        .and_then(public_time),
                     snapshot_date: snapshot_date.clone(),
                     collected_at: collected_at.clone(),
                     views: None,
-                    likes: count(post.like_count),
-                    reposts: count(post.repost_count),
-                    replies: count(post.reply_count),
-                    quotes: count(post.quote_count),
+                    likes: count(post.as_ref().and_then(|post| post.like_count)),
+                    reposts: count(post.as_ref().and_then(|post| post.repost_count)),
+                    replies,
+                    quotes: count(post.as_ref().and_then(|post| post.quote_count)),
                     unreplied_comments_count: comments.as_ref().map(|items| items.len() as i64),
                 },
                 comments,
@@ -116,6 +121,49 @@ impl Endpoint {
             .sum::<usize>();
         Ok(())
     }
+
+    async fn bluesky_posts(
+        &self,
+        actor: &BlueskyActor,
+        tracked: impl Iterator<Item = String>,
+    ) -> Result<BTreeMap<String, Option<FeedPost>>, Error> {
+        let feed: Feed = read(self.get("/xrpc/app.bsky.feed.getAuthorFeed").query(&[
+            ("actor", actor.did.as_str()),
+            ("filter", "posts_no_replies"),
+            ("limit", "50"),
+        ]))
+        .await?;
+        let mut posts = BTreeMap::new();
+        for FeedEntry { post } in feed.feed {
+            if post.author.did == actor.did
+                && let Some(uri) = canonical_uri(&post.uri, actor)
+            {
+                posts.entry(uri).or_insert(Some(post));
+            }
+        }
+        for uri in tracked {
+            posts.entry(uri).or_insert(None);
+        }
+        let missing: Vec<_> = posts
+            .iter()
+            .filter(|(_, post)| post.is_none())
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for batch in missing.chunks(25) {
+            let query: Vec<_> = batch.iter().map(|uri| ("uris", uri)).collect();
+            let fetched: Posts =
+                read(self.get("/xrpc/app.bsky.feed.getPosts").query(&query)).await?;
+            for post in fetched.posts {
+                if post.author.did == actor.did
+                    && let Some(uri) = canonical_uri(&post.uri, actor)
+                    && batch.contains(&uri)
+                {
+                    posts.insert(uri, Some(post));
+                }
+            }
+        }
+        Ok(posts)
+    }
 }
 
 fn public_time(value: &str) -> Option<String> {
@@ -127,17 +175,33 @@ fn public_time(value: &str) -> Option<String> {
 }
 
 fn sanitize(text: &str, secret: &str) -> Option<String> {
-    static MARKUP_OR_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)<[^<>]*>|[\p{L}\p{N}._%+!#$&'*/=?^{}|~-]+@[\p{L}\p{N}.-]+|@[a-z0-9.-]+|kz_(?:owner|agent|mon)_[a-z0-9_-]+")
-            .expect("fixed excerpt pattern")
+    static MARKUP_ADDRESS_OR_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)<[^<>]*>|",
+            r"[\p{L}\p{N}_%+!#$&'*/=?^{}|~-]+(?:\s*\.\s*[\p{L}\p{N}_%+!#$&'*/=?^{}|~-]+)*\s*@\s*[\p{L}\p{N}-]+(?:\s*\.\s*[\p{L}\p{N}-]+)*|",
+            r"@\s*[\p{L}\p{N}-]+(?:\s*\.\s*[\p{L}\p{N}-]+)*|",
+            r"\b(?:(?:[a-z0-9]\s*){4}-\s*){3}(?:[a-z0-9]\s*){3}[a-z0-9]\b",
+        )).expect("fixed excerpt pattern")
     });
-    let redacted = text.replace(secret, "[redacted]");
-    let plain: String = redacted.chars().filter(|&ch| {
+    // A line break can split a token at any character. Discard the rest of the
+    // excerpt once the token prefix is seen so no continuation is exposed.
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:k\s*z\s*_|g\s*h\s*p\s*_|",
+            r"g\s*i\s*t\s*h\s*u\s*b\s*_\s*p\s*a\s*t\s*_|",
+            r"b\s*e\s*a\s*r\s*e\s*r\s+).*",
+        ))
+        .expect("fixed token pattern")
+    });
+    let plain: String = text.chars().filter(|&ch| {
         !matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}')
     }).map(|ch| if ch.is_control() { ' ' } else { ch }).collect();
-    let redacted = MARKUP_OR_ADDRESS.replace_all(&plain, "[redacted]");
-    let plain = redacted.replace(['<', '>'], " ");
-    let excerpt: String = plain
+    let mut normalized = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    redact_password(&mut normalized, secret);
+    let redacted = TOKEN.replace(&normalized, "[redacted]");
+    let redacted = MARKUP_ADDRESS_OR_PASSWORD.replace_all(&redacted, "[redacted]");
+    let excerpt: String = redacted
+        .replace(['<', '>'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -146,6 +210,25 @@ fn sanitize(text: &str, secret: &str) -> Option<String> {
         .collect();
     let excerpt = excerpt.trim_end();
     (!excerpt.is_empty()).then(|| excerpt.to_owned())
+}
+
+fn redact_password(text: &mut String, secret: &str) {
+    if secret.is_empty() {
+        return;
+    }
+    let mut index = Vec::new();
+    let mut compact = Zeroizing::new(String::new());
+    for (start, ch) in text.char_indices().filter(|&(_, ch)| ch != ' ') {
+        compact.push(ch);
+        index.extend(start..start + ch.len_utf8());
+    }
+    let matches: Vec<_> = compact
+        .match_indices(secret)
+        .map(|(start, found)| index[start]..index[start + found.len() - 1] + 1)
+        .collect();
+    for range in matches.into_iter().rev() {
+        text.replace_range(range, "[redacted]");
+    }
 }
 
 #[derive(Deserialize)]
@@ -172,6 +255,11 @@ struct Feed {
 #[derive(Deserialize)]
 struct FeedEntry {
     post: FeedPost,
+}
+
+#[derive(Deserialize)]
+struct Posts {
+    posts: Vec<FeedPost>,
 }
 
 #[derive(Deserialize)]
@@ -241,7 +329,9 @@ impl ThreadResponse {
                 .replies
                 .iter()
                 .filter_map(|child| child.post.as_ref())
-                .any(|child| child.author.did == actor.did)
+                .any(|child| {
+                    child.author.did == actor.did && canonical_uri(&child.uri, actor).is_some()
+                })
             {
                 continue;
             }
@@ -250,8 +340,7 @@ impl ThreadResponse {
             {
                 return None;
             }
-            let key = post_key(&post.uri, &post.author)?;
-            let comment_uri = format!("at://{}/{POST_COLLECTION}/{key}", post.author.did);
+            let comment_uri = canonical_uri(&post.uri, &post.author)?;
             comments.insert(format!(
                 "bluesky:unreplied:{:x}",
                 Sha256::digest(comment_uri.as_bytes())
@@ -262,7 +351,47 @@ impl ThreadResponse {
 }
 
 fn complete(expected: Option<i64>, replies: &[Thread]) -> bool {
-    expected.is_some_and(|count| count <= replies.len() as i64)
+    let distinct: BTreeSet<_> = replies
+        .iter()
+        .filter_map(|reply| reply.post.as_ref())
+        .filter_map(|post| canonical_uri(&post.uri, &post.author))
+        .collect();
+    expected.is_some_and(|count| count <= distinct.len() as i64)
+}
+
+fn canonical_uri(uri: &str, actor: &BlueskyActor) -> Option<String> {
+    let key = post_key(uri, actor)?;
+    Some(format!("at://{}/{POST_COLLECTION}/{key}", actor.did))
+}
+
+fn reference_uri(reference: &str, actor: &BlueskyActor) -> Option<String> {
+    if reference.starts_with("at://") {
+        return canonical_uri(reference, actor);
+    }
+    let url = Url::parse(reference).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("bsky.app")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let mut segments = url.path_segments()?;
+    let ["profile", authority, "post", key] = [
+        segments.next()?,
+        segments.next()?,
+        segments.next()?,
+        segments.next()?,
+    ] else {
+        return None;
+    };
+    if segments.next().is_some() {
+        return None;
+    }
+    let authority = percent_decode_str(authority).decode_utf8().ok()?;
+    let key = percent_decode_str(key).decode_utf8().ok()?;
+    canonical_uri(&format!("at://{authority}/{POST_COLLECTION}/{key}"), actor)
 }
 
 fn valid_did(did: &str) -> bool {
@@ -282,7 +411,8 @@ fn post_key<'a>(uri: &'a str, actor: &BlueskyActor) -> Option<&'a str> {
     let (collection, key) = remainder.split_once('/')?;
     (valid_did(&actor.did)
         && (authority == actor.did
-            || (valid_bluesky_handle(&actor.handle) && authority == actor.handle))
+            || (valid_bluesky_handle(&actor.handle)
+                && authority.eq_ignore_ascii_case(&actor.handle)))
         && collection == POST_COLLECTION
         && !matches!(key, "" | "." | "..")
         && key.len() <= 512
@@ -290,4 +420,39 @@ fn post_key<'a>(uri: &'a str, actor: &BlueskyActor) -> Option<&'a str> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".:-_~".contains(&b)))
     .then_some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize;
+
+    #[test]
+    fn excerpts_redact_sensitive_values_split_by_whitespace() {
+        assert_eq!(
+            sanitize(
+                "Contact first . last \n@ example . org; @ reader \n. bsky . social",
+                ""
+            ),
+            Some("Contact [redacted]; [redacted]".into())
+        );
+        assert_eq!(
+            sanitize(
+                "Password: local \n syn\tthetic app pass word",
+                "localsyntheticapppassword"
+            ),
+            Some("Password: [redacted]".into())
+        );
+        assert_eq!(
+            sanitize("Code abcd-efgh-\nijkl- mnop done", ""),
+            Some("Code [redacted] done".into())
+        );
+        for text in [
+            "Key kz_ mon_ ABC DEF",
+            "Key ghp_\nAB CD",
+            "Key github_ pat_ AB CD",
+            "Key Bearer\nAB CD",
+        ] {
+            assert_eq!(sanitize(text, ""), Some("Key [redacted]".into()));
+        }
+    }
 }

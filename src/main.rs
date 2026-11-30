@@ -366,7 +366,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             .await?;
         let collected = Collector::live()?
             .collect(
-                &store.monitoring_store(),
+                &store,
                 &credentials,
                 platforms,
                 time::OffsetDateTime::now_utc(),

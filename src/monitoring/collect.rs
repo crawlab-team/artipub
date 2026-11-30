@@ -3,8 +3,11 @@ mod vercel;
 
 use super::MonitoringStore;
 use crate::{
+    BusinessStore,
     campaign::{bounded_body, provider_client},
     credentials::{self, Error, Payload, Provider, providers::check_status},
+    publish,
+    storage::LOCAL_WORKSPACE_ID,
 };
 use reqwest::{Client, Proxy, RequestBuilder};
 use serde::{Serialize, de::DeserializeOwned};
@@ -98,12 +101,29 @@ impl Collector {
 
     pub async fn collect(
         &self,
-        monitoring: &MonitoringStore,
+        business: &BusinessStore,
         credentials: &credentials::Store,
         platforms: Platforms,
         at: OffsetDateTime,
     ) -> Result<Collection, Error> {
         let at = at.to_offset(UtcOffset::UTC);
+        let monitoring = business.monitoring_store();
+        let confirmed_posts = if matches!(platforms, Platforms::Bluesky | Platforms::All) {
+            business
+                .read_workspace(LOCAL_WORKSPACE_ID)
+                .await
+                .map_err(|_| Error::Database)?
+                .map(|workspace| {
+                    publish::status_filtered(&workspace, None, None, Some("bluesky"))
+                        .into_iter()
+                        .filter(|post| post.state == "confirmed_public")
+                        .filter_map(|post| post.public_url)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut total = Collection {
             collected_at: format!(
                 "{}T{:02}:{:02}:{:02}.{:09}Z",
@@ -136,9 +156,10 @@ impl Collector {
                     } => {
                         self.bluesky
                             .collect_bluesky(
-                                monitoring,
+                                &monitoring,
                                 identifier,
                                 password,
+                                &confirmed_posts,
                                 at.date(),
                                 &mut total,
                             )
@@ -155,7 +176,7 @@ impl Collector {
                             team_id: team_id.as_deref(),
                         };
                         self.vercel
-                            .collect_vercel(monitoring, target, at.date(), &mut total)
+                            .collect_vercel(&monitoring, target, at.date(), &mut total)
                             .await
                     }
                     Payload::GitHub { .. } => Err(Error::Target),

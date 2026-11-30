@@ -44,6 +44,8 @@ pub(super) struct Post {
 #[derive(FromRow, Serialize)]
 pub(super) struct PageView {
     pub platform: String,
+    #[serde(skip)]
+    pub project_id: String,
     pub project_slug: String,
     pub project_name: String,
     pub request_path: String,
@@ -139,12 +141,14 @@ impl MonitoringStore {
                 PRIMARY KEY (platform, uri, snapshot_date)
             );
             CREATE TABLE IF NOT EXISTS monitoring_page_view_snapshots (
-                platform TEXT NOT NULL, project_slug TEXT NOT NULL, request_path TEXT NOT NULL,
-                snapshot_date TEXT NOT NULL, project_name TEXT NOT NULL, collected_at TEXT NOT NULL,
+                platform TEXT NOT NULL, project_id TEXT NOT NULL, request_path TEXT NOT NULL,
+                snapshot_date TEXT NOT NULL, project_slug TEXT NOT NULL, project_name TEXT NOT NULL, collected_at TEXT NOT NULL,
                 window_day TEXT NOT NULL, window_7d_start TEXT NOT NULL, window_7d_end TEXT NOT NULL,
                 pageviews_day INTEGER, visitors_day INTEGER, pageviews_7d INTEGER, visitors_7d INTEGER,
-                PRIMARY KEY (platform, project_slug, request_path, snapshot_date)
+                PRIMARY KEY (platform, project_id, request_path, snapshot_date)
             );
+            CREATE INDEX IF NOT EXISTS monitoring_bluesky_posts_by_actor
+            ON monitoring_post_snapshots (platform, actor_id, uri);
             CREATE TABLE IF NOT EXISTS monitoring_attention_items (
                 id TEXT NOT NULL PRIMARY KEY, platform TEXT NOT NULL, post_url TEXT NOT NULL,
                 kind TEXT NOT NULL CHECK (kind IN ('unreplied_comment', 'failed_publish', 'needs_approval')),
@@ -275,12 +279,12 @@ impl MonitoringStore {
         for page in pages {
             sqlx::query(
                 "INSERT INTO monitoring_page_view_snapshots
-                 (platform, project_slug, request_path, snapshot_date, project_name, collected_at,
+                 (platform, project_id, request_path, snapshot_date, project_slug, project_name, collected_at,
                   window_day, window_7d_start, window_7d_end, pageviews_day, visitors_day,
                   pageviews_7d, visitors_7d)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (platform, project_slug, request_path, snapshot_date) DO UPDATE SET
-                     project_name = excluded.project_name, collected_at = excluded.collected_at,
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (platform, project_id, request_path, snapshot_date) DO UPDATE SET
+                     project_slug = excluded.project_slug, project_name = excluded.project_name, collected_at = excluded.collected_at,
                      window_day = excluded.window_day, window_7d_start = excluded.window_7d_start,
                      window_7d_end = excluded.window_7d_end, pageviews_day = excluded.pageviews_day,
                      visitors_day = excluded.visitors_day, pageviews_7d = excluded.pageviews_7d,
@@ -288,9 +292,10 @@ impl MonitoringStore {
                  WHERE excluded.collected_at >= monitoring_page_view_snapshots.collected_at",
             )
             .bind(&page.platform)
-            .bind(&page.project_slug)
+            .bind(&page.project_id)
             .bind(&page.request_path)
             .bind(&page.snapshot_date)
+            .bind(&page.project_slug)
             .bind(&page.project_name)
             .bind(&page.collected_at)
             .bind(&page.window_day)
@@ -304,6 +309,36 @@ impl MonitoringStore {
             .await?;
         }
         tx.commit().await
+    }
+
+    pub(super) async fn vercel_paths(
+        &self,
+        project_id: &str,
+        date: &str,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT DISTINCT request_path FROM monitoring_page_view_snapshots
+             WHERE platform = 'vercel' AND project_id = ? AND snapshot_date <= ?",
+        )
+        .bind(project_id)
+        .bind(date)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub(super) async fn bluesky_uris(
+        &self,
+        actor_id: &str,
+        date: &str,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT DISTINCT uri FROM monitoring_post_snapshots
+             WHERE platform = 'bluesky' AND actor_id = ? AND snapshot_date <= ?",
+        )
+        .bind(actor_id)
+        .bind(date)
+        .fetch_all(&self.pool)
+        .await
     }
 
     pub(crate) async fn summary(&self) -> Result<Summary, sqlx::Error> {
@@ -351,16 +386,16 @@ impl MonitoringStore {
                     s.visitors_7d - b.visitors_7d AS wow_visitors_7d
              FROM monitoring_page_view_snapshots s
              JOIN (
-                 SELECT platform, project_slug, request_path, max(snapshot_date) AS snapshot_date
-                 FROM monitoring_page_view_snapshots GROUP BY platform, project_slug, request_path
-             ) latest USING (platform, project_slug, request_path, snapshot_date)
-             LEFT JOIN monitoring_page_view_snapshots b ON b.platform = s.platform AND b.project_slug = s.project_slug
+                 SELECT platform, project_id, request_path, max(snapshot_date) AS snapshot_date
+                 FROM monitoring_page_view_snapshots GROUP BY platform, project_id, request_path
+             ) latest USING (platform, project_id, request_path, snapshot_date)
+             LEFT JOIN monitoring_page_view_snapshots b ON b.platform = s.platform AND b.project_id = s.project_id
                  AND b.request_path = s.request_path AND b.snapshot_date = (
                      SELECT max(snapshot_date) FROM monitoring_page_view_snapshots
-                     WHERE platform = s.platform AND project_slug = s.project_slug AND request_path = s.request_path
+                     WHERE platform = s.platform AND project_id = s.project_id AND request_path = s.request_path
                      AND snapshot_date <= date(s.snapshot_date, '-7 days')
                  )
-             ORDER BY s.platform, s.project_slug, s.request_path",
+             ORDER BY s.platform, s.project_slug, s.request_path, s.project_id",
         )
         .try_map(compared::<PageView, PageViewWow>)
         .fetch_all(&mut *tx)

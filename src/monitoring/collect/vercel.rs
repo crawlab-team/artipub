@@ -37,7 +37,7 @@ impl Endpoint {
             .ok_or(Error::Invalid)?
             .to_string();
         let snapshot_date = day.to_string();
-        let until = format!("{snapshot_date}T00:00:00.000Z");
+        let until = format!("{window_day}T23:59:59.999Z");
         let project: Project =
             read(target.scope(self.get(&format!("/v9/projects/{}", target.project_id)))).await?;
         if project.id != target.project_id
@@ -61,7 +61,12 @@ impl Endpoint {
             self.analytics(&target, &window_day, &until),
             self.analytics(&target, &window_start, &until)
         )?;
-        let paths: BTreeSet<_> = daily.keys().chain(weekly.keys()).collect();
+        let tracked = monitoring.vercel_paths(&project.id, &snapshot_date).await?;
+        let paths: BTreeSet<_> = daily
+            .keys()
+            .chain(weekly.keys())
+            .chain(tracked.iter())
+            .collect();
         let pages: Vec<_> = paths
             .into_iter()
             .map(|path| {
@@ -69,6 +74,7 @@ impl Endpoint {
                 let week = weekly.get(path);
                 PageView {
                     platform: "vercel".into(),
+                    project_id: project.id.clone(),
                     project_slug: project.name.clone(),
                     project_name: project.name.clone(),
                     request_path: path.clone(),
