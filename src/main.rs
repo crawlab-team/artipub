@@ -1,7 +1,7 @@
 use kirzner::{
     AppState, BusinessStore, campaign,
     model::{Command, DraftEvidenceKind, OverwriteCheck},
-    publish, router,
+    publish, router_with_allowed_origins,
 };
 use std::{
     collections::BTreeMap,
@@ -424,6 +424,9 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let port = std::env::var("KIRZNER_PORT")
         .unwrap_or_else(|_| "4317".into())
         .parse::<u16>()?;
+    let allowed_origins = kirzner::http::parse_allowed_origins(
+        &std::env::var("KIRZNER_ALLOWED_ORIGINS").unwrap_or_default(),
+    )?;
     let frontend = PathBuf::from(
         std::env::var("KIRZNER_FRONTEND_DIR").unwrap_or_else(|_| "frontend/dist".into()),
     );
@@ -434,7 +437,11 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     println!("Kirzner ({}) http://127.0.0.1:{port}", store.backend());
-    axum::serve(listener, router(AppState::new(store, data), frontend)).await?;
+    axum::serve(
+        listener,
+        router_with_allowed_origins(AppState::new(store, data), frontend, allowed_origins),
+    )
+    .await?;
     Ok(ExitCode::SUCCESS)
 }
 

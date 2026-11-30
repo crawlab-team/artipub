@@ -15,6 +15,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
+use url::Url;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -64,7 +65,120 @@ impl From<StorageError> for ApiError {
     }
 }
 
-pub fn router(mut state: AppState, frontend: PathBuf) -> Router {
+pub fn router(state: AppState, frontend: PathBuf) -> Router {
+    router_with_allowed_origins(state, frontend, Vec::new())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedOrigin {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub serialized: String,
+}
+
+pub fn parse_allowed_origins(value: &str) -> Result<Vec<AllowedOrigin>, String> {
+    if value.is_empty() {
+        return Ok(Vec::new());
+    }
+    value
+        .split(',')
+        .map(|origin| {
+            parse_origin(origin)
+                .ok_or_else(|| format!("Invalid KIRZNER_ALLOWED_ORIGINS entry: {origin}"))
+        })
+        .collect()
+}
+
+fn parse_origin(origin: &str) -> Option<AllowedOrigin> {
+    if origin.is_empty()
+        || origin
+            .chars()
+            .any(|character| character.is_ascii_whitespace() || character.is_control())
+    {
+        return None;
+    }
+    let (_, authority) = origin.split_once("://")?;
+    if authority.is_empty()
+        || authority.chars().any(|character| {
+            matches!(character, '\\' | '/' | '?' | '#' | '@') || character.is_control()
+        })
+        || authority.ends_with(':')
+    {
+        return None;
+    }
+    let parsed = Url::parse(origin).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    Some(AllowedOrigin {
+        scheme: parsed.scheme().to_owned(),
+        host: parsed.host_str()?.to_ascii_lowercase(),
+        port: parsed.port_or_known_default()?,
+        serialized: parsed.origin().ascii_serialization(),
+    })
+}
+
+#[derive(Debug)]
+struct RequestHost {
+    host: String,
+    port: Option<u16>,
+}
+
+fn parse_request_host(value: &str) -> Option<RequestHost> {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|character| character.is_ascii_whitespace())
+        || value.chars().any(|character| {
+            matches!(character, '/' | '?' | '#' | '@' | '\\') || character.is_control()
+        })
+    {
+        return None;
+    }
+    let parsed = Url::parse(&format!("http://{value}/")).ok()?;
+    if parsed.path() != "/" || parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    let (raw_host, port) = if let Some(bracketed) = value.strip_prefix('[') {
+        let end = bracketed.find(']')?;
+        let suffix = &bracketed[end + 1..];
+        let port = if suffix.is_empty() {
+            None
+        } else {
+            Some(suffix.strip_prefix(':')?.parse().ok()?)
+        };
+        (format!("[{}]", &bracketed[..end]), port)
+    } else if let Some((host, raw_port)) = value.rsplit_once(':') {
+        if host.contains(':') || raw_port.is_empty() {
+            return None;
+        }
+        (host.to_owned(), Some(raw_port.parse().ok()?))
+    } else {
+        (value.to_owned(), None)
+    };
+    if parsed.host_str()?.eq_ignore_ascii_case(&raw_host) {
+        Some(RequestHost {
+            host: parsed.host_str()?.to_ascii_lowercase(),
+            port,
+        })
+    } else {
+        None
+    }
+}
+
+pub fn router_with_allowed_origins(
+    mut state: AppState,
+    frontend: PathBuf,
+    allowed_origins: Vec<AllowedOrigin>,
+) -> Router {
     state.frontend_dir = frontend;
     Router::new()
         .route("/api/workspace", get(workspace).post(mutate))
@@ -80,7 +194,10 @@ pub fn router(mut state: AppState, frontend: PathBuf) -> Router {
         .route("/handoffs", get(index))
         .route("/results", get(index))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
-        .layer(middleware::from_fn(local_boundary))
+        .layer(middleware::from_fn_with_state(
+            allowed_origins,
+            local_boundary,
+        ))
         .with_state(Arc::new(state))
 }
 
@@ -116,31 +233,44 @@ async fn asset(
     Ok(([(header::CONTENT_TYPE, media_type)], bytes).into_response())
 }
 
-async fn local_boundary(request: Request, next: Next) -> Response {
+async fn local_boundary(
+    State(allowed_origins): State<Vec<AllowedOrigin>>,
+    request: Request,
+    next: Next,
+) -> Response {
     let host = request
         .headers()
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
-    let local = host
-        .split(':')
-        .next()
-        .is_some_and(|h| h == "127.0.0.1" || h == "localhost");
-    if !local {
-        return ApiError(
-            StatusCode::FORBIDDEN,
-            "Use the loopback address shown by the local application".into(),
-        )
-        .into_response();
+        .and_then(parse_request_host);
+    let Some(host) = host else {
+        return forbidden("Use the loopback address shown by the local application");
+    };
+    let local = is_loopback_host(&host.host);
+    let configured_host = allowed_origins
+        .iter()
+        .any(|origin| host_matches(&host, origin));
+    if !local && !configured_host {
+        return forbidden("Use the loopback address shown by the local application");
     }
     if let Some(origin) = request.headers().get(header::ORIGIN) {
-        let allowed = origin.to_str().is_ok_and(|o| o == format!("http://{host}"));
+        let parsed_origin = origin.to_str().ok().and_then(parse_origin);
+        let allowed = parsed_origin.is_some_and(|origin| {
+            if local {
+                (origin.scheme == "http"
+                    && origin.host == host.host
+                    && origin.port == host.port.unwrap_or(80))
+                    || allowed_origins
+                        .iter()
+                        .any(|allowed| same_origin(&origin, allowed))
+            } else {
+                allowed_origins
+                    .iter()
+                    .any(|allowed| same_origin(&origin, allowed) && host_matches(&host, allowed))
+            }
+        });
         if !allowed {
-            return ApiError(
-                StatusCode::FORBIDDEN,
-                "Cross-origin requests are not permitted".into(),
-            )
-            .into_response();
+            return forbidden("Cross-origin requests are not permitted");
         }
     }
     let mut response = next.run(request).await;
@@ -150,6 +280,30 @@ async fn local_boundary(request: Request, next: Next) -> Response {
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'".parse().unwrap());
     response
+}
+
+fn forbidden(message: &str) -> Response {
+    ApiError(StatusCode::FORBIDDEN, message.into()).into_response()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
+        || host.eq_ignore_ascii_case("localhost")
+}
+
+fn host_matches(host: &RequestHost, origin: &AllowedOrigin) -> bool {
+    host.host.eq_ignore_ascii_case(&origin.host)
+        && host
+            .port
+            .unwrap_or(if origin.scheme == "https" { 443 } else { 80 })
+            == origin.port
+}
+
+fn same_origin(left: &AllowedOrigin, right: &AllowedOrigin) -> bool {
+    left.scheme == right.scheme && left.host == right.host && left.port == right.port
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
