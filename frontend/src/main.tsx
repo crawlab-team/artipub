@@ -1,11 +1,11 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createRootRoute, createRoute, createRouter, redirect, RouterProvider } from '@tanstack/react-router'
+import { createRootRoute, createRoute, createRouter, redirect, RouterProvider, useLocation } from '@tanstack/react-router'
 import { WorkspaceProvider } from './store'
 import { Shell } from './components/shell'
 import { ArticlesPage } from './pages/articles'
-import { ExceptionQueue } from './pages/exception-queue'
+import { ExceptionQueue, QueueSummary } from './pages/exception-queue'
 import { CredentialsPage } from './pages/credentials'
 import { PlatformsPage } from './pages/platforms'
 import { BriefPage } from './pages/brief'
@@ -15,7 +15,12 @@ import { HandoffsPage } from './pages/handoffs'
 import { ResultsPage } from './pages/results'
 import './styles.css'
 
-const rootRoute = createRootRoute({ component: () => <WorkspaceProvider><Shell/></WorkspaceProvider> })
+function WorkspaceRoot() {
+  const isQueue = useLocation({ select: location => location.pathname === '/' })
+  return <WorkspaceProvider unavailable={isQueue ? <QueueSummary/> : undefined}><Shell/></WorkspaceProvider>
+}
+
+const rootRoute = createRootRoute({ component: WorkspaceRoot })
 const getParentRoute = () => rootRoute
 const home = createRoute({ getParentRoute, path: '/', component: ExceptionQueue })
 const articles = createRoute({ getParentRoute, path: '/articles', component: () => <ArticlesPage/> })

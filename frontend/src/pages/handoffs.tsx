@@ -51,6 +51,7 @@ function Material({ deliverable }: { deliverable: Deliverable }) {
 function ReturnCard({ attempt, receipt }: { attempt: Attempt; receipt: Receipt }) {
   const { input } = receipt
   const { workspace } = useWorkspace()
+  const [evidence, setEvidence] = useState('')
   const reviews = attempt.reviews.filter(review => review.return_id === input.return_id)
   const reconciliations = attempt.reconciliations.filter(entry => entry.return_id === input.return_id)
   const review = reviews.at(-1)
@@ -89,15 +90,22 @@ function ReturnCard({ attempt, receipt }: { attempt: Attempt; receipt: Receipt }
     }))}/>}
     {input.external_effects === 'unknown' && !reconciliation && <div className="block">
       <h4>Reconcile unknown external effects</h4>
-      <p>Review the return and any read-back evidence before confirming what happened.</p>
-      <OwnerChoices choices={[
-        { value: 'none', label: 'Confirm no effect', receipt: 'Founder confirmed no external effect occurred.' },
-        { value: 'confirmed', label: 'Confirm effect', receipt: 'Founder confirmed the external effect occurred.' },
+      <p>Keep this effect unknown until you have a read-back result or another direct receipt.</p>
+      <details>
+        <summary>Add read-back evidence</summary>
+        <label className="field">Read-back evidence
+          <input value={evidence} onChange={event => setEvidence(event.target.value)} maxLength={500}/>
+        </label>
+      </details>
+      <OwnerChoices withNote={false} choices={[
+        { value: 'none', label: 'Confirm no effect' },
+        { value: 'confirmed', label: 'Confirm effect' },
       ].map(effect => ({
         label: effect.label,
-        command: note => ({
+        disabled: !evidence.trim(),
+        command: () => ({
           type: 'reconcile_effects', ...scope, external_effects: effect.value,
-          evidence: note || `${effect.receipt} Reviewed agent return ${input.return_id}: ${input.summary}`,
+          evidence: evidence.trim(),
         }),
       }))}/>
     </div>}

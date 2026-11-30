@@ -7,7 +7,7 @@ export const publishStatusQuery = queryOptions({ queryKey: ['publish-status'], q
 export const bundleQuery = (articleId: string, platform: string, attemptId: string, digest: string | null) => queryOptions({
   queryKey: ['article-package', articleId, platform, attemptId],
   queryFn: async () => {
-    const bundle = await getArticlePackage(articleId, platform, attemptId)
+    const bundle = await getArticlePackage(articleId, platform)
     if (bundle.attempt_id !== attemptId || bundle.package_digest !== digest) {
       throw new Error('Package evidence did not match this attempt.')
     }

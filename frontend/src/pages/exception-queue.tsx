@@ -7,6 +7,23 @@ import { proposalChoices } from './experiments'
 import { failed, inFlight, live, pendingProposal, usePublishingView, waiting } from '../lib/publishing-view'
 import { useWorkspace } from '../store'
 
+const summaryItems = [
+  ['Waiting on you', 'warning', 'decisions'],
+  ['Failed / Unknown', 'error', 'decisions'],
+  ['In flight', 'info', 'activity'],
+  ['Published', 'good', 'performance'],
+  ['Replies to review', 'neutral', 'replies'],
+] as const
+
+export function QueueSummary({ counts }: { counts?: number[] }) {
+  return <nav aria-label="Decision summary" className="card summary-strip inline">
+    {summaryItems.map(([label, tone, section], index) => {
+      const badge = <Status tone={counts ? tone : 'neutral'}>{counts?.[index] ?? '—'} {label}</Status>
+      return counts ? <a key={label} href={`#${section}`}>{badge}</a> : <span key={label}>{badge}</span>
+    })}
+  </nav>
+}
+
 export function ExceptionQueue() {
   const { workspace } = useWorkspace()
   const view = usePublishingView()
@@ -21,22 +38,14 @@ export function ExceptionQueue() {
   const titles = new Map(view.articles.map(article => [article.id, article.title]))
   const titleOf = (articleId: string | null, videoId?: string) =>
     articleId ? titles.get(articleId) ?? articleId : videoId ? `Video · ${videoId}` : 'Publication package'
-  const summary = [
-    [needsApproval.length + proposals.length, 'Waiting on you', 'warning', 'decisions'],
-    [exceptions.length, 'Failed / Unknown', 'error', 'decisions'],
-    [inProgress.length, 'In flight', 'info', 'activity'],
-    [published.length, 'Published', 'good', 'performance'],
-    ['—', 'Replies to review', 'neutral', 'replies'],
-  ] as const
-
   return <>
     <PageHeading title="Exception queue">Publishing and business work that needs your decision.</PageHeading>
-    {view.error && <p className="error" role="alert">{view.error.message}</p>}
-    {view.loading ? <p role="status">Loading the exception queue…</p> : <>
-      <nav aria-label="Decision summary" className="card summary-strip inline">
-        {summary.map(([count, label, tone, section]) => <a key={label} href={`#${section}`}><Status tone={tone}>{count} {label}</Status></a>)}
-      </nav>
-      {!view.error && view.articles.length === 0 && view.destinations.length === 0 && <AgentArticleEmpty/>}
+    {view.error ? <>
+      <p className="error" role="alert">Could not load the exception queue. {view.error.message}</p>
+      <QueueSummary/>
+    </> : view.loading ? <p role="status">Loading the exception queue…</p> : <>
+      <QueueSummary counts={[needsApproval.length + proposals.length, exceptions.length, inProgress.length, published.length]}/>
+      {view.articles.length === 0 && view.destinations.length === 0 && <AgentArticleEmpty/>}
       <section id="decisions" aria-labelledby="decision-heading">
         <h2 id="decision-heading">Needs your decision</h2>
         {needsApproval.length + exceptions.length + proposals.length === 0 && <p className="muted">Nothing is waiting for a decision.</p>}

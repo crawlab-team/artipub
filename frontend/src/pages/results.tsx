@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { Empty, Facts, OwnerChoices, PageHeading, Panel, Status } from '../components/forms'
 import { externalHttpUrl } from '../lib/utils'
+import { isArticlePackageExperiment } from '../lib/publishing-view'
 import { useWorkspace } from '../store'
 import type { Experiment } from '../types'
 
@@ -8,7 +9,9 @@ export function ResultCard({ experiment }: { experiment: Experiment }) {
   const { workspace } = useWorkspace()
   const latest = experiment.proposals.at(-1)
   return <Panel title="Actions and observations">
-    <p><Link to="/experiments" search={{ experiment: experiment.id }}>{latest?.content.action}</Link></p>
+    <p>{isArticlePackageExperiment(experiment) ?
+      <Link to="/articles/$id" params={{ id: experiment.id.slice('exp-article-'.length) }}>{latest?.content.action}</Link> :
+      <Link to="/experiments" search={{ experiment: experiment.id }}>{latest?.content.action}</Link>}</p>
     {experiment.actions.length === 0 && <p className="muted">No actions reported by the executor yet.</p>}
     {experiment.actions.map(action => {
       const href = externalHttpUrl(action.reference)

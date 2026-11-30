@@ -85,7 +85,7 @@ const articlePath = (id: string) => `${articlesPath}/${encodeURIComponent(id)}`
 
 export const listArticles = () => request<{ articles: Article[] }>(articlesPath)
 export const listPlatforms = () => request<{ platforms: Platform[] }>('/api/platforms?content_kind=all')
-export const getArticlePackage = (id: string, platform: string, attempt: string) =>
-  request<ArticleBundle>(`${articlePath(id)}/packages/${encodeURIComponent(platform)}?attempt=${encodeURIComponent(attempt)}`)
+export const getArticlePackage = (id: string, platform: string) =>
+  request<ArticleBundle>(`${articlePath(id)}/packages/${encodeURIComponent(platform)}`)
 export const getPublishStatus = () => request<{ workspace_revision: number; items: PublishStatusItem[] }>('/api/publish/status')
 export const recordPublication = (input: PublicationInput) => request<{ action: Action; workspace_revision: number }>('/api/publish/record', 'POST', input)

@@ -5,6 +5,7 @@ import { ProposalFacts } from '../components/proposal'
 import { AttemptCard } from './handoffs'
 import { ResultCard } from './results'
 import { useWorkspace } from '../store'
+import { isArticlePackageExperiment } from '../lib/publishing-view'
 import type { Experiment } from '../types'
 
 export function proposalChoices(experimentId: string, version: number, shortcuts = false): OwnerChoice[] {
@@ -54,12 +55,12 @@ export function ExperimentsPage() {
   const { workspace } = useWorkspace()
   const requested = useSearch({ from: '/experiments', select: search => search.experiment })
   const navigate = useNavigate({ from: '/experiments' })
-  const experiments = [...workspace.experiments].reverse()
+  const experiments = workspace.experiments.filter(experiment => !isArticlePackageExperiment(experiment)).reverse()
   const selectionKey = `kirzner:selected-experiment:${workspace.id}`
   const saved = localStorage.getItem(selectionKey)
   const selected = experiments.find(experiment => experiment.id === requested) ??
     experiments.find(experiment => experiment.id === saved) ??
-    experiments.find(experiment => !experiment.id.startsWith('exp-article-')) ?? experiments[0]
+    experiments[0]
   const selectedId = selected?.id
   useEffect(() => {
     if (selectedId) localStorage.setItem(selectionKey, selectedId)

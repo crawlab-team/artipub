@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from 'react'
+import { useId, useState, type KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from './ui/button'
 import { MarkdownPreview } from './markdown-preview'
@@ -28,7 +28,8 @@ export function DestinationBadge({ destination, named = false }: { destination: 
 }
 
 export function draftShortcuts(event: KeyboardEvent<HTMLElement>) {
-  if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
+    event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   if (event.target instanceof HTMLElement && event.target.closest('input, select, textarea, [contenteditable]')) return
   const key = event.key.toLowerCase()
   if (!['a', 'h', 'o'].includes(key)) return
@@ -91,10 +92,19 @@ export function DraftDecision({ destination }: { destination: Destination }) {
   </>
 }
 
+function hasBrowserPackage(destination: Destination) {
+  return destination.current && destination.item.article_id &&
+    destination.item.experiment_id === `exp-article-${destination.item.article_id}`
+}
+
 function V2exCopy({ destination }: { destination: Destination }) {
   const { item } = destination
   const [feedback, setFeedback] = useState('')
-  const bundle = useQuery(bundleQuery(item.article_id!, 'v2ex', item.attempt_id, item.package_digest))
+  const browserPackage = hasBrowserPackage(destination)
+  const bundle = useQuery({
+    ...bundleQuery(item.article_id!, 'v2ex', item.attempt_id, item.package_digest),
+    enabled: Boolean(browserPackage),
+  })
   async function copy() {
     if (!bundle.data) return
     try {
@@ -107,7 +117,7 @@ function V2exCopy({ destination }: { destination: Destination }) {
   return <div>
     <h4>V2EX · Manual only</h4>
     <p>Copy the prepared text, paste it in V2EX, and submit it there.</p>
-    {bundle.isError && <p className="muted">The saved package is unavailable. Use the agent’s exported <code>article.md</code>.</p>}
+    {(!browserPackage || bundle.isError) && <p className="muted">The saved package is unavailable here. Use the agent’s exported <code>article.md</code>.</p>}
     <div className="inline">
       <Button type="button" variant="outline" disabled={!bundle.data} onClick={() => void copy()}>Copy V2EX text</Button>
       <a href="https://www.v2ex.com/write" target="_blank" rel="noopener noreferrer">Open V2EX editor</a>
@@ -121,26 +131,32 @@ export function ManualOverride({ destinations, preferred }: { destinations: Dest
   const [open, setOpen] = useState(false)
   const available = destinations.filter(canRecordPublication)
   const v2ex = destinations.find(destination => destination.current && destination.item.platform === 'v2ex')
-  if (!available.length && !v2ex) return null
+  if (!open && !available.length && !v2ex) return null
   return <details className="disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>Manual override</summary>
     {open && <div className="drawer">
       {v2ex && <V2exCopy destination={v2ex}/>}
-      {available.length > 0 && <PublicationForm destinations={available}
-        preferred={preferred ?? v2ex?.item.attempt_id}/>}
+      <PublicationForm destinations={available} preferred={preferred ?? v2ex?.item.attempt_id}/>
     </div>}
   </details>
 }
 
 function PublicationForm({ destinations, preferred }: { destinations: Destination[]; preferred?: string }) {
-  const [selected, setSelected] = useState(preferred)
-  const [url, setUrl] = useState('')
+  const selectId = useId()
+  const [entry, setEntry] = useState(() => ({
+    attemptId: destinations.find(destination => destination.item.attempt_id === preferred)?.item.attempt_id ??
+      destinations[0]?.item.attempt_id ?? '',
+    url: '',
+  }))
   const client = useQueryClient()
   const { busy } = useWorkspace()
-  const destination = destinations.find(destination => destination.item.attempt_id === selected) ?? destinations[0]
-  const { item } = destination
+  const destination = destinations.find(destination => destination.item.attempt_id === entry.attemptId)
+  if (entry.attemptId && !destination) {
+    // Discard the entry as soon as its package stops being a valid target.
+    setEntry({ attemptId: '', url: '' })
+  }
   const record = useMutation({
-    mutationFn: async () => {
+    mutationFn: async ({ item, url }: { item: Destination['item']; url: string }) => {
       const publicUrl = externalHttpsUrl(url.trim())
       if (!publicUrl) throw new Error('Enter an absolute HTTPS URL.')
       return recordPublication({
@@ -149,27 +165,36 @@ function PublicationForm({ destinations, preferred }: { destinations: Destinatio
       })
     },
     onSuccess: async () => {
-      setUrl('')
+      setEntry({ attemptId: '', url: '' })
       await Promise.all([
         client.invalidateQueries({ queryKey: ['workspace'] }),
         client.invalidateQueries({ queryKey: ['publish-status'] }),
       ])
     },
   })
-  return <form onSubmit={event => { event.preventDefault(); record.mutate() }}>
-    {destinations.length > 1 ? <label className="field">Platform to record
-      <select value={item.attempt_id} disabled={record.isPending} onChange={event => {
-        setSelected(event.target.value)
-        setUrl('')
+  return <form onSubmit={event => {
+    event.preventDefault()
+    if (destination && !busy && !record.isPending) record.mutate({ item: destination.item, url: entry.url })
+  }}>
+    <div className="field">
+      <label htmlFor={selectId}>Platform to record</label>
+      <select id={selectId} value={destination ? entry.attemptId : ''} disabled={record.isPending || !destinations.length} onChange={event => {
+        setEntry({ attemptId: event.target.value, url: '' })
         record.reset()
       }}>
+        <option value="" disabled>Choose a package</option>
         {destinations.map(({ item, name }) => <option key={item.attempt_id} value={item.attempt_id}>{name} · proposal v{item.proposal_version}</option>)}
       </select>
-    </label> : <p><strong>{destination.name} · proposal v{item.proposal_version}</strong></p>}
+    </div>
+    {!destination && <p role="status" className="muted">
+      {record.isSuccess ? 'Publication recorded.' : destinations.length ?
+        'The previous target is unavailable. Select an available package before recording a URL.' : 'No packages are available for manual recording.'}
+    </p>}
     <label className="field">Live HTTPS URL after manual publication
-      <input type="url" required placeholder="https://" value={url} onChange={event => setUrl(event.target.value)}/>
+      <input type="url" required placeholder="https://" disabled={!destination || record.isPending}
+        value={destination ? entry.url : ''} onChange={event => setEntry({ ...entry, url: event.target.value })}/>
     </label>
-    <Button type="submit" disabled={busy || record.isPending}>Record as published</Button>
+    <Button type="submit" disabled={!destination || busy || record.isPending}>Record as published</Button>
     {record.error && <p role="alert" className="error">{record.error.message}</p>}
   </form>
 }
@@ -178,9 +203,9 @@ function BundleEvidence({ destination }: { destination: Destination }) {
   const { item } = destination
   const query = useQuery({
     ...bundleQuery(item.article_id ?? '', item.platform ?? '', item.attempt_id, item.package_digest),
-    enabled: Boolean(item.article_id && item.platform),
+    enabled: Boolean(hasBrowserPackage(destination) && item.platform),
   })
-  if (!item.article_id || !item.platform) return <p className="muted">Checklist and adapted content are in the agent’s exported package.</p>
+  if (!hasBrowserPackage(destination) || !item.platform) return <p className="muted">Checklist and adapted content are in the agent’s exported package.</p>
   if (query.isPending) return <p role="status">Loading package checklist…</p>
   if (query.isError) return <p role="alert">{query.error.message}</p>
   return <>

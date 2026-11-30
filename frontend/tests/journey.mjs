@@ -9,7 +9,7 @@ const opportunityTitle = 'SYNTHETIC · Check how founders assess draft evidence'
 const draftAction = 'SYNTHETIC · Review a versioned interview guide'
 const resultAction = 'SYNTHETIC · Measure a local review exercise'
 const observationText = 'SYNTHETIC observation: the reviewer found the draft ID.'
-const returnSummary = 'SYNTHETIC return: the draft is attached. A local read-back confirmed no external effects.'
+const returnSummary = 'SYNTHETIC return: the draft is attached. The external effect is unknown.'
 const markdown = [
   '## Read-back evidence',
   'Reopen the draft and compare the **digest**.',
@@ -244,8 +244,21 @@ async function verifyBusiness(page, variant, fixture, index) {
   if (index === 3) {
     const accepted = await workspaceClick(receipt.getByRole('button', { name: 'Accept materials', exact: true }), 'review_return')
     assert.equal(accepted.workspace.attempts.find(item => item.id === fixture.handoff.id).reviews[0].accepted, true)
-    const reconciled = await workspaceClick(receipt.getByRole('button', { name: 'Confirm no effect', exact: true }), 'reconcile_effects')
-    assert.equal(reconciled.workspace.attempts.find(item => item.id === fixture.handoff.id).reconciliations[0].external_effects, 'none')
+    const noEffect = receipt.getByRole('button', { name: 'Confirm no effect', exact: true })
+    const confirmEffect = receipt.getByRole('button', { name: 'Confirm effect', exact: true })
+    assert.equal(await noEffect.isDisabled(), true)
+    assert.equal(await confirmEffect.isDisabled(), true)
+    await receipt.getByText('Add read-back evidence', { exact: true }).click()
+    const evidence = receipt.getByLabel('Read-back evidence', { exact: true })
+    await evidence.fill('   ')
+    assert.equal(await noEffect.isDisabled(), true)
+    assert.equal(await confirmEffect.isDisabled(), true)
+    const readback = 'SYNTHETIC read-back receipt: audited the local action log and found no outbound write for this task.'
+    await evidence.fill(readback)
+    const reconciled = await workspaceClick(noEffect, 'reconcile_effects')
+    const entry = reconciled.workspace.attempts.find(item => item.id === fixture.handoff.id).reconciliations[0]
+    assert.equal(entry.external_effects, 'none')
+    assert.equal(entry.evidence, readback)
     await page.reload()
     await receipt.getByText('External effects · none (reconciled)', { exact: true }).waitFor()
   }
@@ -321,6 +334,7 @@ async function verifyQueue(page, variant, fixture, index) {
   const queue = page.getByRole('region', { name: 'Needs your decision', exact: true })
   const decision = queue.getByRole('article', { name: `${title} · ${variant.name}`, exact: true })
   const unknown = queue.getByRole('article', { name: `${title} · Juejin`, exact: true })
+  const target = fixture.byPlatform[variant.manual]
   const summary = page.getByRole('navigation', { name: 'Decision summary', exact: true })
   await decision.getByText('Needs approval', { exact: true }).waitFor()
   await unknown.getByText('Conflict', { exact: true }).waitFor()
@@ -332,6 +346,25 @@ async function verifyQueue(page, variant, fixture, index) {
   await capture(page, 'exception-queue', variant)
 
   if (index === 0) {
+    await decision.getByText('Ask agent to change…', { exact: true }).click()
+    const note = decision.getByLabel('Optional change note', { exact: true })
+    const reviewRequests = []
+    const trackReview = request => {
+      if (new URL(request.url()).pathname === '/api/workspace' && request.method() === 'POST' &&
+        request.postDataJSON().command.type === 'review_draft') reviewRequests.push(request)
+    }
+    page.on('request', trackReview)
+    try {
+      await note.pressSequentially('aho')
+      assert.equal(await note.inputValue(), 'aho')
+      const attempt = (await workspace()).attempts.find(item => item.id === fixture.byPlatform[variant.draft].attempt_id)
+      assert.equal(attempt.draft_reviews?.length ?? 0, 0)
+      assert.equal(reviewRequests.length, 0)
+    } finally {
+      page.off('request', trackReview)
+    }
+    await decision.getByText('Ask agent to change…', { exact: true }).click()
+
     const request = await workspaceClick(unknown.getByRole('button', { name: 'Request read-back', exact: true }), 'review_draft')
     const attempt = request.workspace.attempts.find(item => item.id === fixture.byPlatform.juejin.attempt_id)
     assert.equal(attempt.draft_reviews.at(-1).choice, 'request_readback')
@@ -346,6 +379,8 @@ async function verifyQueue(page, variant, fixture, index) {
   const input = decision.getByLabel('Live HTTPS URL after manual publication', { exact: true })
   await input.waitFor()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  const packagePicker = card => card.getByRole('combobox', { name: 'Platform to record', exact: true })
+  const staleCard = queue.getByRole('article', { name: `${title} · WeChat Official Account`, exact: true })
   if (index === 0) {
     await decision.getByRole('button', { name: 'Copy V2EX text', exact: true }).click()
     await decision.getByText('Prepared V2EX text copied.', { exact: true }).waitFor()
@@ -353,9 +388,11 @@ async function verifyQueue(page, variant, fixture, index) {
     await input.fill('http://example.com/invalid-post')
     await decision.getByRole('button', { name: 'Record as published', exact: true }).click()
     await decision.getByRole('alert').filter({ hasText: 'Enter an absolute HTTPS URL.' }).waitFor()
+    await staleCard.getByText('Manual override', { exact: true }).click()
+    await packagePicker(staleCard).selectOption(target.attempt_id)
+    await staleCard.getByLabel('Live HTTPS URL after manual publication', { exact: true }).fill('https://example.com/posts/stale')
   }
-  const target = fixture.byPlatform[variant.manual]
-  await decision.getByLabel('Platform to record', { exact: true }).selectOption(target.attempt_id)
+  await packagePicker(decision).selectOption(target.attempt_id)
   const publicUrl = `https://example.com/posts/${variant.manual}`
   await input.fill(publicUrl)
   const [recording] = await Promise.all([
@@ -367,6 +404,17 @@ async function verifyQueue(page, variant, fixture, index) {
   const perf = page.getByRole('region', { name: 'Platform performance', exact: true })
   await perf.locator(`a[href="${publicUrl}"]`).waitFor()
   await decision.getByText('Manual override', { exact: true }).click()
+  if (index === 0) {
+    await staleCard.getByText(/The previous target is unavailable/).waitFor()
+    const staleUrl = staleCard.getByLabel('Live HTTPS URL after manual publication', { exact: true })
+    assert.equal(await packagePicker(staleCard).inputValue(), '')
+    assert.equal(await staleUrl.inputValue(), '')
+    assert.equal(await staleUrl.isDisabled(), true)
+    assert.equal(await staleCard.getByRole('button', { name: 'Record as published', exact: true }).isDisabled(), true)
+    await packagePicker(staleCard).selectOption(fixture.byPlatform.zhihu.attempt_id)
+    assert.equal(await staleUrl.inputValue(), '')
+    await staleCard.getByText('Manual override', { exact: true }).click()
+  }
 
   // Focus the queue card for the scoped keyboard shortcut.
   const approved = await workspaceClick(index === 0 ? decision : decision.getByRole('button', { name: 'Approve A', exact: true }), 'review_draft', index === 0 ? 'a' : undefined)
@@ -415,6 +463,11 @@ try {
   await page.goto(`${base}/articles/new`)
   await page.waitForURL(`${base}/articles`)
   await page.getByRole('article', { name: 'Decision canvas', exact: true }).waitFor()
+  await visit(page, '/articles/missing-synthetic-article', 'Article radar')
+  await page.getByRole('heading', { name: 'Article not found', exact: true }).waitFor()
+  assert.equal(await page.getByRole('article', { name: 'Decision canvas', exact: true }).count(), 0)
+  await page.getByRole('link', { name: 'Back to Article radar', exact: true }).click()
+  await page.waitForURL(`${base}/articles`)
 
   const attempt = publishing.byPlatform.juejin
   await command({
@@ -423,6 +476,19 @@ try {
   })
   await visit(page, '/', 'Exception queue')
   await page.getByRole('navigation', { name: 'Decision summary', exact: true }).getByText('0 Failed / Unknown', { exact: true }).waitFor()
+
+  for (const endpoint of ['/api/publish/status', '/api/articles', '/api/workspace']) {
+    const pattern = `**${endpoint}`
+    await page.route(pattern, route => route.fulfill({ status: 503, json: { error: 'Synthetic unavailable service.' } }))
+    await page.goto(`${base}/`)
+    await page.getByRole('alert').filter({ hasText: /could not load/i }).waitFor()
+    const summary = page.getByRole('navigation', { name: 'Decision summary', exact: true })
+    for (const label of ['Waiting on you', 'Failed / Unknown', 'In flight', 'Published', 'Replies to review']) {
+      await summary.getByText(`— ${label}`, { exact: true }).waitFor()
+    }
+    assert.equal(await page.getByRole('region', { name: 'Needs your decision', exact: true }).count(), 0)
+    await page.unroute(pattern)
+  }
   assert.deepEqual(browserErrors, [])
   assert.equal(screenshots.length, 16)
   console.log('PASS: synthetic agent-first journey at 1280px and 390px in light and dark.')

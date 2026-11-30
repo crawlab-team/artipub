@@ -12,7 +12,7 @@ export type Destination = {
   platform?: Platform
   name: string
   current: boolean
-  proposalApproved: boolean
+  preparationApproved: boolean
 }
 
 export const draftReview = ({ attempt }: Destination) => {
@@ -21,8 +21,8 @@ export const draftReview = ({ attempt }: Destination) => {
 }
 
 export function canReviewDraft(destination: Destination) {
-  const { current, proposalApproved, item, attempt } = destination
-  return current && proposalApproved && item.state === 'verified_draft' &&
+  const { current, preparationApproved, item, attempt } = destination
+  return current && preparationApproved && item.state === 'verified_draft' &&
     attempt?.supervised_draft_history?.at(-1)?.state === 'verified_draft'
 }
 
@@ -31,16 +31,16 @@ export const failed = ({ item }: Destination) => item.unresolved_unknown
 export const live = ({ item }: Destination) => item.state === 'confirmed_public'
 
 export function inFlight(destination: Destination) {
-  const { current, item, platform, proposalApproved } = destination
-  if (!current || !proposalApproved || failed(destination) || live(destination)) return false
+  const { current, item, platform, preparationApproved } = destination
+  if (!current || !preparationApproved || failed(destination) || live(destination)) return false
   if (item.state === 'verified_draft') return draftReview(destination)?.choice === 'approve'
   return platform?.mode !== 'manual_only' &&
     (item.state === 'packaged' || item.state === 'prepared_in_editor' || item.state === 'reconciled')
 }
 
 export function canRecordPublication(destination: Destination) {
-  const { item, current, proposalApproved } = destination
-  return current && proposalApproved && !item.unresolved_unknown && !live(destination) &&
+  const { item, current, preparationApproved } = destination
+  return current && preparationApproved && !item.unresolved_unknown && !live(destination) &&
     item.experiment_id !== null && item.proposal_version !== null && item.package_digest !== null &&
     (!item.video_id || item.state === 'verified_draft')
 }
@@ -59,7 +59,12 @@ export function destinationStatus(destination: Destination): [label: string, ton
   return [inFlight(destination) ? 'In flight' : 'Packaged', 'info']
 }
 
+export function isArticlePackageExperiment(experiment: Experiment) {
+  return experiment.id.startsWith('exp-article-')
+}
+
 export function pendingProposal(experiment: Experiment) {
+  if (isArticlePackageExperiment(experiment)) return undefined
   const proposal = experiment.proposals.at(-1)
   return proposal && !experiment.decisions.some(decision => decision.version === proposal.version) ? proposal : undefined
 }
@@ -83,7 +88,7 @@ export function usePublishingView() {
       item, platform, attempt: attempts.get(item.attempt_id),
       name: platform?.name ?? item.platform ?? 'Publication',
       current: !item.stale && latest.get(key(item)) === item.attempt_id,
-      proposalApproved: decision?.approved === true,
+      preparationApproved: decision?.approved === true,
     }
   })
 
@@ -96,7 +101,6 @@ export function usePublishingView() {
   for (const destination of destinations) {
     const id = destination.item.article_id
     if (!id) continue
-    if (!radar.has(id)) radar.set(id, { id, title: id, summary: null, tags: [], category: null, cover: null })
     const existing = byArticle.get(id)
     if (existing) existing.push(destination)
     else byArticle.set(id, [destination])

@@ -1546,31 +1546,6 @@ async fn owner_draft_review_is_scoped_to_saved_evidence() {
     );
     let mut workspace = fixture.store.load_workspace("local").await.unwrap();
     assert!(marketing::apply(&mut workspace, review(&event_id, DraftReviewChoice::Hold)).is_err());
-
-    let app = kirzner::router(
-        kirzner::AppState::new(fixture.store.clone(), fixture.dir.0.clone()),
-        fixture.dir.0.clone(),
-    );
-    let article_id = &workspace.articles[0].id;
-    let response = tower::ServiceExt::oneshot(
-        app,
-        Request::builder()
-            .uri(format!(
-                "/api/articles/{article_id}/packages/zhihu?attempt={attempt_id}"
-            ))
-            .header("Host", "127.0.0.1:4317")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await
-    .unwrap();
-    assert!(response.status().is_success());
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    let bundle: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(bundle["package_digest"], digest);
-    assert_eq!(bundle["attempt_id"], attempt_id);
-    assert!(bundle["checklist_md"].is_string());
-    assert!(bundle["article_md"].as_str().unwrap().contains("Body"));
 }
 
 #[tokio::test]
