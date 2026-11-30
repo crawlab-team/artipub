@@ -549,22 +549,45 @@ async fn manual_only_platforms_reject_supervised_draft_history() {
         let attempt_id = package["attempt_id"].as_str().unwrap();
         let digest = package["package_digest"].as_str().unwrap();
         let revision = packaged["workspace_revision"].as_i64().unwrap();
-        for command in ["prepare_draft", "unknown_draft"] {
-            let (status, _) = send(
+        for command_type in ["prepare_draft", "unknown_draft"] {
+            let command_value = match command_type {
+                "prepare_draft" => json!({
+                    "type": command_type,
+                    "attempt_id": attempt_id,
+                    "version": 1,
+                    "package_digest": digest,
+                    "evidence_kind": "synthetic",
+                    "overwrite_check": "empty",
+                    "evidence": "Synthetic evidence"
+                }),
+                "unknown_draft" => json!({
+                    "type": command_type,
+                    "attempt_id": attempt_id,
+                    "version": 1,
+                    "package_digest": digest,
+                    "evidence_kind": "synthetic",
+                    "reason": "Synthetic unknown outcome"
+                }),
+                _ => unreachable!(),
+            };
+            let (status, response) = send(
                 &app,
                 "POST",
                 "/api/workspace",
                 Some(json!({
                     "expected_revision": revision,
-                    "command": {"type":command, "attempt_id":attempt_id, "version":1,
-                        "package_digest":digest, "evidence_kind":"synthetic",
-                        "overwrite_check":"empty", "evidence":"Synthetic evidence",
-                        "reason":"Synthetic unknown outcome"}
+                    "command": command_value
                 })),
                 None,
             )
             .await;
-            assert!(status.is_client_error(), "{command} unexpectedly succeeded");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                response["error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("does not support supervised drafts")),
+                "{response}"
+            );
         }
         let status = send(
             &app,

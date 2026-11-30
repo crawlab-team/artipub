@@ -618,10 +618,10 @@ fn package_attempt<'a>(
     })
 }
 
-fn latest_package_attempt<'a>(
-    workspace: &'a Workspace,
+fn latest_package_attempt(
+    workspace: &Workspace,
     mut matches: impl FnMut(&Attempt) -> bool,
-) -> Option<&'a Attempt> {
+) -> Option<&Attempt> {
     workspace
         .attempts
         .iter()
