@@ -370,7 +370,8 @@ fn checklist(manifest: &Manifest<'_>, adapter: &dyn PublisherAdapter) -> String 
             "unpublished draft status, then run `kirzner publish verify-draft ...`; if ",
             "uncertain, record `unknown` with `kirzner publish unknown ...`.\n",
             "- [ ] Only after manually publishing as the operator, record the live HTTPS ",
-            "URL with `kirzner publish record ...` as `confirmed_public`.\n"
+            "URL with `kirzner publish record` (and any required options) as ",
+            "`confirmed_public`.\n"
         ));
     } else {
         markdown.push_str("\n- [ ] Record the live public URL with `kirzner publish record`.\n");
