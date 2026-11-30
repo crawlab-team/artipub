@@ -6,7 +6,9 @@ mod store;
 
 pub use store::{AuditFilter, AuditPage, Credential, Database, ImportResult, Store};
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 use time::OffsetDateTime;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -75,6 +77,7 @@ impl Error {
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Bluesky,
+    #[serde(rename = "github")]
     GitHub,
     Vercel,
 }
@@ -345,16 +348,20 @@ impl Payload {
     }
 
     fn validate_label(&self, label: &str) -> Result<()> {
+        static UNSAFE_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+            // kz_ covers all Kirzner bearer scopes. Long ASCII token runs also catch hex digests.
+            Regex::new(
+                r"(?i)[\p{C}\p{Zl}\p{Zp}]|kz_|gh[pousr]_|github_pat_|bearer |[a-z0-9_-]{32,}|\S@\S",
+            )
+            .expect("static account label patterns")
+        });
         let secret = match self {
             Self::Bluesky { password, .. } => password,
             Self::GitHub { token } | Self::Vercel { token, .. } => token,
         };
         let valid = (1..=128).contains(&label.chars().count())
-            && !label.chars().any(char::is_control)
-            && !label.split_whitespace().any(|word| {
-                word.split_once('@')
-                    .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
-            })
+            && !label.trim().is_empty()
+            && !UNSAFE_LABEL.is_match(label)
             && !label.contains(secret.as_str());
         valid.then_some(()).ok_or(Error::Invalid)
     }
@@ -378,4 +385,53 @@ fn timestamp(at: OffsetDateTime) -> String {
         at.second(),
         at.millisecond()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_provider_wire_names_round_trip() {
+        for provider in [Provider::Bluesky, Provider::GitHub, Provider::Vercel] {
+            let wire = serde_json::to_value(provider).unwrap();
+            assert_eq!(wire, provider.as_str());
+            assert_eq!(serde_json::from_value::<Provider>(wire).unwrap(), provider);
+        }
+    }
+
+    #[test]
+    fn account_labels_reject_private_values_and_nonprinting_text() {
+        let payload = Payload::GitHub {
+            token: "current-secret".into(),
+        };
+        for label in [
+            "",
+            " \u{00a0}",
+            "name\nother line",
+            "name\u{2028}other line",
+            "owner@example.test",
+            "name <owner@example.test>",
+            "\"first last\"@example.test",
+            "KZ_OWNER_synthetic",
+            "owner says BeArEr synthetic",
+            "GHP_synthetic",
+            "github_pat_synthetic",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "Abcdefghijklmnopqrstuvwxyz_12345",
+            "label with current-secret inside",
+        ] {
+            assert_eq!(
+                payload.validate_label(label),
+                Err(Error::Invalid),
+                "{label:?}"
+            );
+        }
+        assert!(payload.validate_label(&"界".repeat(128)).is_ok());
+        assert_eq!(
+            payload.validate_label(&"界".repeat(129)),
+            Err(Error::Invalid)
+        );
+        assert!(payload.validate_label("账号 @example.bsky.social").is_ok());
+    }
 }

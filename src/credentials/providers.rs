@@ -34,7 +34,7 @@ impl Verifier for LiveVerifier {
                     password,
                 } => {
                     Bluesky::stored(identifier, password)?
-                        .verify_credential(identifier)
+                        .verify_credential()
                         .await?;
                     Some(identifier.clone())
                 }
@@ -93,12 +93,22 @@ impl Store {
             });
         }
         let mut verified = Vec::new();
+        let mut skipped = Vec::new();
         for input in inputs {
             input.validate()?;
+            if let Payload::Bluesky { identifier, .. } = &input
+                && let Some(existing) = self
+                    .existing_env_import(Provider::Bluesky, identifier)
+                    .await?
+            {
+                skipped.push(existing);
+                continue;
+            }
             let checked = verifier.verify(&input).await?;
             verified.push((input, checked));
         }
-        self.import_verified(&verified).await
+        skipped.extend(self.import_verified(&verified).await?);
+        Ok(skipped)
     }
 
     pub async fn import_env(&self, verifier: &dyn Verifier) -> Result<Vec<ImportResult>> {

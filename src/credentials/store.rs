@@ -567,15 +567,24 @@ impl Store {
         binding: impl FnOnce(&Payload) -> bool,
     ) -> Result<Admission> {
         let mut tx = self.database.write().await?;
-        self.active(&mut tx).await?;
+        let active = self.active(&mut tx).await.map(|_| ());
+        if let Err(error) = active
+            && error != Error::Key
+        {
+            return Err(error);
+        }
         let credential = match metadata(&mut tx, id).await {
             Ok(row) => Some(row),
             Err(Error::NotFound | Error::Invalid) => None,
             Err(error) => return Err(error),
         };
-        let result = self
-            .match_payload(&mut tx, credential.as_ref(), binding)
-            .await;
+        let result = match active {
+            Ok(()) => {
+                self.match_payload(&mut tx, credential.as_ref(), binding)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         let credential_id = credential.as_ref().map(|row| row.id.as_str());
         match result {
             Ok((version, payload)) => {
@@ -603,7 +612,11 @@ impl Store {
                 Event {
                     target: Some(target),
                     outcome,
-                    code: Some(error.code()),
+                    code: Some(if error == Error::Key {
+                        "kek_unavailable"
+                    } else {
+                        error.code()
+                    }),
                     ..Event::ok(Action::Use, credential_id)
                 }
                 .insert(&mut tx, actor)
@@ -670,6 +683,27 @@ impl Store {
         Ok(())
     }
 
+    pub(super) async fn existing_env_import(
+        &self,
+        provider: Provider,
+        account: &str,
+    ) -> Result<Option<ImportResult>> {
+        let mut tx = self.database.pool.begin().await?;
+        self.active(&mut tx).await?;
+        let existing = find_binding(&mut tx, provider, account).await?;
+        let result = if let Some(id) = existing {
+            Some(import_result(
+                provider,
+                metadata(&mut tx, &id).await?,
+                false,
+            )?)
+        } else {
+            None
+        };
+        tx.commit().await?;
+        Ok(result)
+    }
+
     pub(super) async fn import_verified(
         &self,
         items: &[(Payload, super::providers::Verification)],
@@ -714,17 +748,24 @@ async fn existing_imports(
             .account
             .as_deref()
             .ok_or(Error::ProviderUnavailable)?;
-        let existing = sqlx::query_scalar(
-            "SELECT credential_id FROM credential_account_bindings
-             WHERE provider = ? AND account = ? ORDER BY credential_id LIMIT 1",
-        )
-        .bind(payload.provider().as_str())
-        .bind(account)
-        .fetch_optional(&mut *conn)
-        .await?;
-        bindings.push(existing);
+        bindings.push(find_binding(conn, payload.provider(), account).await?);
     }
     Ok(bindings)
+}
+
+async fn find_binding(
+    conn: &mut SqliteConnection,
+    provider: Provider,
+    account: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT credential_id FROM credential_account_bindings
+         WHERE provider = ? AND account = ? ORDER BY credential_id LIMIT 1",
+    )
+    .bind(provider.as_str())
+    .bind(account)
+    .fetch_optional(conn)
+    .await?)
 }
 
 async fn finish_import(
@@ -746,35 +787,39 @@ async fn finish_import(
             if expired(checked.expires_at) {
                 return Err(Error::ProviderExpired);
             }
-            let label = if account.len() > 128 {
-                "Bluesky account"
-            } else {
+            let label = if payload.validate_label(account).is_ok() {
                 account
+            } else {
+                provider.as_str()
             };
             (
                 insert_credential(conn, key, &Actor::system(), label, payload, checked).await?,
                 true,
             )
         };
-        let env_vars: &[_] = match provider {
-            Provider::Bluesky => &["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"],
-            Provider::GitHub => &["GITHUB_TOKEN"],
-            Provider::Vercel => return Err(Error::Invalid),
-        };
-        let env_vars = if matches!(row.status.as_str(), "valid" | "expiring") {
-            env_vars
-        } else {
-            &[]
-        };
-        results.push(ImportResult {
-            id: row.id,
-            provider: row.provider,
-            status: row.status,
-            imported,
-            env_vars,
-        });
+        results.push(import_result(provider, row, imported)?);
     }
     Ok(results)
+}
+
+fn import_result(provider: Provider, row: Credential, imported: bool) -> Result<ImportResult> {
+    let names: &[_] = match provider {
+        Provider::Bluesky => &["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"],
+        Provider::GitHub => &["GITHUB_TOKEN"],
+        Provider::Vercel => return Err(Error::Invalid),
+    };
+    let env_vars = if matches!(row.status.as_str(), "valid" | "expiring") {
+        names
+    } else {
+        &[]
+    };
+    Ok(ImportResult {
+        id: row.id,
+        provider: row.provider,
+        status: row.status,
+        imported,
+        env_vars,
+    })
 }
 
 pub(super) struct Admission {

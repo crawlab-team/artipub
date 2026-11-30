@@ -345,6 +345,9 @@ async fn execute_bluesky(
                 "The saved Bluesky intent differs from the approved post",
             ));
         }
+        if let Err(reason) = bluesky.confirm_destination(intent).await {
+            return Ok(blocked(&action.item, reason));
+        }
         intent.clone()
     } else {
         match bluesky.resolve(account, text, &action.request_key).await {

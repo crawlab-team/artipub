@@ -251,34 +251,38 @@ impl Bluesky {
         .map_err(|_| Error::ProviderUnavailable)
     }
 
-    pub(crate) async fn verify_credential(
-        &self,
-        handle: &str,
-    ) -> Result<(), crate::credentials::Error> {
+    /// Authenticate the configured account without preparing a post.
+    pub async fn verify_credential(&self) -> Result<(), crate::credentials::Error> {
         use crate::credentials::Error;
-        let intent = self
-            .resolve(handle, "", "credential-health-check")
+        let handle = self
+            .handle
+            .as_deref()
+            .ok_or(Error::ProviderAuthentication)?;
+        let password = self
+            .password
+            .as_deref()
+            .filter(|password| !password.is_empty())
+            .ok_or(Error::ProviderAuthentication)?;
+        let (identity, pds) = self
+            .resolve_account(handle)
             .await
             .map_err(|_| Error::ProviderUnavailable)?;
-        self.login(
-            &intent,
-            self.password
-                .as_deref()
-                .ok_or(Error::ProviderAuthentication)?,
-        )
-        .await
-        .map(Zeroizing::new)
-        .map(drop)
-        .map_err(|error| match error {
-            ApiError::Status(_, name) if name == "ExpiredToken" => Error::ProviderExpired,
-            ApiError::Status(status, _) | ApiError::Json(status) | ApiError::Body(status, _)
-                if matches!(status.as_u16(), 400 | 401 | 403) =>
-            {
-                Error::ProviderAuthentication
-            }
-            ApiError::Invalid(_) => Error::ProviderAuthentication,
-            _ => Error::ProviderUnavailable,
-        })
+        self.login(&identity.handle, &identity.did, &pds, password)
+            .await
+            .map(Zeroizing::new)
+            .map(drop)
+            .map_err(|error| match error {
+                ApiError::Status(_, name) if name == "ExpiredToken" => Error::ProviderExpired,
+                ApiError::Status(status, _)
+                | ApiError::Json(status)
+                | ApiError::Body(status, _)
+                    if matches!(status.as_u16(), 400 | 401 | 403) =>
+                {
+                    Error::ProviderAuthentication
+                }
+                ApiError::Invalid(_) => Error::ProviderAuthentication,
+                _ => Error::ProviderUnavailable,
+            })
     }
 
     pub async fn health(&self, url: Option<&str>) -> Result<u16, String> {
@@ -326,6 +330,28 @@ impl Bluesky {
         text: &str,
         request_key: &str,
     ) -> Result<BlueskyIntent, String> {
+        let (identity, pds) = self.resolve_account(account).await?;
+        Ok(BlueskyIntent {
+            account: identity.handle,
+            did: identity.did,
+            pds,
+            rkey: record_key(request_key),
+            text: text.into(),
+            collection: Some(BlueskyIntent::COLLECTION.into()),
+        })
+    }
+
+    pub(super) async fn confirm_destination(&self, intent: &BlueskyIntent) -> Result<(), String> {
+        let (identity, pds) = self.resolve_account(&intent.account).await?;
+        if identity.did != intent.did || pds != intent.pds {
+            return Err(
+                "The saved Bluesky DID or PDS differs from the freshly resolved account".into(),
+            );
+        }
+        Ok(())
+    }
+
+    async fn resolve_account(&self, account: &str) -> Result<(Identity, String), String> {
         let (_, profile): (_, Identity) = self
             .read(self.query(
                 PUBLIC_API,
@@ -337,7 +363,7 @@ impl Bluesky {
         if profile.handle != account || !BlueskyIntent::valid_did(&profile.did) {
             return Err("Bluesky profile did not confirm the approved handle and DID".into());
         }
-        let did = profile.did;
+        let did = profile.did.as_str();
         let document_url = match did.strip_prefix("did:web:") {
             Some(host) => format!("https://{host}/.well-known/did.json"),
             None => format!("https://plc.directory/{did}"),
@@ -371,14 +397,7 @@ impl Bluesky {
             Some(_) => return Err("Bluesky DID document advertises an invalid PDS".into()),
             None => "https://bsky.social".into(),
         };
-        Ok(BlueskyIntent {
-            account: account.into(),
-            did,
-            pds,
-            rkey: record_key(request_key),
-            text: text.into(),
-            collection: Some(BlueskyIntent::COLLECTION.into()),
-        })
+        Ok((profile, pds))
     }
 
     pub(super) async fn session(&self, intent: &BlueskyIntent) -> Result<String, String> {
@@ -392,21 +411,27 @@ impl Bluesky {
                 "Set BLUESKY_HANDLE and BLUESKY_APP_PASSWORD for the approved handle".into(),
             );
         };
-        self.login(intent, password)
+        self.login(&intent.account, &intent.did, &intent.pds, password)
             .await
             .map_err(|error| self.diagnostic(&error, "session"))
     }
 
-    async fn login(&self, intent: &BlueskyIntent, password: &str) -> Result<String, ApiError> {
+    async fn login(
+        &self,
+        account: &str,
+        did: &str,
+        pds: &str,
+        password: &str,
+    ) -> Result<String, ApiError> {
         let (status, session): (_, Session) = self
             .read(
                 self.client
-                    .post(self.xrpc(&intent.pds, "com.atproto.server.createSession"))
-                    .json(&json!({ "identifier": intent.account, "password": password })),
+                    .post(self.xrpc(pds, "com.atproto.server.createSession"))
+                    .json(&json!({ "identifier": account, "password": password })),
             )
             .await?;
-        if session.identity.did != intent.did
-            || session.identity.handle != intent.account
+        if session.identity.did != did
+            || session.identity.handle != account
             || session.access_jwt.is_empty()
         {
             return Err(ApiError::Invalid(status));

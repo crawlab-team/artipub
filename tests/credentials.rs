@@ -49,6 +49,9 @@ impl Verifier for SyntheticVerifier {
     ) -> Pin<Box<dyn Future<Output = Result<Verification, Error>> + Send + 'a>> {
         Box::pin(async move {
             let account = match payload {
+                Payload::Bluesky { password, .. } if password == "revoked-env-password" => {
+                    return Err(Error::ProviderAuthentication);
+                }
                 Payload::Bluesky { identifier, .. } => Some(identifier.clone()),
                 Payload::GitHub { token } if token == "verification-fails" => {
                     return Err(Error::ProviderAuthentication);
@@ -262,6 +265,32 @@ async fn kek_rotation_preserves_payload_and_failed_attempts_charge_budget() {
         Error::Key
     );
     let fresh = database.open(keys(NEW, None)).await.unwrap();
+    assert_eq!(
+        stale
+            .use_bluesky(
+                &actor,
+                &credential.id,
+                "example.bsky.social",
+                async |_| -> Result<(), Error> {
+                    panic!("a stale writer must not start using the credential");
+                }
+            )
+            .await,
+        Err(Error::Key)
+    );
+    let audit = fresh
+        .audit(AuditFilter {
+            action: Some(Action::Use),
+            ..AuditFilter::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(audit.events.len(), 1);
+    let event = &audit.events[0];
+    assert_eq!(event.credential_id.as_deref(), Some(credential.id.as_str()));
+    assert!(event.operation_id.is_none());
+    assert_eq!(event.outcome, "error");
+    assert_eq!(event.detail_code.as_deref(), Some("kek_unavailable"));
     fresh
         .verify(&actor, &credential.id, &SyntheticVerifier)
         .await
@@ -320,6 +349,18 @@ async fn imported_bindings_are_idempotent_and_audit_is_append_only() {
         assert!(!repeated.imported);
         assert_eq!(original.id, repeated.id);
     }
+    let skipped = store
+        .import_environment(
+            Some("@EXAMPLE.BSKY.SOCIAL"),
+            Some("revoked-env-password"),
+            None,
+            &SyntheticVerifier,
+        )
+        .await
+        .unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].id, first[0].id);
+    assert!(!skipped[0].imported);
     let output = serde_json::to_string(&first).unwrap();
     assert!(output.contains("BLUESKY_APP_PASSWORD") && output.contains("GITHUB_TOKEN"));
     assert!(!output.contains(LOGIN_SECRET) && !output.contains(TOKEN));
@@ -580,6 +621,44 @@ async fn manual_only_providers_cannot_start_capture_and_post_requires_csrf() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn credential_create_rejects_sensitive_labels_before_persistence() {
+    let (db, store) = fixture().await;
+    let database = db.credential_database();
+    let token = database
+        .issue_token(Scope::Owner, "owner", &[])
+        .await
+        .unwrap();
+    let app = http::router(database, store.clone(), Arc::new(SyntheticVerifier));
+    for label in [
+        token.as_str(),
+        "BeArEr synthetic",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "GHP_synthetic",
+        "operator@example.test",
+        TOKEN,
+    ] {
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/credentials",
+            Some(token.as_str()),
+            Some(json!({
+                "provider": "github", "kind": "api_token", "account_label": label,
+                "payload": { "token": TOKEN }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["code"],
+            "invalid_input"
+        );
+        assert!(!body.contains(label));
+    }
+    assert!(store.list().await.unwrap().is_empty());
 }
 
 #[tokio::test]
