@@ -115,9 +115,11 @@ async function waitForExperiment(id, action, scope) {
   }
 }
 async function submit(name, scope = page, expectedStatus = 200) {
-  const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/workspace' && r.request().method() === 'POST')
-  await scope.getByRole('button', { name, exact: true }).click()
-  const result = await response
+  const targetPage = typeof scope.waitForResponse === 'function' ? scope : scope.page()
+  const [result] = await Promise.all([
+    targetPage.waitForResponse(r => new URL(r.url()).pathname === '/api/workspace' && r.request().method() === 'POST'),
+    scope.getByRole('button', { name, exact: true }).click(),
+  ])
   assert.equal(result.status(), expectedStatus, await result.text())
   return result
 }
@@ -1107,14 +1109,15 @@ async function verifyPublishing(studio, publishingNav, title, packages) {
   await v2ex.waitFor({ state: 'detached' })
   await zhihu.waitFor()
   await input('Search packages', '', studio)
-  await studio.getByLabel('Platform', { exact: true }).selectOption('v2ex')
+  const platformFilter = studio.getByLabel('Platform', { exact: true })
+  await platformFilter.selectOption('v2ex')
   await zhihu.waitFor({ state: 'detached' })
   await v2ex.getByRole('button', { name: 'Inspect & Actions', exact: true }).click()
   assert.equal(await v2ex.getByText('Prepare in editor', { exact: true }).count(), 0)
   assert.equal(await v2ex.getByText('Verify saved draft', { exact: true }).count(), 0)
   assert.equal(await v2ex.getByRole('region', { name: 'Supervised draft lifecycle' }).count(), 0)
   await v2ex.getByRole('button', { name: 'Record confirmed public URL', exact: true }).waitFor()
-  await studio.getByLabel('Platform', { exact: true }).selectOption('')
+  await platformFilter.selectOption('')
 
   await zhihu.getByRole('button', { name: 'Inspect & Actions', exact: true }).click()
   const bundle = zhihu.getByRole('region', { name: 'Bundle preview', exact: true })
@@ -1175,10 +1178,10 @@ async function verifyPublishing(studio, publishingNav, title, packages) {
   assert.equal(recorded.action.publish_attempt_id, zhihuPackage.attempt_id)
   await zhihu.locator('[data-state="confirmed_public"]').waitFor()
   assert.equal(await zhihu.getByRole('link', { name: /^Public URL/ }).getAttribute('href'), publicUrl)
-  await studio.getByRole('group', { name: 'Lifecycle state', exact: true })
-    .getByRole('button', { name: 'Confirmed public', exact: true }).click()
+  const states = studio.getByRole('group', { name: 'Lifecycle state', exact: true })
+  await states.getByRole('button', { name: 'Confirmed public', exact: true }).click()
   await v2ex.waitFor({ state: 'detached' })
-  await studio.getByRole('button', { name: 'All', exact: true }).click()
+  await states.getByRole('button', { name: 'All', exact: true }).click()
   await v2ex.waitFor()
   assert.equal(await studio.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false,
     'The published URL must wrap at 390px')
@@ -1206,6 +1209,7 @@ async function verifyPublishing(studio, publishingNav, title, packages) {
     }
   }
   await manual.getByText('Manual-only by policy — never automated, even as a draft.', { exact: true }).waitFor()
+  await studio.setViewportSize({ width: 390, height: 844 })
   evidence.mobile_overflow.platforms = await studio.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   assert.equal(evidence.mobile_overflow.platforms, false, 'The Platforms Overview must fit at 390px')
   await captureStage('artipub-platforms', [1280, 390], ['light', 'dark'], false, studio)

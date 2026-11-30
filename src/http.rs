@@ -596,7 +596,7 @@ async fn record_publication(
     input: Result<Json<RecordPublicationInput>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(input) = input.map_err(|error| ApiError(error.status(), error.body_text()))?;
-    let action = publish::record(
+    let (action, workspace_revision) = publish::record_with_revision(
         &state.store,
         &input.experiment_id,
         input.version,
@@ -605,9 +605,8 @@ async fn record_publication(
     )
     .await
     .map_err(publish_error)?;
-    let workspace = state.store.load_workspace(LOCAL_WORKSPACE_ID).await?;
     Ok(Json(
-        json!({"action": action, "workspace_revision": workspace.revision}),
+        json!({"action": action, "workspace_revision": workspace_revision}),
     ))
 }
 

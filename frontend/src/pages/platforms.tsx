@@ -77,7 +77,7 @@ function PlatformCard({ platform, items }: { platform: Platform; items: PublishS
       </div>)}
     </dl>
     <div className="button-group">
-      {editorUrl && <Button asChild variant="outline" size="sm"><a href={editorUrl} target="_blank" rel="noreferrer">Open Editor<Icon name="external"/></a></Button>}
+      {editorUrl && <Button asChild variant="outline" size="sm"><a href={editorUrl} target="_blank" rel="noopener noreferrer">Open Editor<Icon name="external"/></a></Button>}
       <Button asChild variant="outline" size="sm"><Link to="/articles/new"><Icon name="plus"/>Write &amp; Package</Link></Button>
     </div>
   </Card>

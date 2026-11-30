@@ -452,6 +452,100 @@ async fn recording_a_public_url_links_the_package_attempt() {
 }
 
 #[tokio::test]
+async fn recording_a_public_url_requires_resolving_the_matched_draft() {
+    let (app, directory, store) = setup().await;
+    let (status, article) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Synthetic draft conflict","body_markdown":"Body"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = article["id"].as_str().unwrap();
+    let (status, packaged) = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["zhihu"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let package = &packaged["packages"][0];
+    let revision = packaged["workspace_revision"].as_i64().unwrap();
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/workspace",
+        Some(json!({
+            "expected_revision": revision,
+            "command": {
+                "type": "unknown_draft",
+                "attempt_id": package["attempt_id"],
+                "version": 1,
+                "package_digest": package["package_digest"],
+                "evidence_kind": "synthetic",
+                "reason": "Synthetic unknown draft outcome",
+            },
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let record = "/api/publish/record";
+    let input = json!({
+        "experiment_id": packaged["experiment_id"],
+        "version": 1,
+        "package_digest": package["package_digest"],
+        "url": "https://example.com/synthetic-publication",
+    });
+    let (status, rejected) = send(&app, "POST", record, Some(input.clone()), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("Reconcile the unknown draft outcome")
+    );
+
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/workspace",
+        Some(json!({
+            "expected_revision": revision + 1,
+            "command": {
+                "type": "reconcile_draft",
+                "attempt_id": package["attempt_id"],
+                "note": "Synthetic reconciliation",
+                "readback_evidence": "Synthetic editor read-back",
+                "evidence_kind": "synthetic",
+            },
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, recorded) = send(&app, "POST", record, Some(input.clone()), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        recorded["action"]["publish_attempt_id"],
+        package["attempt_id"]
+    );
+    assert_eq!(recorded["workspace_revision"], revision + 3);
+    assert_eq!(
+        send(&app, "POST", record, Some(input), None).await,
+        (StatusCode::OK, recorded)
+    );
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
 async fn package_reads_follow_committed_digest_and_failed_requests_stay_hidden() {
     let (app, directory, store) = setup().await;
     let fresh = send(&app, "GET", "/api/publish/status", None, None).await;

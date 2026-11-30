@@ -83,7 +83,7 @@ export function PublishingPage() {
             </label>
             <label className="field">
               <span>Platform</span>
-              <select value={platformFilter} onChange={event => setPlatformFilter(event.target.value)}>
+              <select aria-label="Platform" value={platformFilter} onChange={event => setPlatformFilter(event.target.value)}>
                 <option value="">All platforms</option>
                 {catalog.map(platform => <option key={platform.id} value={platform.id}>{platform.name}</option>)}
               </select>
@@ -148,10 +148,10 @@ function PublicationRow({ item, title, platform, latest, revision, expanded, tog
         </span>
       </div>
       <div className="publication-row-stack">
-        {publicUrl ? <a href={publicUrl} target="_blank" rel="noreferrer" className="publication-url">Public URL <Icon name="external"/> <span>{publicUrl}</span></a>
+        {publicUrl ? <a href={publicUrl} target="_blank" rel="noopener noreferrer" className="publication-url">Public URL <Icon name="external"/> <span>{publicUrl}</span></a>
           : <>
             {item.draft_id && <span>Draft ID <code>{item.draft_id}</code></span>}
-            {draftUrl && <a href={draftUrl} target="_blank" rel="noreferrer" className="publication-url">Draft URL <Icon name="external"/> <span>{draftUrl}</span></a>}
+            {draftUrl && <a href={draftUrl} target="_blank" rel="noopener noreferrer" className="publication-url">Draft URL <Icon name="external"/> <span>{draftUrl}</span></a>}
             {!item.draft_id && !draftUrl && <span className="publication-version">No URL recorded</span>}
           </>}
       </div>
@@ -164,7 +164,7 @@ function PublicationRow({ item, title, platform, latest, revision, expanded, tog
       <section className="publication-panel" aria-label="Bundle preview">
         <div className="publication-panel-heading">
           <h4>Publication bundle</h4>
-          {editorUrl && <Button asChild variant="outline" size="sm"><a href={editorUrl} target="_blank" rel="noreferrer">
+          {editorUrl && <Button asChild variant="outline" size="sm"><a href={editorUrl} target="_blank" rel="noopener noreferrer">
             Open Platform Editor<Icon name="external"/>
           </a></Button>}
         </div>
