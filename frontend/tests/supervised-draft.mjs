@@ -168,7 +168,7 @@ try {
     return panel
   }
   async function expand(panel, name) {
-    const details = panel.locator('details', { has: panel.locator('summary', { hasText: name }) })
+    const details = panel.locator('summary', { hasText: name }).locator('..')
     assert.equal(await details.count(), 1, `Expected one details section for ${name}`)
     await details.waitFor({ state: 'visible' })
     if (await details.getAttribute('open') === null) await details.locator('summary').click()
@@ -255,14 +255,16 @@ try {
   assert.equal((await verified).status(), 200)
   await expectState(panel, 'verified_draft')
   await page.reload()
+  await draftPanel('zhihu').waitFor({ state: 'visible' })
   await expectState(draftPanel('zhihu'), 'verified_draft')
   await assertNoPublicActions()
 
   panel = await openAttempt('wechat_oa')
   assert.equal((await (await fetch(`${fixtureBase}/state?platform=wechat_oa`)).json()).slot, 'empty')
-  await panel.locator('.finding').getByText(/Draft Box/i).waitFor()
-  await panel.getByText(/autosave persistence is unverified/i).waitFor()
-  await panel.getByText(/admin QR|admin.*Publish/i).waitFor()
+  const guidance = panel.locator('.finding').first()
+  await guidance.getByText(/Draft Box/i).waitFor()
+  await guidance.getByText(/autosave persistence is unverified/i).waitFor()
+  await guidance.getByText(/admin QR|admin.*Publish/i).waitFor()
   const unknownForm = await expand(panel, 'Record an unknown draft outcome')
   await unknownForm.getByLabel('Reason the draft outcome is unknown', { exact: true }).fill('Synthetic fixture marks the save outcome ambiguous.')
   await unknownForm.getByLabel('Evidence kind', { exact: true }).selectOption('synthetic')
@@ -277,7 +279,9 @@ try {
   await reconcileForm.getByLabel('Reconciliation note', { exact: true }).fill('Loopback Draft Box fixture read-back completed.')
   await reconcileForm.getByLabel('Read-back evidence', { exact: true }).fill('Synthetic saved draft ID and digest read from fixture state.')
   await reconcileForm.getByLabel('Evidence kind', { exact: true }).selectOption('synthetic')
+  const reconcileResponse = page.waitForResponse(r => new URL(r.url()).pathname === '/api/workspace' && r.request().method() === 'POST')
   await reconcileForm.getByRole('button', { name: 'Reconcile draft outcome', exact: true }).click()
+  assert.equal((await reconcileResponse).status(), 200)
   await expectState(panel, 'reconciled')
   const wechatReadback = await fixtureSave('wechat_oa')
   panel = await openAttempt('wechat_oa')
@@ -289,7 +293,7 @@ try {
   await mutate({ type: 'revise_proposal', experiment_id: experimentId, proposal: nextProposal })
   for (const platform of ['zhihu', 'wechat_oa']) {
     panel = await openAttempt(platform)
-    await panel.locator('.finding').getByText(/stale|current proposal is version 2/i).waitFor()
+    await panel.locator('p[role="status"].finding').getByText(/current proposal is version 2/i).waitFor()
     assert.equal(await panel.getByText('Record prepared in editor', { exact: true }).count(), 0)
     assert.equal(await panel.getByText('Verify saved draft by read-back', { exact: true }).count(), 0)
     assert.equal(await panel.getByText('Record an unknown draft outcome', { exact: true }).count(), 0)
