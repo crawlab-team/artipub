@@ -15,6 +15,7 @@ use jianshu::Jianshu;
 use juejin::Juejin;
 use oschina::Oschina;
 use segmentfault::Segmentfault;
+use serde::Serialize;
 use v2ex::V2ex;
 use wechat_oa::WechatOa;
 use zhihu::Zhihu;
@@ -48,6 +49,61 @@ const ADAPTERS: [&(dyn PublisherAdapter + Sync); 10] = [
     &Oschina,
     &WechatOa,
 ];
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PlatformInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub editor_url: Option<&'static str>,
+    pub supervised_draft: bool,
+    pub mode: &'static str,
+    pub notes: &'static str,
+}
+
+pub fn platform_catalog() -> Vec<PlatformInfo> {
+    ADAPTERS
+        .into_iter()
+        .map(|adapter| {
+            let id = adapter.id();
+            let editor_url = supervised_draft_editor_url(id);
+            let supervised_draft = editor_url.is_some();
+            let name = match id {
+                "zhihu" => "Zhihu",
+                "wechat_oa" => "WeChat Official Account",
+                "juejin" => "Juejin",
+                "csdn" => "CSDN",
+                "segmentfault" => "SegmentFault",
+                "cnblogs" => "CNBlogs",
+                "jianshu" => "Jianshu",
+                "oschina" => "OSCHINA",
+                "v2ex" => "V2EX",
+                _ => "Generic Markdown",
+            };
+            let notes = match id {
+                "v2ex" => "Manual-only by policy — never automated, even as a draft.",
+                "generic" => "Portable Markdown + assets bundle.",
+                "wechat_oa" => "HTML export + Draft Box read-back; live persistence is unverified.",
+                _ => "Supervised draft-first; live persistence is unverified.",
+            };
+            PlatformInfo {
+                id,
+                name,
+                editor_url,
+                supervised_draft,
+                mode: if supervised_draft {
+                    "supervised_draft"
+                } else {
+                    "manual_only"
+                },
+                notes,
+            }
+        })
+        .collect()
+}
+
+pub fn is_valid_platform(id: &str) -> bool {
+    ADAPTERS.iter().any(|adapter| adapter.id() == id)
+}
 
 pub(super) fn lookup(platform: &str) -> Result<&'static (dyn PublisherAdapter + Sync)> {
     ADAPTERS

@@ -423,9 +423,9 @@ async fn publish_status_is_read_only_and_tracks_the_handoff_lifecycle() {
         .collect::<Vec<_>>();
     let (attempt_id, digest) = (&fields[0], &fields[1]);
 
-    let not_prepared = assert_cli_status(&fixture, "not_prepared", attempt_id).await;
-    assert_eq!(not_prepared["attempts"][0]["event_count"], 0);
-    assert_eq!(not_prepared["attempts"][0]["stale"], false);
+    let packaged = assert_cli_status(&fixture, "packaged", attempt_id).await;
+    assert_eq!(packaged["attempts"][0]["event_count"], 0);
+    assert_eq!(packaged["attempts"][0]["stale"], false);
     let plain = fixture.status(&[
         "publish",
         "status",
@@ -435,7 +435,7 @@ async fn publish_status_is_read_only_and_tracks_the_handoff_lifecycle() {
         attempt_id,
     ]);
     assert!(plain.status.success());
-    assert!(String::from_utf8_lossy(&plain.stdout).contains("state=not_prepared"));
+    assert!(String::from_utf8_lossy(&plain.stdout).contains("state=packaged"));
     assert!(
         fixture
             .status(&["publish", "status", "--unexpected"])

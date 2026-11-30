@@ -1,0 +1,729 @@
+use axum::{
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use http_body_util::BodyExt;
+use kirzner::{AppState, BusinessStore, router};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tower::ServiceExt;
+
+async fn setup() -> (axum::Router, PathBuf, BusinessStore) {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("kirzner-articles-{}-{suffix}", std::process::id()));
+    std::fs::create_dir_all(directory.join("frontend")).unwrap();
+    std::fs::write(directory.join("frontend/index.html"), "<html>app</html>").unwrap();
+    let store = BusinessStore::connect(&format!(
+        "sqlite://{}",
+        directory.join("db.sqlite3").display()
+    ))
+    .await
+    .unwrap();
+    let app = router(
+        AppState::new(store.clone(), directory.clone()),
+        directory.join("frontend"),
+    );
+    (app, directory, store)
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    value: Option<Value>,
+    origin: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("Host", "127.0.0.1:4317");
+    if let Some(origin) = origin {
+        builder = builder.header("Origin", origin);
+    }
+    if value.is_some() {
+        builder = builder.header("Content-Type", "application/json");
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            builder
+                .body(value.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn article_crud_platform_catalog_and_spa_routes() {
+    let (app, directory, store) = setup().await;
+    let input = json!({"title":"  Article title ","summary":"Summary","body_markdown":"## Body","tags":[" rust "," writing "],"category":"tech"});
+    let (status, created) = send(&app, "POST", "/api/articles", Some(input.clone()), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(created["title"], "Article title");
+    let created_at = created["created_at"].clone();
+    assert_eq!(
+        send(&app, "GET", "/api/articles", None, None).await.1["articles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        send(&app, "GET", &format!("/api/articles/{id}"), None, None)
+            .await
+            .1["id"],
+        id
+    );
+    let (status, updated) = send(
+        &app,
+        "PUT",
+        &format!("/api/articles/{id}"),
+        Some(json!({"title":"Changed","body_markdown":"new"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["created_at"], created_at);
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/articles",
+            Some(json!({"title":"  ","body_markdown":"x"})),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/articles",
+            Some(json!({"title":"Oversized","body_markdown":"x".repeat(524_289)})),
+            None,
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let special = "Quoted: \"value\"\n---\nSecond line";
+    let body = "Body\n---\nEnd";
+    let (status, _) = send(
+        &app,
+        "PUT",
+        &format!("/api/articles/{id}"),
+        Some(json!({
+            "title": special,
+            "summary": special,
+            "tags": [special, "comma, bracket]"],
+            "category": special,
+            "cover": special,
+            "body_markdown": body,
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["generic"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, package) = send(
+        &app,
+        "GET",
+        &format!("/api/articles/{id}/packages/generic"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for field in ["title", "summary", "category", "cover"] {
+        assert_eq!(package["manifest"][field], special, "{field}");
+    }
+    assert_eq!(
+        package["manifest"]["tags"],
+        json!([special, "comma, bracket]"])
+    );
+    assert_eq!(package["article_md"], body);
+    let (status, catalog) = send(&app, "GET", "/api/platforms", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let list = catalog["platforms"].as_array().unwrap();
+    assert_eq!(list.len(), 10);
+    assert_eq!(
+        list.iter()
+            .filter(|platform| platform["supervised_draft"] == true)
+            .count(),
+        8
+    );
+    for id in ["v2ex", "generic"] {
+        let platform = list.iter().find(|platform| platform["id"] == id).unwrap();
+        assert_eq!(platform["supervised_draft"], false);
+        assert_eq!(platform["mode"], "manual_only");
+    }
+    let mut routes = vec![
+        "/brief",
+        "/articles",
+        "/articles/new",
+        "/publishing",
+        "/platforms",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    routes.push(format!("/articles/{id}"));
+    for route in routes {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(route.as_str())
+                    .header("Host", "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{route}");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8",
+            "{route}",
+        );
+        let html = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(html.as_ref(), b"<html>app</html>");
+    }
+    assert_eq!(
+        send(&app, "DELETE", &format!("/api/articles/{id}"), None, None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&app, "GET", &format!("/api/articles/{id}"), None, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn packages_are_linked_to_workspace_and_publish_status() {
+    let (app, directory, store) = setup().await;
+    let (status, article) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Bundle","body_markdown":"# Body"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = article["id"].as_str().unwrap();
+    let (status, packaged) = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["zhihu","wechat_oa","juejin","v2ex","generic","zhihu"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{packaged}");
+    let packages = packaged["packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 5);
+    for package in packages {
+        let platform = package["platform"].as_str().unwrap();
+        let (status, fetched) = send(
+            &app,
+            "GET",
+            &format!("/api/articles/{id}/packages/{platform}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fetched["article_id"], id);
+        assert_eq!(fetched["platform"], platform);
+        assert_eq!(fetched["proposal_version"], 1);
+        assert_eq!(fetched["attempt_id"], package["attempt_id"]);
+        assert_eq!(fetched["package_digest"], package["package_digest"]);
+        assert_eq!(fetched["package_digest"].as_str().unwrap().len(), 64);
+        assert_eq!(fetched["manifest"]["platform"], platform);
+        assert_eq!(fetched["article_md"], "# Body");
+        assert!(fetched["checklist_md"].is_string());
+        if platform == "wechat_oa" {
+            assert!(fetched["article_html"].is_string());
+        } else {
+            assert!(fetched["article_html"].is_null());
+        }
+        if matches!(platform, "generic" | "v2ex") {
+            assert!(fetched["supervised_draft"].is_null());
+        } else {
+            assert!(fetched["supervised_draft"].is_object());
+        }
+    }
+    assert!(!directory.join("packages").exists());
+    assert!(!directory.join("files").exists());
+    let status = send(&app, "GET", "/api/publish/status", None, None).await.1;
+    assert_eq!(status["items"].as_array().unwrap().len(), 5);
+    assert!(
+        status["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["state"] == "packaged")
+    );
+    let zhihu_package = packages
+        .iter()
+        .find(|package| package["platform"] == "zhihu")
+        .unwrap();
+    let attempt_id = zhihu_package["attempt_id"].as_str().unwrap();
+    let digest = zhihu_package["package_digest"].as_str().unwrap();
+    let revision = packaged["workspace_revision"].as_i64().unwrap();
+    let (status, repeated) = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["zhihu"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(&repeated["packages"][0], zhihu_package);
+    assert_eq!(repeated["workspace_revision"], revision);
+    let (prepared_status, _) = send(&app, "POST", "/api/workspace", Some(json!({
+        "expected_revision": revision,
+        "command": {"type":"prepare_draft", "attempt_id":attempt_id, "version":1, "package_digest":digest,
+            "evidence_kind":"synthetic", "overwrite_check":"empty", "evidence":"Synthetic editor preparation evidence"}
+    })), None).await;
+    assert_eq!(prepared_status, StatusCode::OK);
+    let prepared_status = send(
+        &app,
+        "GET",
+        &format!("/api/publish/status?attempt={attempt_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(prepared_status.0, StatusCode::OK);
+    assert_eq!(prepared_status.1["items"][0]["state"], "prepared_in_editor");
+    let (verify_status, _) = send(&app, "POST", "/api/workspace", Some(json!({
+        "expected_revision": revision + 1,
+        "command": {"type":"verify_draft", "attempt_id":attempt_id, "version":1, "package_digest":digest,
+            "draft_id":"synthetic-draft", "draft_url":null, "readback_digest":digest, "evidence_kind":"synthetic"}
+    })), None).await;
+    assert_eq!(verify_status, StatusCode::OK);
+    let verified_status = send(
+        &app,
+        "GET",
+        &format!("/api/publish/status?attempt={attempt_id}"),
+        None,
+        None,
+    )
+    .await
+    .1;
+    assert_eq!(verified_status["items"][0]["state"], "verified_draft");
+    assert!(
+        send(&app, "GET", "/api/articles/../packages/v2ex", None, None)
+            .await
+            .0
+            .is_client_error()
+    );
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            &format!("/api/articles/{id}/packages/nope"),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn package_reads_follow_committed_digest_and_failed_requests_stay_hidden() {
+    let (app, directory, store) = setup().await;
+    let fresh = send(&app, "GET", "/api/publish/status", None, None).await;
+    assert_eq!(fresh.0, StatusCode::OK);
+    assert_eq!(fresh.1["workspace_revision"], 0);
+    assert_eq!(fresh.1["items"], json!([]));
+    assert!(store.read_workspace("local").await.unwrap().is_none());
+    let (_, created) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Digest","body_markdown":"old"})),
+        None,
+    )
+    .await;
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            &format!("/api/articles/{id}/package"),
+            Some(json!({"platforms":["zhihu","nonexistent_platform"]})),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            &format!("/api/articles/{id}/packages/zhihu"),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let first = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["generic"]})),
+        None,
+    )
+    .await;
+    assert_eq!(first.0, StatusCode::OK);
+    let first_package = &first.1["packages"][0];
+    let (_, updated) = send(
+        &app,
+        "PUT",
+        &format!("/api/articles/{id}"),
+        Some(json!({"title":"Digest","body_markdown":"updated"})),
+        None,
+    )
+    .await;
+    assert_eq!(updated["body_markdown"], "updated");
+    let second = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["generic"]})),
+        None,
+    )
+    .await;
+    assert_eq!(second.0, StatusCode::OK);
+    let second_package = &second.1["packages"][0];
+    assert_ne!(
+        first_package["package_digest"],
+        second_package["package_digest"]
+    );
+    assert_ne!(first_package["attempt_id"], second_package["attempt_id"]);
+    let fetched = send(
+        &app,
+        "GET",
+        &format!("/api/articles/{id}/packages/generic"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(fetched.0, StatusCode::OK);
+    assert_eq!(fetched.1["article_md"], "updated");
+    assert_eq!(fetched.1["attempt_id"], second_package["attempt_id"]);
+    assert!(fetched.1["supervised_draft"].is_null());
+
+    let article_uri = format!("/api/articles/{id}");
+    let (status, _) = send(
+        &app,
+        "PUT",
+        &article_uri,
+        Some(json!({"title":"Digest","body_markdown":"old"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, repackaged) = send(
+        &app,
+        "POST",
+        &format!("{article_uri}/package"),
+        Some(json!({"platforms":["generic"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, fetched) = send(
+        &app,
+        "GET",
+        &format!("{article_uri}/packages/generic"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched["article_md"], "old");
+    assert_eq!(
+        fetched["attempt_id"],
+        repackaged["packages"][0]["attempt_id"]
+    );
+    assert_eq!(fetched["package_digest"], first_package["package_digest"]);
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn packaging_requires_current_approval_and_resolved_drafts() {
+    let (app, directory, store) = setup().await;
+    let (status, article) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Versioned","body_markdown":"Same content"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = article["id"].as_str().unwrap();
+    let uri = format!("/api/articles/{id}/package");
+    let input = json!({"platforms":["zhihu"]});
+    let (status, first) = send(&app, "POST", &uri, Some(input.clone()), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let experiment_id = first["experiment_id"].as_str().unwrap();
+    let attempt_id = first["packages"][0]["attempt_id"].as_str().unwrap();
+    let digest = first["packages"][0]["package_digest"].as_str().unwrap();
+    let revision = first["workspace_revision"].as_i64().unwrap();
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/workspace",
+        Some(json!({
+            "expected_revision": revision,
+            "command": {"type":"unknown_draft", "attempt_id":attempt_id, "version":1,
+                "package_digest":digest, "evidence_kind":"synthetic", "reason":"Synthetic unknown outcome"},
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        send(&app, "POST", &uri, Some(input.clone()), None).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/workspace",
+        Some(json!({
+            "expected_revision": revision + 1,
+            "command": {"type":"reconcile_draft", "attempt_id":attempt_id, "note":"Synthetic reconciliation",
+                "readback_evidence":"Synthetic editor readback", "evidence_kind":"synthetic"},
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let workspace = store.read_workspace("local").await.unwrap().unwrap();
+    let mut proposal = workspace.experiments[0].proposals[0].content.clone();
+    proposal.observation_window = "After the revised review period".into();
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/workspace",
+        Some(json!({
+            "expected_revision": revision + 2,
+            "command": {"type":"revise_proposal", "experiment_id":experiment_id, "proposal":proposal},
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        send(&app, "POST", &uri, Some(input.clone()), None).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/workspace",
+        Some(json!({
+            "expected_revision": revision + 3,
+            "command": {"type":"decide_proposal", "experiment_id":experiment_id,
+                "version":2, "approved":true, "reason":"Approve the revised synthetic proposal"},
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, second) = send(&app, "POST", &uri, Some(input), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(second["packages"][0]["attempt_id"], attempt_id);
+    assert_eq!(second["packages"][0]["package_digest"], digest);
+    let (status, fetched) = send(
+        &app,
+        "GET",
+        &format!("/api/articles/{id}/packages/zhihu"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched["attempt_id"], second["packages"][0]["attempt_id"]);
+    assert_eq!(fetched["proposal_version"], 2);
+    assert_eq!(fetched["supervised_draft"]["proposal_version"], 2);
+    let old = store
+        .get_article_package_by_attempt(attempt_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.proposal_version, 1);
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn package_insert_failure_rolls_back_workspace_and_all_packages() {
+    let (app, directory, store) = setup().await;
+    let url = format!("sqlite://{}", directory.join("db.sqlite3").display());
+    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_zhihu_package BEFORE INSERT ON article_packages
+         WHEN NEW.platform = 'zhihu'
+         BEGIN SELECT RAISE(ABORT, 'Synthetic persistence failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, article) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Atomic","body_markdown":"Body"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = article["id"].as_str().unwrap();
+    let uri = format!("/api/articles/{id}/package");
+    let input = json!({"platforms":["generic","zhihu"]});
+    let (status, _) = send(&app, "POST", &uri, Some(input.clone()), None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(store.read_workspace("local").await.unwrap().is_none());
+    assert!(
+        store
+            .get_article_package_by_attempt("attempt-1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .get_article_package_by_attempt("attempt-2")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    sqlx::query("DROP TRIGGER reject_zhihu_package")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let (status, response) = send(&app, "POST", &uri, Some(input), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let attempt_id = response["packages"][0]["attempt_id"].as_str().unwrap();
+    let readonly = BusinessStore::connect_readonly(&url).await.unwrap();
+    let package = readonly
+        .get_article_package_by_attempt(attempt_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(package.platform, "generic");
+    assert!(package.supervised_draft_json.is_none());
+    readonly.close().await;
+
+    let workspace = store.read_workspace("local").await.unwrap().unwrap();
+    let mut stale_package = package;
+    stale_package.attempt_id = "stale-attempt".into();
+    let error = store
+        .commit_workspace_with_article_packages(0, &workspace, &[stale_package])
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        kirzner::storage::StorageError::StaleRevision
+    ));
+    assert!(
+        store
+            .get_article_package_by_attempt("stale-attempt")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn article_mutations_reject_untrusted_origins() {
+    let (app, directory, store) = setup().await;
+    for (method, uri, body) in [
+        (
+            "POST",
+            "/api/articles",
+            json!({"title":"T","body_markdown":"x"}),
+        ),
+        (
+            "PUT",
+            "/api/articles/art-nope",
+            json!({"title":"T","body_markdown":"x"}),
+        ),
+        ("DELETE", "/api/articles/art-nope", Value::Null),
+        (
+            "POST",
+            "/api/articles/art-nope/package",
+            json!({"platforms":["zhihu"]}),
+        ),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                method,
+                uri,
+                (!body.is_null()).then_some(body),
+                Some("https://evil.example")
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN,
+            "{method} {uri}"
+        );
+    }
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}

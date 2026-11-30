@@ -188,6 +188,12 @@ impl<'a> Bundle<'a> {
         &self.digest
     }
 
+    pub(super) fn file_utf8(&self, name: &str) -> Option<&str> {
+        self.files
+            .get(name)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+    }
+
     pub fn write(&self, out: &Path) -> Result<PathBuf> {
         self.stage(out)?.finish()
     }

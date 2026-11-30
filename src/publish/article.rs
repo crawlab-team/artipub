@@ -72,14 +72,36 @@ impl Article {
         &self.markdown
     }
 
+    pub(super) fn parse_inline(id: String, source: String) -> Result<Self> {
+        let normalized = normalize_source(&source);
+        let (fields, body) = frontmatter(&normalized)?;
+        // Keep browser Markdown and cover metadata without resolving assets on disk.
+        let record = ArticleRecord {
+            id,
+            title: fields.title,
+            summary: fields.summary,
+            tags: fields.tags,
+            category: fields.category,
+            cover: fields.cover,
+            source_sha256: sha256(source.as_bytes()),
+            normalized_body_sha256: sha256(body.as_bytes()),
+            assets: vec![],
+        };
+        Ok(Self {
+            record,
+            markdown: body.into(),
+            source: source.into_bytes(),
+            asset_bytes: vec![],
+        })
+    }
+
     pub(super) fn parse(
         source: Vec<u8>,
         mut read_image: impl FnMut(&Path, usize) -> Result<Vec<u8>>,
     ) -> Result<Self> {
-        let normalized = std::str::from_utf8(&source)
-            .map_err(|_| invalid("Article must be UTF-8 Markdown"))?
-            .replace("\r\n", "\n")
-            .replace('\r', "\n");
+        let source_text =
+            std::str::from_utf8(&source).map_err(|_| invalid("Article must be UTF-8 Markdown"))?;
+        let normalized = normalize_source(source_text);
         let (fields, body) = frontmatter(&normalized)?;
         let mut assets = Vec::<Asset>::new();
         let mut asset_bytes = Vec::new();
@@ -132,6 +154,10 @@ impl Article {
             asset_bytes,
         })
     }
+}
+
+fn normalize_source(source: &str) -> String {
+    source.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 #[derive(Default)]

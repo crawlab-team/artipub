@@ -5,13 +5,18 @@ mod platforms;
 
 pub use article::{Article, ArticleRecord, Asset};
 pub use bundle::Bundle;
+pub use platforms::{PlatformInfo, is_valid_platform, platform_catalog};
 
 use crate::{
     marketing,
     model::{
-        Action, Attempt, BusinessError, Command, SupervisedDraftState, Workspace, next_id, now,
+        Action, Attempt, BusinessError, Command, Experiment, Proposal, ProposalInput,
+        SupervisedDraftState, Workspace, next_id, now,
     },
-    storage::{BusinessStore, LOCAL_WORKSPACE_ID, StorageError, put_content, sha256},
+    storage::{
+        BusinessStore, LOCAL_WORKSPACE_ID, StorageError, StoredArticle, StoredArticlePackage,
+        put_content, sha256,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,6 +29,8 @@ use std::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum PublishError {
+    #[error("{0}")]
+    Conflict(String),
     #[error(transparent)]
     Business(#[from] BusinessError),
     #[error(transparent)]
@@ -110,6 +117,250 @@ pub struct Packaged {
     pub path: PathBuf,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct ArticlePackaged {
+    pub platform: String,
+    pub attempt_id: String,
+    pub package_digest: String,
+    pub supervised_draft: bool,
+    pub editor_url: Option<String>,
+    pub files: Vec<String>,
+}
+
+pub async fn package_stored_article(
+    store: &BusinessStore,
+    article_id: &str,
+    platforms: &[String],
+) -> Result<(String, i64, Vec<ArticlePackaged>)> {
+    if !(1..=32).contains(&platforms.len()) {
+        return Err(invalid("Choose between 1 and 32 platforms"));
+    }
+    let mut selected: Vec<_> = platforms.iter().map(String::as_str).collect();
+    selected.sort_unstable();
+    selected.dedup();
+    let adapters = selected
+        .into_iter()
+        .map(platforms::lookup)
+        .collect::<Result<Vec<_>>>()?;
+
+    let record = store
+        .get_article(article_id)
+        .await?
+        .ok_or_else(|| BusinessError::NotFound("Article not found".into()))?;
+    let article = parse_stored_article(&record)?;
+    let mut workspace = store
+        .read_workspace(LOCAL_WORKSPACE_ID)
+        .await?
+        .unwrap_or_else(|| Workspace::empty(LOCAL_WORKSPACE_ID));
+    let expected = workspace.revision;
+    let experiment_id = format!("exp-article-{}", record.id);
+    if !workspace
+        .experiments
+        .iter()
+        .any(|item| item.id == experiment_id)
+    {
+        let proposal = Proposal {
+            version: 1,
+            content: ProposalInput {
+                audience: "Readers of the article".into(),
+                action: "Publish the article manually on the selected platform".into(),
+                expected_deliverables: "A manually reviewed draft".into(),
+                observation_window: "Owner-selected".into(),
+                success_criteria: "Article is prepared as a draft for manual review".into(),
+                failure_criteria: "The package cannot be reviewed or saved as a draft".into(),
+                inconclusive_criteria: "Draft persistence cannot be verified".into(),
+                resource_limits: "No automated posting, credentials, retries, or scheduling".into(),
+                authorization_scope:
+                    "Draft-first only; public submission remains operator-controlled".into(),
+            },
+            created_at: now(),
+        };
+        workspace.experiments.push(Experiment {
+            id: experiment_id.clone(),
+            opportunity_id: None,
+            proposals: vec![proposal],
+            decisions: vec![],
+            actions: vec![],
+            observations: vec![],
+            next_steps: vec![],
+        });
+        marketing::apply(
+            &mut workspace,
+            Command::DecideProposal {
+                experiment_id: experiment_id.clone(),
+                version: 1,
+                approved: true,
+                reason: "Operator approved Package Drafts in the local article editor".into(),
+            },
+        )?;
+    }
+    let proposal_version = workspace
+        .experiments
+        .iter()
+        .find(|item| item.id == experiment_id)
+        .and_then(|item| item.proposals.last())
+        .map(|proposal| proposal.version)
+        .ok_or_else(|| {
+            PublishError::Conflict("Article experiment has no current proposal".into())
+        })?;
+    let experiment = authorized_package(&workspace, &experiment_id, proposal_version)?;
+    let proposal = experiment
+        .proposals
+        .last()
+        .expect("approved proposal")
+        .clone();
+    let mut packages = Vec::new();
+    let mut new_packages = Vec::new();
+    for adapter in adapters {
+        let platform = adapter.id();
+        let bundle = Bundle::build_for_proposal(&article, adapter, Some(proposal_version))?;
+        // Reuse the attempt a subsequent GET will serve. Reverting an edit
+        // creates a new attempt so GET returns the requested content.
+        let existing = latest_article_attempt(&workspace, &experiment_id, article_id, platform)
+            .filter(|attempt| {
+                attempt.proposal_version == Some(proposal_version)
+                    && attempt
+                        .publish_package
+                        .as_ref()
+                        .is_some_and(|item| item.digest == bundle.digest())
+            });
+        let stored = if let Some(attempt) = existing {
+            store.get_article_package_by_attempt(&attempt.id).await?
+        } else {
+            None
+        };
+        let attempt_id = if let Some(stored) = stored {
+            stored.attempt_id
+        } else {
+            let attempt_id = next_id("attempt", workspace.attempts.len());
+            let created_at = now();
+            let required = |name: &str| {
+                bundle
+                    .file_utf8(name)
+                    .map(str::to_owned)
+                    .ok_or_else(|| io::Error::other(format!("Missing package file {name}")))
+            };
+            new_packages.push(StoredArticlePackage {
+                attempt_id: attempt_id.clone(),
+                article_id: record.id.clone(),
+                platform: platform.into(),
+                proposal_version,
+                package_digest: bundle.digest().into(),
+                manifest_json: required("manifest.json")?,
+                article_md: required("article.md")?,
+                article_html: bundle.file_utf8("article.html").map(str::to_owned),
+                checklist_md: required("checklist.md")?,
+                supervised_draft_json: bundle.file_utf8("supervised-draft.json").map(str::to_owned),
+                created_at: created_at.to_string(),
+            });
+            workspace.attempts.push(Attempt {
+                id: attempt_id.clone(),
+                kind: "publish_package".into(),
+                experiment_id: Some(experiment_id.clone()),
+                proposal_version: Some(proposal_version),
+                snapshot: json!({
+                    "experiment_id": experiment_id,
+                    "proposal": proposal,
+                    "package_path": format!("sqlite://article_packages/{attempt_id}"),
+                }),
+                brief_markdown: "Publication package prepared for the founder.\n".into(),
+                execution_refs: vec![],
+                returns: vec![],
+                reviews: vec![],
+                reconciliations: vec![],
+                publish_package: Some(PackageReference {
+                    article_id: record.id.clone(),
+                    platform: platform.into(),
+                    digest: bundle.digest().into(),
+                }),
+                supervised_draft_history: vec![],
+                created_at,
+            });
+            attempt_id
+        };
+        packages.push(ArticlePackaged {
+            platform: platform.into(),
+            attempt_id,
+            package_digest: bundle.digest().into(),
+            supervised_draft: bundle.file_utf8("supervised-draft.json").is_some(),
+            editor_url: platforms::supervised_draft_editor_url(platform).map(str::to_owned),
+            files: [
+                "manifest.json",
+                "article.md",
+                "article.html",
+                "checklist.md",
+                "supervised-draft.json",
+            ]
+            .into_iter()
+            .filter(|name| bundle.file_utf8(name).is_some())
+            .map(str::to_owned)
+            .collect(),
+        });
+    }
+    if !new_packages.is_empty() {
+        workspace.revision += 1;
+        store
+            .commit_workspace_with_article_packages(expected, &workspace, &new_packages)
+            .await?;
+    }
+    Ok((experiment_id, workspace.revision, packages))
+}
+
+pub(crate) fn latest_article_attempt<'a>(
+    workspace: &'a Workspace,
+    experiment_id: &str,
+    article_id: &str,
+    platform: &str,
+) -> Option<&'a Attempt> {
+    workspace.attempts.iter().rev().find(|attempt| {
+        attempt.kind == "publish_package"
+            && attempt.experiment_id.as_deref() == Some(experiment_id)
+            && attempt.publish_package.as_ref().is_some_and(|package| {
+                package.article_id == article_id && package.platform == platform
+            })
+    })
+}
+
+fn parse_stored_article(record: &StoredArticle) -> Result<Article> {
+    let title = serde_json::to_string(&record.title)?;
+    let tags = serde_json::to_string(&record.tags)?;
+    let mut source = format!("---\ntitle: {title}\ntags: {tags}\n");
+    for (name, value) in [
+        ("summary", record.summary.as_deref()),
+        ("category", record.category.as_deref()),
+        ("cover", record.cover.as_deref()),
+    ] {
+        if let Some(value) = value {
+            let quoted = serde_json::to_string(value)?;
+            source.push_str(&format!("{name}: {quoted}\n"));
+        }
+    }
+    source.push_str("---\n");
+    source.push_str(&record.body_markdown);
+    Article::parse_inline(record.id.clone(), source)
+}
+
+fn authorized_package<'a>(
+    workspace: &'a Workspace,
+    experiment_id: &str,
+    proposal_version: u32,
+) -> Result<&'a Experiment> {
+    let conflict = |error| match error {
+        BusinessError::Conflict(message) => PublishError::Conflict(message),
+        other => PublishError::Business(other),
+    };
+    let experiment = marketing::authorized_preparation(workspace, experiment_id, proposal_version)
+        .map_err(conflict)?;
+    for attempt in workspace
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.experiment_id.as_deref() == Some(experiment_id))
+    {
+        marketing::ensure_draft_outcome_resolved(attempt).map_err(conflict)?;
+    }
+    Ok(experiment)
+}
+
 #[derive(Debug, Serialize)]
 pub struct PublishStatus {
     pub attempt_id: String,
@@ -134,6 +385,15 @@ pub fn status(
     experiment_filter: Option<&str>,
     attempt_filter: Option<&str>,
 ) -> Vec<PublishStatus> {
+    status_filtered(workspace, experiment_filter, attempt_filter, None)
+}
+
+pub fn status_filtered(
+    workspace: &Workspace,
+    experiment_filter: Option<&str>,
+    attempt_filter: Option<&str>,
+    platform_filter: Option<&str>,
+) -> Vec<PublishStatus> {
     workspace
         .attempts
         .iter()
@@ -142,6 +402,14 @@ pub fn status(
             experiment_filter.is_none_or(|id| attempt.experiment_id.as_deref() == Some(id))
         })
         .filter(|attempt| attempt_filter.is_none_or(|id| attempt.id == id))
+        .filter(|attempt| {
+            platform_filter.is_none_or(|platform| {
+                attempt
+                    .publish_package
+                    .as_ref()
+                    .is_some_and(|package| package.platform == platform)
+            })
+        })
         .map(|attempt| {
             let package = attempt.publish_package.as_ref();
             let current_proposal_version = attempt
@@ -170,7 +438,7 @@ pub fn status(
                     Some(SupervisedDraftState::PreparedInEditor) => "prepared_in_editor",
                     Some(SupervisedDraftState::VerifiedDraft) => "verified_draft",
                     Some(SupervisedDraftState::Unknown) => "unknown",
-                    None => "not_prepared",
+                    None => "packaged",
                 }
             };
             PublishStatus {
@@ -213,8 +481,7 @@ pub async fn package(
 ) -> Result<Packaged> {
     let adapter = platforms::lookup(request.platform)?;
     let mut workspace = store.load_workspace(LOCAL_WORKSPACE_ID).await?;
-    let experiment =
-        marketing::authorized_preparation(&workspace, request.experiment_id, request.version)?;
+    let experiment = authorized_package(&workspace, request.experiment_id, request.version)?;
     let article = match workspace
         .articles
         .iter()
