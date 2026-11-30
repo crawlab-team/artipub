@@ -6,5 +6,7 @@ pub mod model;
 pub mod publish;
 pub mod storage;
 
-pub use http::{AppState, router};
+pub use http::{
+    AllowedOrigin, AppState, parse_allowed_origins, router, router_with_allowed_origins,
+};
 pub use storage::BusinessStore;
