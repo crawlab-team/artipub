@@ -1130,7 +1130,7 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
             for step in required_steps {
                 assert!(
                     checklist.contains(*step),
-                    "Missing Zhihu checklist step: {step}"
+                    "Missing {platform} checklist step: {step}"
                 );
             }
         }

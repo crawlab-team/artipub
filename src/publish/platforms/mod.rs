@@ -19,6 +19,8 @@ use v2ex::V2ex;
 use wechat_oa::WechatOa;
 use zhihu::Zhihu;
 
+pub(super) use wechat_oa::render_html as render_wechat_oa_html;
+
 const MAX_TITLE_CHARS: usize = 100;
 const ADAPTERS: [&(dyn PublisherAdapter + Sync); 10] = [
     &GenericAdapter,

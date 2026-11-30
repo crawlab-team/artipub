@@ -93,10 +93,13 @@ pub(super) fn render_html(markdown: &str) -> String {
             html.push_str(&format!(
                 concat!(
                     "<h{level} style=\"font-size:{size};line-height:1.5;",
-                    "margin:1.2em 0 .6em;\">{}</h{level}>\n"
+                    "margin:1.2em 0 .6em;\">{text}</h{level}>\n"
                 ),
-                inline(text)
+                level = level,
+                size = size,
+                text = inline(text)
             ));
+            index += 1;
         } else if let Some(text) = line.strip_prefix("> ").or_else(|| line.strip_prefix('>')) {
             html.push_str(concat!(
                 "<blockquote style=\"margin:1em 0;padding:0 1em;",
@@ -236,6 +239,7 @@ fn inline(text: &str) -> String {
             rest = tail;
         } else if let Some(after) = rest.strip_prefix('[')
             && let Some((label, after_label)) = after.split_once("](")
+            && !label.contains(['[', ']'])
             && let Some((destination, tail)) = after_label.split_once(')')
         {
             let destination = markdown_destination(destination);

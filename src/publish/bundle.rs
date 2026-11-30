@@ -92,7 +92,7 @@ impl<'a> Bundle<'a> {
         };
         let checklist = checklist(&manifest, adapter);
         let article_html = (platform == "wechat_oa")
-            .then(|| super::platforms::wechat_oa::render_html(&normalized.markdown));
+            .then(|| super::platforms::render_wechat_oa_html(&normalized.markdown));
         let mut manifest_json = serde_json::to_vec_pretty(&manifest)?;
         manifest_json.push(b'\n');
         let mut files = BTreeMap::from([
@@ -321,7 +321,7 @@ fn checklist(manifest: &Manifest<'_>, adapter: &dyn PublisherAdapter) -> String 
             "cover manually in the WeChat editor.\n"
         ));
     }
-    markdown.push_str("\n");
+    markdown.push('\n');
     if adapter.id() == "wechat_oa" {
         markdown.push_str(concat!(
             "Prepare `article.html` in the WeChat editor. Upload the cover and inline ",
