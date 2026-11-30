@@ -460,7 +460,7 @@ async fn bsky_mock(state: Bsky) -> (Mock, Arc<Mutex<Bsky>>) {
 async fn bluesky_live_credential_verification_resolves_account_and_checks_session_did() {
     let (mock, state) = bsky_mock(Bsky::default()).await;
     let bluesky = mock.bluesky();
-    bluesky.verify_credential().await.unwrap();
+    assert_eq!(bluesky.verify_credential().await.unwrap(), HANDLE);
     assert_eq!(
         mock.calls()
             .iter()

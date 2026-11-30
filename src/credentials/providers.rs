@@ -1,4 +1,6 @@
-use super::{Actor, Error, ImportResult, Payload, Result, Store, TargetAction, target_segment};
+use super::{
+    Actor, Error, ImportResult, Payload, Provider, Result, Store, TargetAction, target_segment,
+};
 use crate::campaign::{Bluesky, GitHubReleases, provider_client};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
@@ -8,8 +10,73 @@ use url::Url;
 use zeroize::Zeroizing;
 
 pub struct Verification {
-    pub account: Option<String>,
+    pub identity: VerifiedIdentity,
     pub expires_at: Option<OffsetDateTime>,
+}
+
+pub enum VerifiedIdentity {
+    Bluesky {
+        handle: String,
+    },
+    GitHub {
+        login: String,
+    },
+    Vercel {
+        project_name: String,
+        project_id: String,
+    },
+}
+
+impl VerifiedIdentity {
+    pub(super) fn import_account(&self) -> Option<&str> {
+        match self {
+            Self::Bluesky { handle } => Some(handle),
+            Self::GitHub { login } => Some(login),
+            Self::Vercel { .. } => None,
+        }
+    }
+
+    pub(super) fn display_label(&self, payload: &Payload) -> Result<String> {
+        const MAX: usize = 128;
+        let secret = payload.secret();
+        let safe = |text: &str| {
+            !text.trim().is_empty()
+                && !text
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+                && !text.contains(secret)
+        };
+        match (self, payload) {
+            (Self::Bluesky { handle }, Payload::Bluesky { identifier, .. })
+                if handle == identifier && safe(handle) =>
+            {
+                Ok(handle.chars().take(MAX).collect())
+            }
+            (Self::GitHub { login }, Payload::GitHub { .. })
+                if safe(login) && login.chars().count() <= MAX =>
+            {
+                Ok(login.clone())
+            }
+            (
+                Self::Vercel {
+                    project_name,
+                    project_id,
+                },
+                Payload::Vercel {
+                    project_id: approved_id,
+                    ..
+                },
+            ) if project_id == approved_id && safe(project_name) && safe(project_id) => {
+                let available = MAX
+                    .checked_sub(project_id.chars().count() + 3)
+                    .filter(|length| *length > 0)
+                    .ok_or(Error::ProviderUnavailable)?;
+                let name: String = project_name.trim().chars().take(available).collect();
+                Ok(format!("{name} ({project_id})"))
+            }
+            _ => Err(Error::ProviderUnavailable),
+        }
+    }
 }
 
 pub trait Verifier: Send + Sync {
@@ -28,30 +95,32 @@ impl Verifier for LiveVerifier {
     ) -> Pin<Box<dyn Future<Output = Result<Verification>> + Send + 'a>> {
         Box::pin(async move {
             payload.validate()?;
-            let account = match payload {
+            let identity = match payload {
                 Payload::Bluesky {
                     identifier,
                     password,
-                } => {
-                    Bluesky::stored(identifier, password)?
+                } => VerifiedIdentity::Bluesky {
+                    handle: Bluesky::stored(identifier, password)?
                         .verify_credential()
-                        .await?;
-                    Some(identifier.clone())
-                }
-                Payload::GitHub { token } => {
-                    Some(GitHubReleases::stored(token)?.verify_credential().await?)
-                }
+                        .await?,
+                },
+                Payload::GitHub { token } => VerifiedIdentity::GitHub {
+                    login: GitHubReleases::stored(token)?.verify_credential().await?,
+                },
                 Payload::Vercel {
                     project_id,
                     team_id,
                     token,
                 } => {
-                    vercel_project(project_id, team_id.as_deref(), token).await?;
-                    None
+                    let project = vercel_project(project_id, team_id.as_deref(), token).await?;
+                    VerifiedIdentity::Vercel {
+                        project_name: project.name,
+                        project_id: project.id,
+                    }
                 }
             };
             Ok(Verification {
-                account,
+                identity,
                 expires_at: None,
             })
         })
@@ -207,7 +276,9 @@ impl Store {
                 project_id,
                 team_id,
                 token,
-            } => vercel_project(project_id, team_id.as_deref(), token).await,
+            } => vercel_project(project_id, team_id.as_deref(), token)
+                .await
+                .map(|_| ()),
             _ => Err(Error::Target),
         };
         self.finish(&admitted, result).await?;
@@ -227,10 +298,11 @@ fn read_env(name: &str) -> Result<Option<Zeroizing<String>>> {
 #[serde(rename_all = "camelCase")]
 struct Project {
     id: String,
+    name: String,
     account_id: String,
 }
 
-async fn vercel_project(project: &str, team: Option<&str>, token: &str) -> Result<()> {
+async fn vercel_project(project: &str, team: Option<&str>, token: &str) -> Result<Project> {
     if !target_segment(project) || !team.is_none_or(target_segment) {
         return Err(Error::Invalid);
     }
@@ -267,7 +339,7 @@ async fn vercel_project(project: &str, team: Option<&str>, token: &str) -> Resul
         }
     };
     if found.id == project && found.account_id == expected_account && !expected_account.is_empty() {
-        Ok(())
+        Ok(found)
     } else {
         Err(Error::Target)
     }

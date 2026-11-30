@@ -302,7 +302,6 @@ async fn list(State(state): State<HttpState>) -> ApiResult<impl IntoResponse> {
 struct CreateInput<'a> {
     provider: Provider,
     kind: String,
-    account_label: String,
     #[serde(borrow)]
     payload: &'a RawValue,
 }
@@ -359,16 +358,11 @@ async fn create(
         return Err(Error::Invalid.into());
     }
     let payload = Payload::parse(input.provider, input.payload.get().as_bytes())?;
-    payload.validate_label(&input.account_label)?;
     let store = state.store().await?;
     let check = state.verifier.verify(&payload).await?;
     Ok((
         StatusCode::CREATED,
-        Json(
-            store
-                .create(&owner.actor, &input.account_label, &payload, &check)
-                .await?,
-        ),
+        Json(store.create(&owner.actor, &payload, &check).await?),
     ))
 }
 
@@ -393,7 +387,6 @@ async fn replace(
         Provider::parse(&current.provider)?,
         input.payload.get().as_bytes(),
     )?;
-    payload.validate_label(&current.account_label)?;
     let checked = state.verifier.verify(&payload).await?;
     Ok(Json(
         store

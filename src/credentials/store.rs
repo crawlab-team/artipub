@@ -1,6 +1,7 @@
 use super::{
-    Action, Actor, Error, Payload, Provider, Result, TargetAction, crypto, timestamp,
-    valid_actor_id,
+    Action, Actor, Error, Payload, Provider, Result, TargetAction, crypto,
+    providers::{Verification, Verifier},
+    timestamp, valid_actor_id,
 };
 use crypto::{ALGORITHM, Keys, MasterKey, PRODUCT, aad, uuid, valid_id};
 use serde::{Deserialize, Serialize};
@@ -299,19 +300,17 @@ impl Store {
     pub async fn create(
         &self,
         actor: &Actor,
-        label: &str,
         payload: &Payload,
-        verified: &super::providers::Verification,
+        verified: &Verification,
     ) -> Result<Credential> {
         payload.validate()?;
-        payload.validate_label(label)?;
         if expired(verified.expires_at) {
             return Err(Error::ProviderExpired);
         }
         let key = self.reserve(1).await?;
         let mut tx = self.database.write().await?;
         self.confirm_reservation(&mut tx, key).await?;
-        let credential = insert_credential(&mut tx, key, actor, label, payload, verified).await?;
+        let credential = insert_credential(&mut tx, key, actor, payload, verified).await?;
         tx.commit().await?;
         Ok(credential)
     }
@@ -322,12 +321,13 @@ impl Store {
         id: &str,
         expected: i32,
         payload: &Payload,
-        verified: &super::providers::Verification,
+        verified: &Verification,
     ) -> Result<Credential> {
         payload.validate()?;
         if expired(verified.expires_at) {
             return Err(Error::ProviderExpired);
         }
+        let label = verified.identity.display_label(payload)?;
         check_replace(&self.get(id).await?, expected, payload)?;
         let key = self.reserve(1).await?;
         let mut tx = self.database.write().await?;
@@ -337,9 +337,9 @@ impl Store {
         let now = timestamp(OffsetDateTime::now_utc());
         retire(&mut tx, id, expected, &now).await?;
         insert_version(&mut tx, key, id, version, payload, &now).await?;
-        sqlx::query("UPDATE credentials SET current_version = ?, updated_at = ?, last_checked_at = ?,
+        sqlx::query("UPDATE credentials SET current_version = ?, account_label = ?, updated_at = ?, last_checked_at = ?,
             expires_at = ?, status = ?, last_error_code = NULL, last_error_summary = NULL WHERE id = ?")
-            .bind(version).bind(&now).bind(&now).bind(verified.expires_at.map(timestamp))
+            .bind(version).bind(label).bind(&now).bind(&now).bind(verified.expires_at.map(timestamp))
             .bind(status(verified.expires_at)).bind(id).execute(&mut *tx).await?;
         record_binding(&mut tx, id, payload.provider(), verified).await?;
         invariant(&mut tx, id).await?;
@@ -511,7 +511,7 @@ impl Store {
         &self,
         actor: &Actor,
         id: &str,
-        verifier: &dyn super::providers::Verifier,
+        verifier: &dyn Verifier,
     ) -> Result<Credential> {
         let mut tx = self.database.pool.begin().await?;
         self.active(&mut tx).await?;
@@ -706,7 +706,7 @@ impl Store {
 
     pub(super) async fn import_verified(
         &self,
-        items: &[(Payload, super::providers::Verification)],
+        items: &[(Payload, Verification)],
     ) -> Result<Vec<ImportResult>> {
         if items.is_empty() {
             return Ok(Vec::new());
@@ -740,13 +740,13 @@ impl Store {
 
 async fn existing_imports(
     conn: &mut SqliteConnection,
-    items: &[(Payload, super::providers::Verification)],
+    items: &[(Payload, Verification)],
 ) -> Result<Vec<Option<String>>> {
     let mut bindings = Vec::new();
     for (payload, checked) in items {
         let account = checked
-            .account
-            .as_deref()
+            .identity
+            .import_account()
             .ok_or(Error::ProviderUnavailable)?;
         bindings.push(find_binding(conn, payload.provider(), account).await?);
     }
@@ -771,29 +771,20 @@ async fn find_binding(
 async fn finish_import(
     conn: &mut SqliteConnection,
     key: &MasterKey,
-    items: &[(Payload, super::providers::Verification)],
+    items: &[(Payload, Verification)],
     bindings: Vec<Option<String>>,
 ) -> Result<Vec<ImportResult>> {
     let mut results = Vec::new();
     for ((payload, checked), existing) in items.iter().zip(bindings) {
         let provider = payload.provider();
-        let account = checked
-            .account
-            .as_deref()
-            .ok_or(Error::ProviderUnavailable)?;
         let (row, imported) = if let Some(id) = existing {
             (metadata(conn, &id).await?, false)
         } else {
             if expired(checked.expires_at) {
                 return Err(Error::ProviderExpired);
             }
-            let label = if payload.validate_label(account).is_ok() {
-                account
-            } else {
-                provider.as_str()
-            };
             (
-                insert_credential(conn, key, &Actor::system(), label, payload, checked).await?,
+                insert_credential(conn, key, &Actor::system(), payload, checked).await?,
                 true,
             )
         };
@@ -867,7 +858,7 @@ fn check_replace(row: &Credential, version: i32, payload: &Payload) -> Result<()
     if row.provider != payload.provider().as_str() || row.kind != payload.provider().kind() {
         return Err(Error::Invalid);
     }
-    payload.validate_label(&row.account_label)
+    Ok(())
 }
 
 async fn metadata(conn: &mut SqliteConnection, id: &str) -> Result<Credential> {
@@ -907,11 +898,10 @@ async fn insert_credential(
     conn: &mut SqliteConnection,
     key: &MasterKey,
     actor: &Actor,
-    label: &str,
     payload: &Payload,
-    verified: &super::providers::Verification,
+    verified: &Verification,
 ) -> Result<Credential> {
-    payload.validate_label(label)?;
+    let label = verified.identity.display_label(payload)?;
     let now = timestamp(OffsetDateTime::now_utc());
     let id = uuid()?;
     let provider = payload.provider();
@@ -933,9 +923,9 @@ async fn record_binding(
     conn: &mut SqliteConnection,
     id: &str,
     provider: Provider,
-    verified: &super::providers::Verification,
+    verified: &Verification,
 ) -> Result<()> {
-    if let Some(account) = &verified.account {
+    if let Some(account) = verified.identity.import_account() {
         sqlx::query(
             "INSERT INTO credential_account_bindings (provider, account, credential_id) VALUES (?, ?, ?)
             ON CONFLICT(credential_id) DO UPDATE SET account = excluded.account",

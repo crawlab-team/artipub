@@ -12,7 +12,7 @@ use kirzner::{
         auth::{Capability, Scope},
         crypto::{self, Keys, MasterKey},
         http::{self, OwnerSession},
-        providers::{Verification, Verifier},
+        providers::{Verification, VerifiedIdentity, Verifier},
     },
 };
 use serde_json::{Value, json};
@@ -48,19 +48,31 @@ impl Verifier for SyntheticVerifier {
         payload: &'a Payload,
     ) -> Pin<Box<dyn Future<Output = Result<Verification, Error>> + Send + 'a>> {
         Box::pin(async move {
-            let account = match payload {
+            let identity = match payload {
                 Payload::Bluesky { password, .. } if password == "revoked-env-password" => {
                     return Err(Error::ProviderAuthentication);
                 }
-                Payload::Bluesky { identifier, .. } => Some(identifier.clone()),
+                Payload::Bluesky { identifier, .. } => VerifiedIdentity::Bluesky {
+                    handle: identifier.clone(),
+                },
                 Payload::GitHub { token } if token == "verification-fails" => {
                     return Err(Error::ProviderAuthentication);
                 }
-                Payload::GitHub { .. } => Some("synthetic-github".into()),
-                Payload::Vercel { .. } => None,
+                Payload::GitHub { token } => VerifiedIdentity::GitHub {
+                    login: if token == "renamed-account-token" {
+                        "renamed-octocat"
+                    } else {
+                        "octocat"
+                    }
+                    .into(),
+                },
+                Payload::Vercel { project_id, .. } => VerifiedIdentity::Vercel {
+                    project_name: "kirzner-staging".into(),
+                    project_id: project_id.clone(),
+                },
             };
             Ok(Verification {
-                account,
+                identity,
                 expires_at: None,
             })
         })
@@ -104,10 +116,7 @@ async fn credential_lifecycle_audits_admission_and_revoke() {
     let actor = Actor::owner("owner-1").unwrap();
     let payload = bluesky();
     let checked = SyntheticVerifier.verify(&payload).await.unwrap();
-    let row = store
-        .create(&actor, "Bluesky account", &payload, &checked)
-        .await
-        .unwrap();
+    let row = store.create(&actor, &payload, &checked).await.unwrap();
     assert_eq!(row.current_version, Some(1));
     assert_eq!(
         store
@@ -215,10 +224,7 @@ async fn kek_rotation_preserves_payload_and_failed_attempts_charge_budget() {
     let actor = Actor::system();
     let payload = bluesky();
     let checked = SyntheticVerifier.verify(&payload).await.unwrap();
-    let credential = stale
-        .create(&actor, "Synthetic label", &payload, &checked)
-        .await
-        .unwrap();
+    let credential = stale.create(&actor, &payload, &checked).await.unwrap();
     let envelope: (String, Vec<u8>, Vec<u8>, Vec<u8>) = sqlx::query_as(
         "SELECT payload_kek_id, payload_nonce, ciphertext, wrapped_dek FROM credential_versions WHERE credential_id = ?")
         .bind(&credential.id).fetch_one(&raw).await.unwrap();
@@ -258,10 +264,7 @@ async fn kek_rotation_preserves_payload_and_failed_attempts_charge_budget() {
     assert_ne!(envelope.3, new_envelope.3);
     assert_eq!(new_envelope.4, MasterKey::parse(NEW).unwrap().id());
     assert_eq!(
-        stale
-            .create(&actor, "Stale writer", &payload, &checked)
-            .await
-            .unwrap_err(),
+        stale.create(&actor, &payload, &checked).await.unwrap_err(),
         Error::Key
     );
     let fresh = database.open(keys(NEW, None)).await.unwrap();
@@ -443,6 +446,7 @@ async fn call(
         "ciphertext",
         "token_sha256",
         "synthetic-invalid-secret",
+        "renamed-account-token",
     ] {
         assert!(!text.contains(hidden));
     }
@@ -517,13 +521,29 @@ async fn credential_routes_enforce_scope_and_sanitize_all_responses() {
     );
     let owner = Some(owner.as_str());
     assert_eq!(call(&app, "GET", base, owner, None).await.0, StatusCode::OK);
-    let (status, response) = call(&app, "POST", base, owner, Some(json!({
-        "provider": "github", "kind": "api_token", "account_label": "Synthetic GitHub", "payload": { "token": TOKEN }
-    }))).await;
+    let (status, response) = call(
+        &app,
+        "POST",
+        base,
+        owner,
+        Some(json!({
+            "provider": "github", "kind": "api_token", "payload": { "token": TOKEN }
+        })),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
     let row: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(row["account_label"], "octocat");
     let id = row["id"].as_str().unwrap();
     let rotate = format!("{base}/{id}/rotate");
+    assert_eq!(
+        call(
+            &app, "POST", &rotate, owner, Some(json!({
+                "expected_version": 1, "account_label": "Caller label", "payload": { "token": TOKEN }
+            })),
+        ).await.0,
+        StatusCode::BAD_REQUEST
+    );
     let (status, _) = call(
         &app,
         "POST",
@@ -533,12 +553,13 @@ async fn credential_routes_enforce_scope_and_sanitize_all_responses() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let replacement = json!({ "expected_version": 1, "payload": { "token": TOKEN } });
+    let replacement =
+        json!({ "expected_version": 1, "payload": { "token": "renamed-account-token" } });
+    let (status, response) = call(&app, "POST", &rotate, owner, Some(replacement.clone())).await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        call(&app, "POST", &rotate, owner, Some(replacement.clone()))
-            .await
-            .0,
-        StatusCode::OK
+        serde_json::from_str::<Value>(&response).unwrap()["account_label"],
+        "renamed-octocat"
     );
     assert_eq!(
         call(&app, "POST", &rotate, owner, Some(replacement))
@@ -565,7 +586,7 @@ async fn credential_routes_enforce_scope_and_sanitize_all_responses() {
             base,
             owner,
             Some(json!({
-                "provider": "github", "kind": "api_token", "account_label":"Synthetic",
+                "provider": "github", "kind": "api_token",
                 "payload": {"token":TOKEN,"unexpected":"synthetic-invalid-secret"}
             }))
         )
@@ -624,7 +645,7 @@ async fn manual_only_providers_cannot_start_capture_and_post_requires_csrf() {
 }
 
 #[tokio::test]
-async fn credential_create_rejects_sensitive_labels_before_persistence() {
+async fn credential_create_accepts_only_server_derived_display_labels() {
     let (db, store) = fixture().await;
     let database = db.credential_database();
     let token = database
@@ -633,6 +654,7 @@ async fn credential_create_rejects_sensitive_labels_before_persistence() {
         .unwrap();
     let app = http::router(database, store.clone(), Arc::new(SyntheticVerifier));
     for label in [
+        "Ordinary caller label",
         token.as_str(),
         "BeArEr synthetic",
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -659,6 +681,36 @@ async fn credential_create_rejects_sensitive_labels_before_persistence() {
         assert!(!body.contains(label));
     }
     assert!(store.list().await.unwrap().is_empty());
+    for (provider, kind, payload, label) in [
+        (
+            "bluesky",
+            "app_password",
+            json!({"identifier": "example.bsky.social", "password": LOGIN_SECRET}),
+            "example.bsky.social",
+        ),
+        ("github", "api_token", json!({"token": TOKEN}), "octocat"),
+        (
+            "vercel",
+            "api_token",
+            json!({"project_id": "prj_synthetic", "team_id": "team_synthetic", "token": TOKEN}),
+            "kirzner-staging (prj_synthetic)",
+        ),
+    ] {
+        let (status, response) = call(
+            &app,
+            "POST",
+            "/api/credentials",
+            Some(token.as_str()),
+            Some(json!({
+                "provider": provider, "kind": kind, "payload": payload
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let row: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(row["account_label"], label);
+    }
+    assert_eq!(store.list().await.unwrap().len(), 3);
 }
 
 #[tokio::test]

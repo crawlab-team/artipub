@@ -251,8 +251,8 @@ impl Bluesky {
         .map_err(|_| Error::ProviderUnavailable)
     }
 
-    /// Authenticate the configured account without preparing a post.
-    pub async fn verify_credential(&self) -> Result<(), crate::credentials::Error> {
+    /// Authenticate the configured account and return its verified handle.
+    pub async fn verify_credential(&self) -> Result<String, crate::credentials::Error> {
         use crate::credentials::Error;
         let handle = self
             .handle
@@ -270,7 +270,7 @@ impl Bluesky {
         self.login(&identity.handle, &identity.did, &pds, password)
             .await
             .map(Zeroizing::new)
-            .map(drop)
+            .map(|_| identity.handle)
             .map_err(|error| match error {
                 ApiError::Status(_, name) if name == "ExpiredToken" => Error::ProviderExpired,
                 ApiError::Status(status, _)
