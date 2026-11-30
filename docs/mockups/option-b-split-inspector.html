@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Article Radar + Pinned Decision Canvas · Kirzner</title><style>
+:root{color-scheme:light;--bg:#f3f5f8;--paper:#fff;--ink:#172335;--muted:#4b5b70;--line:#d9e1ea;--brand:#244acc;--brand-dark:#16339a;--amber:#784608;--amber-bg:#fff0cb;--red:#982e3d;--red-bg:#fce7eb;--blue:#154489;--blue-bg:#e8f0ff;--green:#236448;--green-bg:#e2f4e9;--gray:#465469;--gray-bg:#e9edf3;font:15px/1.5 'Inter',system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg);overflow-wrap:anywhere}
+h1,h2,h3,h4,p,ul,dl,blockquote{margin:0}
+h1,h2,h3,h4{line-height:1.19;letter-spacing:-.023em}
+h1{font-size:clamp(31px,4vw,52px)}
+h2{font-size:clamp(23px,2.4vw,31px)}
+h3{font-size:20px}
+h4{font-size:17px}
+a{color:var(--brand-dark);text-underline-offset:.18em}
+button,input{font:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #5274f8;outline-offset:3px}
+[hidden]{display:none!important}
+.wrap{width:min(100%,1360px);margin:auto;padding-inline:clamp(14px,3vw,42px)}
+.mast{background:#152135;color:#f2f5fb}
+.mast .wrap{display:flex;justify-content:space-between;align-items:center;gap:10px 20px;flex-wrap:wrap;min-height:60px;padding-block:10px}
+.identity{display:flex;align-items:center;gap:11px;font-weight:750;font-size:17px}
+.mark{display:grid;place-items:center;background:#dbe5ff;color:#152135;border-radius:7px;width:29px;height:29px;font-weight:900}
+.mast .muted{color:#d1daea}
+.mast a{color:#f2f5fb;font-weight:750}
+main{padding-block:clamp(20px,3vw,42px) 34px}
+section+section{margin-top:23px}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 24px;flex-wrap:wrap;margin-bottom:15px}
+.page-head{margin-bottom:19px}
+.page-head p,.head p,.card p,.panel p{margin-top:7px}
+.muted{color:var(--muted)}
+.label{font-weight:750;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.grid>*{min-width:0}
+.card,.panel{background:var(--paper);border:1px solid var(--line);border-radius:13px;min-width:0}
+.card{padding:clamp(14px,2vw,22px)}
+.panel{padding:clamp(14px,2.2vw,26px)}
+.decision{border-top:4px solid #e1a52f}
+.comment{border-top:4px solid #809aca}
+.status{display:inline-flex;align-items:center;gap:6px;border-radius:5px;padding:2px 8px;font-weight:700;max-width:100%}
+.status::before{content:'';background:currentColor;width:7px;height:7px;border-radius:50%;flex:none}
+.amber{background:var(--amber-bg);color:var(--amber)}
+.red{background:var(--red-bg);color:var(--red)}
+.blue{background:var(--blue-bg);color:var(--blue)}
+.green{background:var(--green-bg);color:var(--green)}
+.gray{background:var(--gray-bg);color:var(--gray)}
+.row,.actions,.chips{display:flex;align-items:center;flex-wrap:wrap;gap:7px 9px}
+.between{justify-content:space-between}
+.actions{margin-top:12px}
+.btn,.filter{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:7px 11px;min-height:40px;border:1px solid #c8d3e3;background:var(--paper);color:var(--ink);border-radius:7px;font-weight:690;line-height:1.25;text-decoration:none}
+.btn.primary,.filter[aria-pressed=true]{color:white;background:var(--brand);border-color:var(--brand)}
+.btn:hover,.filter:hover{box-shadow:inset 0 0 0 1px currentColor}
+.btn:disabled{opacity:.6;cursor:default}
+kbd,code{font:inherit;font-family:ui-monospace,monospace}
+kbd{font-size:15px;border:1px solid currentColor;line-height:1.1;padding:2px 4px;border-radius:4px}
+.tagline{margin-block:7px 9px}
+.stats{display:flex;flex-wrap:wrap;gap:7px 18px;background:white;padding:11px 14px;border:1px solid var(--line);border-radius:9px;margin-bottom:21px}
+.stat{display:inline-flex;align-items:center;gap:7px;white-space:normal;text-decoration:none;font-weight:680;color:var(--ink)}
+.stat strong{font-size:19px}
+.alert{border:1px solid #eeb9c3;background:#fff7f8;border-radius:9px;padding:12px 15px;margin-top:12px}
+.alert p{margin-top:4px}
+.block{padding-top:15px;margin-top:15px;border-top:1px solid var(--line)}
+.quote{margin-top:9px;padding:9px 11px;border-left:3px solid #92a8d8;background:#f1f5fc;border-radius:0 6px 6px 0}
+details{min-width:0}
+summary{cursor:pointer;color:var(--brand-dark);font-weight:680}
+.inline-disclosure{margin-top:9px}
+details[open]>summary{margin-bottom:7px}
+.drawer{padding:10px 12px;margin-top:8px;border:1px solid var(--line);background:#f8faff;border-radius:8px}
+.drawer label{display:block;font-weight:680;margin-bottom:3px}
+.drawer input{width:min(100%,360px);min-width:0;padding:8px 10px;border:1px solid #acbbcf;border-radius:6px;color:var(--ink);background:white}
+.drawer form{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.drawer form>div{min-width:min(250px,100%)}
+.drawer .actions{margin-top:9px}
+.results{list-style:none;padding:0;margin-top:8px}
+.result{display:grid;gap:4px;padding:9px 0;border-top:1px solid var(--line)}
+.result:first-child{border-top:0}
+.result .actions{margin-top:2px}
+.result .textlink{font-weight:700;padding-block:4px}
+.evidence{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 13px;background:#f2f6fc;padding:13px;border-radius:8px;margin-top:10px}
+.evidence dt{font-weight:720;margin-bottom:2px}
+.evidence dd{margin:0;color:var(--muted)}
+.progress{height:6px;border-radius:999px;background:#32835c;margin:7px 0}
+.paper{background:#fbfcff;border:1px solid var(--line);border-radius:9px;padding:clamp(14px,2vw,22px);margin-top:9px}
+.paper h3{font-family:Georgia,serif;font-size:clamp(26px,3.1vw,39px);letter-spacing:-.035em}
+.paper p{color:#334155;margin-top:10px;max-width:66ch}
+.paper h4{margin-top:13px}
+.metrics-list{display:grid;gap:0}
+.metric-row{padding:10px 0;border-top:1px solid var(--line)}
+.metric-row:first-child{border-top:0}
+.metric-numbers{display:flex;flex-wrap:wrap;gap:2px 12px;margin-top:4px;color:var(--muted)}
+.metric-numbers span{white-space:nowrap}
+.metric-numbers b{color:var(--ink)}
+.notice:empty{display:none}
+.notice:not(:empty){margin-top:8px;font-weight:700;color:#34486b}
+footer{margin-top:22px;color:var(--muted)}
+.rail{min-width:0}
+.radar-card{display:block;width:100%;text-align:left;color:inherit;cursor:pointer}
+.radar-card[aria-current=true]{border-color:#4368e4;box-shadow:inset 4px 0 #4368e4;background:#f7f9ff}
+.radar-card .chips{margin-top:9px}
+.radar-desc{display:block;margin-top:7px}
+.radar-list{display:grid;gap:9px;margin-top:11px}
+.rail .card{padding:13px}
+.rail .compact-comment+.compact-comment{margin-top:8px}
+.split{display:grid;grid-template-columns:minmax(0,42fr) minmax(0,58fr);gap:15px;align-items:start}
+.inspector{border-top:4px solid #4568db}
+.inspector .panel{padding:0;border:0}
+.selected{border-top:4px solid #4568db;scroll-margin-top:14px}
+.peek{font-weight:740}
+.preview-columns{align-items:start}
+.history{margin-top:9px}
+.soft{background:#f8faff}
+@media(max-width:760px){
+ .grid,.split,.evidence{grid-template-columns:minmax(0,1fr)}
+ .stats{gap:5px 13px}
+ .btn,.filter{min-height:44px}
+}
+@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+</style></head>
+<body><header class="mast"><div class="wrap"><div class="identity"><span class="mark" aria-hidden="true">K</span> Kirzner <span class="muted">/ Article radar</span></div><div class="row mast-links"><a href="#credentials">Credentials</a><span class="muted">Synthetic workspace · 30 Nov, 16:40 CST</span></div></div></header>
+<main class="wrap">
+<header class="head page-head"><div><h1>Article radar</h1><p class="muted">Publishing, replies, and post activity by article.</p></div><a class="btn" href="#performance">Platform performance ↓</a></header>
+<div class="split">
+<aside class="rail" aria-label="Article radar and reply queue">
+<div class="head"><div><h2>Attention</h2><p class="muted">3 drafts to approve · 1 unknown save · 2 replies to review</p></div></div>
+<div class="chips" aria-label="Filter articles"><button type="button" class="filter" data-filter="needs" aria-pressed="false">Needs you (3)</button><button type="button" class="filter" data-filter="flight" aria-pressed="false">In flight (4)</button><button type="button" class="filter" data-filter="published" aria-pressed="false">Published (8)</button></div>
+<div class="radar-list">
+ <button type="button" class="card radar-card" data-radar="needs flight published" data-pick="1" data-pick-group="radar" aria-current="true"><strong>What a saved draft actually proves</strong>
+    <span class="chips"><span class="status amber">Zhihu · Verified</span><span class="status amber">WeChat OA · Draft Box</span><span class="status amber">CSDN · Verified</span><span class="status red">Juejin · Unknown</span><span class="status blue">CNBlogs · Adapting</span><span class="status blue">Jianshu · Checking</span><span class="status green">SegmentFault · Live</span><span class="status green">OSCHINA · Live</span><span class="status gray">V2EX · Manual</span><span class="status green">Bluesky · Live</span></span><span class="radar-desc muted">3 drafts ready · 2 in flight · 4 live posts · 2 replies</span></button>
+ <button type="button" class="card radar-card" data-radar="flight published" data-pick="2" data-pick-group="radar" aria-current="false"><strong>Measuring developer interest after launch</strong>
+    <span class="chips"><span class="status green">CNBlogs · Live</span><span class="status green">Juejin · Live</span><span class="status green">WeChat OA · Live</span><span class="status green">CSDN · Live</span><span class="status blue">SegmentFault · Packaging</span></span><span class="radar-desc muted">4 live posts · 1 in flight</span></button>
+ <button type="button" class="card radar-card" data-radar="flight" data-pick="3" data-pick-group="radar" aria-current="false"><strong>An operator’s guide to draft conflicts</strong>
+    <span class="chips"><span class="status blue">CSDN · Adapting</span></span><span class="radar-desc muted">1 in flight</span></button>
+</div>
+<article class="alert" data-scope><div class="row between"><div class="row"><strong>Juejin</strong><span class="status red">Unknown</span></div><button type="button" class="btn" data-action="retry" data-key="radar">Retry read-back <kbd>R</kbd></button></div><p class="muted">The editor save timed out. The agent will check persisted drafts again before any new save.</p><p class="notice" role="status"></p></article>
+<section class="block"><div class="head"><h3>New comments need a reply</h3></div><article class="compact-comment card" data-scope><div class="row between"><strong>Bluesky · @lin.dev</strong><span class="status amber">Needs reply</span></div>
+    <p>“Does this catch a draft saved in another browser tab?”</p><blockquote class="quote"><strong>Agent draft</strong><br>Yes. We reopen the saved draft and compare its digest with the approved package.</blockquote><div class="actions"><button type="button" class="btn primary" data-action="reply" data-key="bluesky-radar">Approve reply</button><button type="button" class="btn" data-action="ignore" data-key="bluesky-radar">Ignore</button><a class="btn" href="https://bluesky.example/threads/kr-thread-1" target="_blank" rel="noopener noreferrer">Open thread ↗</a></div><p class="notice" role="status"></p></article><article class="compact-comment card" data-scope><div class="row between"><strong>Zhihu · 陈然</strong><span class="status amber">Needs reply</span></div>
+    <p>“Read-back timed out. Can I just hit save again?”</p><blockquote class="quote"><strong>Agent draft</strong><br>Check the saved drafts first. If the earlier save is still unaccounted for, keep the attempt marked Unknown.</blockquote><div class="actions"><button type="button" class="btn primary" data-action="reply" data-key="zhihu-radar">Approve reply</button><button type="button" class="btn" data-action="ignore" data-key="zhihu-radar">Ignore</button><a class="btn" href="https://zhihu.example/threads/kr-thread-1" target="_blank" rel="noopener noreferrer">Open thread ↗</a></div><p class="notice" role="status"></p></article></section>
+</aside>
+<div aria-label="Pinned article inspector">
+<article class="card inspector panel" data-canvas="1" data-canvas-group="radar"  data-scope><div class="head">
+      <div><div class="label">Selected article · proposal v3</div><h2 tabindex="-1">What a saved draft actually proves</h2></div></div>
+
+<div class="actions" aria-label="Publishing decisions">
+<button type="button" class="btn primary" data-action="approve" data-key="bulk">Approve ready drafts (3) <kbd>A</kbd></button>
+<button type="button" class="btn" data-action="retry" data-key="bulk">Retry failed (1) <kbd>R</kbd></button><button type="button" class="btn" data-action="hold" data-key="bulk">Hold <kbd>H</kbd></button>
+<a class="btn" data-shortcut="open" href="https://zhihu.example/drafts/zh-4821" target="_blank" rel="noopener noreferrer">Open Zhihu draft ↗ <kbd>O</kbd></a>
+</div>
+<p class="muted">Approve Zhihu, WeChat OA, and CSDN. Juejin retry checks the saved draft before any new save.</p>
+<div class="row"><details class="inline-disclosure"><summary>Ask agent…</summary><div class="drawer"><form data-form="change" data-key="bulk"><div><label for="bulk-note">Optional note</label><input id="bulk-note" maxlength="180" placeholder="What should the agent revisit?"></div><button class="btn" type="submit">Send to agent</button></form></div></details><details class="inline-disclosure"><summary>Manual override ▾</summary><div class="drawer"><p><strong>V2EX · Manual only</strong></p><p>Copy the agent’s prepared text, paste it in V2EX, and submit it there.</p>
+    <div class="actions"><button type="button" class="btn" data-action="copy" data-key="bulk">Copy V2EX text</button><a class="btn" href="https://www.v2ex.com/write" target="_blank" rel="noopener noreferrer">Open V2EX editor ↗</a></div>
+    <form class="block" data-form="record" data-key="bulk"><div><label for="bulk-url">Live HTTPS URL after manual publication</label><input type="url" id="bulk-url" name="public_url" placeholder="https://" required></div><button class="btn" type="submit">Record as published</button></form></div></details></div>
+<section class="block"><h3>Platform results</h3><p class="muted">Verified drafts are v3. Existing live posts are v2.</p><ul class="results"><li class="result"><div class="row between"><div class="row"><strong>Zhihu</strong><span class="status amber">Verified draft</span></div><a class="textlink" href="https://zhihu.example/drafts/zh-4821" target="_blank" rel="noopener noreferrer">Open draft ↗</a></div><details><summary>Match · checklist 4/4</summary><dl class="evidence"><div><dt>Saved draft ID</dt><dd><code>zh-4821</code></dd></div><div><dt>Read-back digest matched</dt><dd><code>b81d792c…a620</code> · SHA-256</dd></div><div><dt><code>draft_url</code></dt><dd><a class="textlink" href="https://zhihu.example/drafts/zh-4821" target="_blank" rel="noopener noreferrer">https://zhihu.example/drafts/zh-4821 ↗</a></dd></div><div><dt>Checklist passed 4/4</dt><dd><div class="progress" aria-hidden="true"></div>Title · body · images · saved draft</dd></div></dl></details></li><li class="result"><div class="row between"><div class="row"><strong>WeChat OA</strong><span class="status amber">Draft Box verified</span></div><a class="textlink" href="https://wechat.example/drafts/wx-7319" target="_blank" rel="noopener noreferrer">Open draft ↗</a></div><details><summary>Match · checklist 4/4</summary><dl class="evidence"><div><dt>Saved draft ID</dt><dd><code>wx-7319</code></dd></div><div><dt>Read-back digest matched</dt><dd><code>2f94012e…cdb7</code> · SHA-256</dd></div><div><dt><code>draft_url</code></dt><dd><a class="textlink" href="https://wechat.example/drafts/wx-7319" target="_blank" rel="noopener noreferrer">https://wechat.example/drafts/wx-7319 ↗</a></dd></div><div><dt>Checklist passed 4/4</dt><dd><div class="progress" aria-hidden="true"></div>Title · body · images · saved draft</dd></div></dl></details></li><li class="result"><div class="row between"><div class="row"><strong>CSDN</strong><span class="status amber">Verified draft</span></div><a class="textlink" href="https://csdn.example/drafts/cs-6064" target="_blank" rel="noopener noreferrer">Open draft ↗</a></div><details><summary>Match · checklist 4/4</summary><dl class="evidence"><div><dt>Saved draft ID</dt><dd><code>cs-6064</code></dd></div><div><dt>Read-back digest matched</dt><dd><code>d0bf7a9c…c95d</code> · SHA-256</dd></div><div><dt><code>draft_url</code></dt><dd><a class="textlink" href="https://csdn.example/drafts/cs-6064" target="_blank" rel="noopener noreferrer">https://csdn.example/drafts/cs-6064 ↗</a></dd></div><div><dt>Checklist passed 4/4</dt><dd><div class="progress" aria-hidden="true"></div>Title · body · images · saved draft</dd></div></dl></details></li><li class="result"><div class="row"><strong>Juejin</strong><span class="status red">Unknown</span></div><div class=muted>Save timed out · retry read-back first</div></li><li class="result"><div class="row between"><div class="row"><strong>Zhihu</strong><span class="status green">Published</span></div><a class="textlink" href="https://zhihu.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><details><summary><code>confirmed_public</code></summary><a class="textlink" href="https://zhihu.example/posts/kr-1" target="_blank" rel="noopener noreferrer">https://zhihu.example/posts/kr-1 ↗</a></details></li></ul><details class="inline-disclosure"><summary>6 more platform results</summary><ul class="results"><li class="result"><div class="row"><strong>CNBlogs</strong><span class="status blue">In flight</span></div><div class=muted>Adapting headings and links</div></li><li class="result"><div class="row"><strong>Jianshu</strong><span class="status blue">In flight</span></div><div class=muted>Checking image uploads</div></li><li class="result"><div class="row between"><div class="row"><strong>SegmentFault</strong><span class="status green">Published</span></div><a class="textlink" href="https://segmentfault.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><details><summary><code>confirmed_public</code></summary><a class="textlink" href="https://segmentfault.example/posts/kr-1" target="_blank" rel="noopener noreferrer">https://segmentfault.example/posts/kr-1 ↗</a></details></li><li class="result"><div class="row between"><div class="row"><strong>OSCHINA</strong><span class="status green">Published</span></div><a class="textlink" href="https://oschina.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><details><summary><code>confirmed_public</code></summary><a class="textlink" href="https://oschina.example/posts/kr-1" target="_blank" rel="noopener noreferrer">https://oschina.example/posts/kr-1 ↗</a></details></li><li class="result"><div class="row between"><div class="row"><strong>Bluesky</strong><span class="status green">Published</span></div><a class="textlink" href="https://bluesky.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><details><summary><code>confirmed_public</code></summary><a class="textlink" href="https://bluesky.example/posts/kr-1" target="_blank" rel="noopener noreferrer">https://bluesky.example/posts/kr-1 ↗</a></details></li><li class="result"><div class="row"><strong>V2EX</strong><span class="status gray">Manual only</span></div><div class=muted>Agent copy is ready</div></li></ul></details></section>
+<p class="notice" role="status"></p><section class="block"><h3>Article preview</h3><div class="paper"><h3>What a saved draft actually proves</h3><p>A publishing agent should prove what survived a save. Saving in an editor and reopening the persisted draft are two separate events.</p><h4>Read back the saved draft</h4><p>Open the remote draft by ID and compare the normalized title, body, and asset references with the approved package. If the digests match, the draft is ready for review.</p></div></section><section class="block"><div class="head"><div><h3>Post activity</h3><p class="muted">Collected at 16:40 CST · — unavailable · Follower change is since yesterday.</p></div></div><div class="metrics-list"><div class="metric-row"><div class="row between"><strong>SegmentFault</strong><a class="textlink" href="https://segmentfault.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>2,350</b> views</span><span><b>96</b> likes</span><span><b>5</b> comments</span><span><b>12</b> reposts</span><span>Followers <b>1,832 (+14)</b></span></div></div><div class="metric-row"><div class="row between"><strong>OSCHINA</strong><a class="textlink" href="https://oschina.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>940</b> views</span><span><b>23</b> likes</span><span><b>2</b> comments</span><span><b>4</b> reposts</span><span>Followers <b>—</b></span></div></div><div class="metric-row"><div class="row between"><strong>Bluesky</strong><a class="textlink" href="https://bluesky.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>—</b> views</span><span><b>44</b> likes</span><span><b>7</b> comments</span><span><b>11</b> reposts</span><span>Followers <b>491 (+6)</b></span></div></div><div class="metric-row"><div class="row between"><strong>Zhihu</strong><a class="textlink" href="https://zhihu.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>6,240</b> views</span><span><b>214</b> likes</span><span><b>19</b> comments</span><span><b>—</b> reposts</span><span>Followers <b>9,218 (+38)</b></span></div></div></div><h4 class="block">Unreplied comments</h4><div class="grid history"><article class="compact-comment card" data-scope><div class="row between"><strong>Bluesky · @lin.dev</strong><span class="status amber">Needs reply</span></div>
+    <p>“Does this catch a draft saved in another browser tab?”</p><blockquote class="quote"><strong>Agent draft</strong><br>Yes. We reopen the saved draft and compare its digest with the approved package.</blockquote><div class="actions"><button type="button" class="btn primary" data-action="reply" data-key="bluesky-inspector">Approve reply</button><button type="button" class="btn" data-action="ignore" data-key="bluesky-inspector">Ignore</button><a class="btn" href="https://bluesky.example/threads/kr-thread-1" target="_blank" rel="noopener noreferrer">Open thread ↗</a></div><p class="notice" role="status"></p></article><article class="compact-comment card" data-scope><div class="row between"><strong>Zhihu · 陈然</strong><span class="status amber">Needs reply</span></div>
+    <p>“Read-back timed out. Can I just hit save again?”</p><blockquote class="quote"><strong>Agent draft</strong><br>Check the saved drafts first. If the earlier save is still unaccounted for, keep the attempt marked Unknown.</blockquote><div class="actions"><button type="button" class="btn primary" data-action="reply" data-key="zhihu-inspector">Approve reply</button><button type="button" class="btn" data-action="ignore" data-key="zhihu-inspector">Ignore</button><a class="btn" href="https://zhihu.example/threads/kr-thread-1" target="_blank" rel="noopener noreferrer">Open thread ↗</a></div><p class="notice" role="status"></p></article></div></section></article>
+<article class="card inspector panel" data-canvas="2" data-canvas-group="radar" hidden data-scope><div class="head">
+      <div><div class="label">Selected article · proposal v2</div><h2 tabindex="-1">Measuring developer interest after launch</h2></div></div>
+      <section><h3>Platform results</h3><ul class="results"><li class="result"><div class="row"><strong>SegmentFault</strong><span class="status blue">In flight</span></div><div class=muted>Checking code block rendering</div></li><li class="result"><div class="row between"><div class="row"><strong>CNBlogs</strong><span class="status green">Published</span></div><a class="textlink" href="https://cnblogs.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><details><summary><code>confirmed_public</code></summary><a class="textlink" href="https://cnblogs.example/posts/kr-2" target="_blank" rel="noopener noreferrer">https://cnblogs.example/posts/kr-2 ↗</a></details></li><li class="result"><div class="row between"><div class="row"><strong>WeChat OA</strong><span class="status green">Published</span></div><a class="textlink" href="https://wechat.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><details><summary><code>confirmed_public</code></summary><a class="textlink" href="https://wechat.example/posts/kr-2" target="_blank" rel="noopener noreferrer">https://wechat.example/posts/kr-2 ↗</a></details></li><li class="result"><div class="row between"><div class="row"><strong>Juejin</strong><span class="status green">Published</span></div><a class="textlink" href="https://juejin.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><details><summary><code>confirmed_public</code></summary><a class="textlink" href="https://juejin.example/posts/kr-2" target="_blank" rel="noopener noreferrer">https://juejin.example/posts/kr-2 ↗</a></details></li><li class="result"><div class="row between"><div class="row"><strong>CSDN</strong><span class="status green">Published</span></div><a class="textlink" href="https://csdn.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><details><summary><code>confirmed_public</code></summary><a class="textlink" href="https://csdn.example/posts/kr-2" target="_blank" rel="noopener noreferrer">https://csdn.example/posts/kr-2 ↗</a></details></li></ul></section><p class="notice" role="status"></p><section class="block"><h3>Article preview</h3><div class="paper"><h3>Measuring developer interest after launch</h3><p>Traffic can tell us where a launch was seen. Questions in comments tell us whether readers understand what they could use it for.</p><h4>Start with a seven-day observation window</h4><p>Record views only where the platform exposes them. Keep replies and reposts attached to the original post so you can compare channels without losing the context.</p></div></section><section class="block"><div class="head"><div><h3>Post activity</h3><p class="muted">Collected at 16:40 CST · — unavailable · Follower change is since yesterday.</p></div></div><div class="metrics-list"><div class="metric-row"><div class="row between"><strong>CNBlogs</strong><a class="textlink" href="https://cnblogs.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>1,840</b> views</span><span><b>42</b> likes</span><span><b>3</b> comments</span><span><b>—</b> reposts</span><span>Followers <b>712 (+7)</b></span></div></div><div class="metric-row"><div class="row between"><strong>WeChat OA</strong><a class="textlink" href="https://wechat.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>3,210</b> views</span><span><b>112</b> likes</span><span><b>8</b> comments</span><span><b>31</b> reposts</span><span>Followers <b>4,194 (+15)</b></span></div></div><div class="metric-row"><div class="row between"><strong>Juejin</strong><a class="textlink" href="https://juejin.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>2,690</b> views</span><span><b>81</b> likes</span><span><b>9</b> comments</span><span><b>14</b> reposts</span><span>Followers <b>—</b></span></div></div><div class="metric-row"><div class="row between"><strong>CSDN</strong><a class="textlink" href="https://csdn.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>4,870</b> views</span><span><b>128</b> likes</span><span><b>12</b> comments</span><span><b>—</b> reposts</span><span>Followers <b>2,837 (+21)</b></span></div></div></div><p class="muted">No replies awaiting review.</p></section></article>
+<article class="card inspector panel" data-canvas="3" data-canvas-group="radar" hidden data-scope><div class="head">
+      <div><div class="label">Selected article · proposal v1</div><h2 tabindex="-1">An operator’s guide to draft conflicts</h2></div></div>
+      <section><h3>Platform results</h3><ul class="results"><li class="result"><div class="row"><strong>CSDN</strong><span class="status blue">In flight</span></div><div class=muted>Adapting draft and preserving conflict examples</div></li></ul></section><p class="notice" role="status"></p><section class="block"><h3>Article preview</h3><div class="paper"><h3>An operator’s guide to draft conflicts</h3><p>Two tabs can hold different versions of the same platform draft. An agent needs to read the remote copy before touching it.</p><h4>Preserve both versions</h4><p>Keep the current platform draft and the approved package intact. Compare the differences and ask which version the operator wants to keep.</p></div></section></article>
+</div>
+</div>
+<section id="performance" aria-labelledby="performance-title"><div class="head"><div><h2 id="performance-title">Platform performance</h2><p class="muted">8 live posts · Collected at 16:40 CST · — unavailable · Follower change is since yesterday.</p></div></div><div class="grid"><article class="card"><h3>What a saved draft actually proves</h3><div class="metrics-list"><div class="metric-row"><div class="row between"><strong>SegmentFault</strong><a class="textlink" href="https://segmentfault.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>2,350</b> views</span><span><b>96</b> likes</span><span><b>5</b> comments</span><span><b>12</b> reposts</span><span>Followers <b>1,832 (+14)</b></span></div></div><div class="metric-row"><div class="row between"><strong>OSCHINA</strong><a class="textlink" href="https://oschina.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>940</b> views</span><span><b>23</b> likes</span><span><b>2</b> comments</span><span><b>4</b> reposts</span><span>Followers <b>—</b></span></div></div><div class="metric-row"><div class="row between"><strong>Bluesky</strong><a class="textlink" href="https://bluesky.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>—</b> views</span><span><b>44</b> likes</span><span><b>7</b> comments</span><span><b>11</b> reposts</span><span>Followers <b>491 (+6)</b></span></div></div><div class="metric-row"><div class="row between"><strong>Zhihu</strong><a class="textlink" href="https://zhihu.example/posts/kr-1" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>6,240</b> views</span><span><b>214</b> likes</span><span><b>19</b> comments</span><span><b>—</b> reposts</span><span>Followers <b>9,218 (+38)</b></span></div></div></div></article><article class="card"><h3>Measuring developer interest after launch</h3><div class="metrics-list"><div class="metric-row"><div class="row between"><strong>CNBlogs</strong><a class="textlink" href="https://cnblogs.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>1,840</b> views</span><span><b>42</b> likes</span><span><b>3</b> comments</span><span><b>—</b> reposts</span><span>Followers <b>712 (+7)</b></span></div></div><div class="metric-row"><div class="row between"><strong>WeChat OA</strong><a class="textlink" href="https://wechat.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>3,210</b> views</span><span><b>112</b> likes</span><span><b>8</b> comments</span><span><b>31</b> reposts</span><span>Followers <b>4,194 (+15)</b></span></div></div><div class="metric-row"><div class="row between"><strong>Juejin</strong><a class="textlink" href="https://juejin.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>2,690</b> views</span><span><b>81</b> likes</span><span><b>9</b> comments</span><span><b>14</b> reposts</span><span>Followers <b>—</b></span></div></div><div class="metric-row"><div class="row between"><strong>CSDN</strong><a class="textlink" href="https://csdn.example/posts/kr-2" target="_blank" rel="noopener noreferrer">Open live ↗</a></div><div class="metric-numbers"><span><b>4,870</b> views</span><span><b>128</b> likes</span><span><b>12</b> comments</span><span><b>—</b> reposts</span><span>Followers <b>2,837 (+21)</b></span></div></div></div></article></div></section>
+<section id="credentials" aria-labelledby="credentials-title">
+      <div class="head"><div><h2 id="credentials-title">Credentials</h2><p class="muted">Connection status and last use.</p></div></div>
+      <div class="grid"><article class="card"><h3>Connections</h3><div class="metrics-list history"><div class="metric-row" data-scope><div class="row between"><strong>Zhihu · Browser session</strong><span class="status green">Valid</span></div><p class="muted">Last used · Today, 16:32 CST</p><div class="actions"><button type="button" class="btn" data-action="rotate" data-key="Zhihu">Rotate</button><button type="button" class="btn" data-action="revoke" data-key="Zhihu">Revoke</button></div><p class="notice" role="status"></p></div><div class="metric-row" data-scope><div class="row between"><strong>Bluesky · OAuth</strong><span class="status amber">Expiring</span></div><p class="muted">Last used · Today, 16:40 CST</p><div class="actions"><button type="button" class="btn" data-action="rotate" data-key="Bluesky">Rotate</button><button type="button" class="btn" data-action="revoke" data-key="Bluesky">Revoke</button></div><p class="notice" role="status"></p></div><div class="metric-row" data-scope><div class="row between"><strong>Juejin · Browser session</strong><span class="status red">Failed</span></div><p class="muted">Last used · Today, 16:29 CST</p><div class="actions"><button type="button" class="btn" data-action="rotate" data-key="Juejin">Rotate</button><button type="button" class="btn" data-action="revoke" data-key="Juejin">Revoke</button></div><p class="notice" role="status"></p></div></div></article>
+      <article class="card" data-scope><h3>Add a connection</h3><p class="muted">Choose a sign-in method supported by the platform.</p><div class="actions"><button type="button" class="btn primary" data-action="browser" data-key="credentials">Add via browser login</button><button type="button" class="btn" data-action="oauth" data-key="credentials">Add via OAuth</button></div>
+      <details class="inline-disclosure"><summary>Manual token fallback ▾</summary><div class="drawer"><form data-form="credential"><div><label for="token-fallback">Access token · masked</label><input id="token-fallback" name="token" type="password" autocomplete="off" required></div><button class="btn" type="submit">Connect</button></form></div></details><p class="notice" role="status"></p></article></div></section><footer>Design prototype · Activity, links, and evidence are synthetic. Actions simulate receipts locally.</footer></main><script>
+const messages = {
+  approve: 'Preview: approved the selected draft(s) for agent publication.',
+  hold: 'Preview: placed the selected draft(s) on hold.',
+  retry: 'Preview: queued a read-only check. The attempt stays Unknown until reconciled.',
+  reply: 'Preview: approved the agent’s reply.',
+  ignore: 'Preview: dismissed this reply request.',
+  rotate: 'Preview: opened connection renewal.',
+  revoke: 'Preview: connection revoked.',
+  browser: 'Preview: opened platform sign-in.',
+  oauth: 'Preview: opened the platform’s OAuth consent screen.'
+};
+function notify(control, text) {
+  const scope = control.closest('[data-scope]');
+  const receipt = scope?.querySelector(':scope > .notice');
+  if (receipt) receipt.textContent = text;
+}
+document.addEventListener('click', async (event) => {
+  const action = event.target.closest('[data-action]');
+  if (action) {
+    const { action: kind, key } = action.dataset;
+    if (kind === 'copy') {
+      try {
+        await navigator.clipboard.writeText('What a saved draft actually proves\n\nReopen the saved draft by ID, then compare the normalized title, body, and assets with the approved package.');
+        notify(action, 'Prepared V2EX text copied.');
+      } catch {
+        notify(action, 'Clipboard access is unavailable in this preview.');
+      }
+    } else {
+      notify(action, messages[kind]);
+      if (kind === 'reply' || kind === 'ignore') {
+        const slug = key.split('-')[0];
+        document.querySelectorAll('[data-action="reply"], [data-action="ignore"]').forEach(control => {
+          if (control.dataset.key.split('-')[0] !== slug) return;
+          control.disabled = true;
+          const scope = control.closest('[data-scope]');
+          const status = scope.querySelector('.status');
+          status.className = 'status gray';
+          status.textContent = kind === 'reply' ? 'Reply approved' : 'Ignored';
+          notify(control, messages[kind]);
+        });
+      }
+    }
+  }
+  const filter = event.target.closest('[data-filter]');
+  if (filter) {
+    const next = filter.getAttribute('aria-pressed') === 'true' ? null : filter;
+    document.querySelectorAll('[data-filter]').forEach(chip => chip.setAttribute('aria-pressed', chip === next));
+    document.querySelectorAll('[data-radar]').forEach(card => {
+      card.hidden = !!next && !card.dataset.radar.split(' ').includes(next.dataset.filter);
+    });
+  }
+  const pick = event.target.closest('[data-pick]');
+  if (pick) {
+    const all = document.querySelectorAll('[data-pick-group]');
+    const group = pick.dataset.pickGroup;
+    all.forEach(card => {
+      if (card.dataset.pickGroup === group) card.setAttribute('aria-current', card === pick);
+    });
+    const canvases = document.querySelectorAll('[data-canvas]');
+    let target;
+    canvases.forEach(canvas => {
+      if (canvas.dataset.canvasGroup !== group) return;
+      canvas.hidden = canvas.dataset.canvas !== pick.dataset.pick;
+      if (!canvas.hidden) target = canvas;
+    });
+    if (group === 'queue' || matchMedia('(max-width:760px)').matches) {
+      target?.scrollIntoView({block:'start'});
+    }
+    target?.querySelector('h2')?.focus({preventScroll:true});
+  }
+});
+document.querySelectorAll('[data-form]').forEach(form => form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (form.dataset.form === 'credential') {
+    form.reset();
+    notify(form, 'Preview: connection simulated.');
+    return;
+  }
+  if (form.dataset.form === 'record') {
+    const field = form.querySelector('[name="public_url"]');
+    if (!field.value.startsWith('https://')) {
+      notify(form, 'Enter the live HTTPS URL.');
+      return;
+    }
+  }
+  notify(form, form.dataset.form === 'change' ? 'Preview: sent the change request.' : 'Preview: recorded the manually published HTTPS URL.');
+  form.reset();
+}));
+document.addEventListener('keydown', (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.repeat || document.activeElement?.matches('input,textarea,[contenteditable],select')) return;
+  const map = {a:'approve', h:'hold', r:'retry', o:'open'};
+  const kind = map[event.key.toLowerCase()];
+  if (!kind) return;
+  const canvas = document.querySelector('[data-canvas]:not([hidden])');
+  const inCanvas = kind !== 'retry' || canvas?.querySelector('[data-action="retry"]');
+  const scope = inCanvas && canvas ? canvas : document;
+  const actions = [...scope.querySelectorAll('[data-action="'+kind+'"], [data-shortcut="'+kind+'"]')];
+  const action = actions.find(item => item.getClientRects().length);
+  if (action) { event.preventDefault(); action.click(); }
+});
+</script></body></html>
