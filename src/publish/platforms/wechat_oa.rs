@@ -51,7 +51,7 @@ impl PublisherAdapter for WechatOa {
     }
 }
 
-pub(super) fn render_html(markdown: &str) -> String {
+pub(in crate::publish) fn render_html(markdown: &str) -> String {
     let mut html = String::from(concat!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"></head>",
         "<body style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;",
