@@ -1,7 +1,6 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Row, SqlitePool, sqlite::SqliteRow};
-use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
 pub struct MonitoringStore {
@@ -48,6 +47,7 @@ pub(super) struct PageView {
     pub platform: String,
     #[serde(skip)]
     pub project_id: String,
+    #[sqlx(rename = "stable_slug")]
     pub project_slug: String,
     pub project_name: String,
     pub request_path: String,
@@ -155,13 +155,20 @@ impl MonitoringStore {
                 project_id TEXT NOT NULL, request_path TEXT NOT NULL,
                 PRIMARY KEY (project_id, request_path)
             );
+            CREATE TABLE IF NOT EXISTS monitoring_vercel_projects (
+                project_id TEXT NOT NULL PRIMARY KEY,
+                project_slug TEXT NOT NULL UNIQUE,
+                project_name TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS monitoring_attention_items (
                 id TEXT NOT NULL PRIMARY KEY, platform TEXT NOT NULL, post_url TEXT NOT NULL,
                 kind TEXT NOT NULL CHECK (kind IN ('unreplied_comment', 'failed_publish', 'needs_approval')),
                 summary TEXT NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT
             );
             CREATE INDEX IF NOT EXISTS monitoring_open_attention
-            ON monitoring_attention_items (platform, post_url, kind) WHERE resolved_at IS NULL;",
+            ON monitoring_attention_items (platform, post_url, kind) WHERE resolved_at IS NULL;
+            UPDATE monitoring_post_snapshots SET text_excerpt = NULL WHERE text_excerpt IS NOT NULL;",
         )
         .execute(&mut *tx)
         .await?;
@@ -200,10 +207,10 @@ impl MonitoringStore {
                  (platform, uri, snapshot_date, id, actor_id, handle, product_slug, label, title,
                   text_excerpt, url, published_at, collected_at, views, likes, reposts, replies,
                   quotes, unreplied_comments_count)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (platform, uri, snapshot_date) DO UPDATE SET
                      handle = excluded.handle, product_slug = excluded.product_slug,
-                     label = excluded.label, title = excluded.title, text_excerpt = excluded.text_excerpt,
+                     label = excluded.label, title = excluded.title, text_excerpt = NULL,
                      url = excluded.url, published_at = excluded.published_at, collected_at = excluded.collected_at,
                      views = excluded.views, likes = excluded.likes, reposts = excluded.reposts,
                      replies = excluded.replies, quotes = excluded.quotes,
@@ -219,7 +226,6 @@ impl MonitoringStore {
             .bind(&post.product_slug)
             .bind(&post.label)
             .bind(&post.title)
-            .bind(&post.text_excerpt)
             .bind(&post.url)
             .bind(&post.published_at)
             .bind(&post.collected_at)
@@ -338,13 +344,13 @@ impl MonitoringStore {
     pub(super) async fn track_vercel_paths(
         &self,
         project_id: &str,
-        paths: &[String],
+        paths: &[&str],
     ) -> Result<(), sqlx::Error> {
         if paths.is_empty() {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
-        for path in paths {
+        for &path in paths {
             sqlx::query(
                 "INSERT INTO monitoring_tracked_paths (project_id, request_path) VALUES (?, ?)
                  ON CONFLICT (project_id, request_path) DO NOTHING",
@@ -355,6 +361,63 @@ impl MonitoringStore {
             .await?;
         }
         tx.commit().await
+    }
+
+    pub(super) async fn register_vercel_project(
+        &self,
+        id: &str,
+        name: &str,
+        collected_at: &str,
+    ) -> Result<String, sqlx::Error> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(slug) = sqlx::query_scalar(
+            "UPDATE monitoring_vercel_projects
+             SET project_name = CASE WHEN updated_at <= ? THEN ? ELSE project_name END,
+                 updated_at = max(updated_at, ?)
+             WHERE project_id = ? RETURNING project_slug",
+        )
+        .bind(collected_at)
+        .bind(name)
+        .bind(collected_at)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            tx.commit().await?;
+            return Ok(slug);
+        }
+        let name_slug = name.trim_start_matches(['-', '_', '.']);
+        let base = if name_slug.is_empty() {
+            "vercel"
+        } else {
+            name_slug
+        };
+        let tag = format!("{:x}", Sha256::digest(id.as_bytes()));
+        let mut attempt = 0usize;
+        loop {
+            let suffix = match attempt {
+                0 => String::new(),
+                1 => format!("-{}", &tag[..8]),
+                _ => format!("-{}-{attempt}", &tag[..8]),
+            };
+            let prefix: String = base.chars().take(64 - suffix.len()).collect();
+            let slug = format!("{prefix}{suffix}");
+            let inserted = sqlx::query(
+                "INSERT INTO monitoring_vercel_projects (project_id, project_slug, project_name, updated_at)
+                 VALUES (?, ?, ?, ?) ON CONFLICT (project_slug) DO NOTHING",
+            )
+            .bind(id)
+            .bind(&slug)
+            .bind(name)
+            .bind(collected_at)
+            .execute(&mut *tx)
+            .await?;
+            if inserted.rows_affected() == 1 {
+                tx.commit().await?;
+                return Ok(slug);
+            }
+            attempt += 1;
+        }
     }
 
     pub(super) async fn bluesky_uris(
@@ -411,8 +474,9 @@ impl MonitoringStore {
         .try_map(compared::<Post, PostWow>)
         .fetch_all(&mut *tx)
         .await?;
-        let mut page_views = sqlx::query(
-            "SELECT s.*, b.snapshot_date AS baseline_date, s.pageviews_day - b.pageviews_day AS wow_pageviews_day,
+        let page_views = sqlx::query(
+            "SELECT s.*, coalesce(project.project_slug, s.project_slug) AS stable_slug,
+                    b.snapshot_date AS baseline_date, s.pageviews_day - b.pageviews_day AS wow_pageviews_day,
                     s.visitors_day - b.visitors_day AS wow_visitors_day, s.pageviews_7d - b.pageviews_7d AS wow_pageviews_7d,
                     s.visitors_7d - b.visitors_7d AS wow_visitors_7d
              FROM monitoring_page_view_snapshots s
@@ -420,6 +484,7 @@ impl MonitoringStore {
                  SELECT platform, project_id, request_path, max(snapshot_date) AS snapshot_date
                  FROM monitoring_page_view_snapshots GROUP BY platform, project_id, request_path
              ) latest USING (platform, project_id, request_path, snapshot_date)
+             LEFT JOIN monitoring_vercel_projects project ON project.project_id = s.project_id
              LEFT JOIN monitoring_page_view_snapshots b ON b.platform = s.platform AND b.project_id = s.project_id
                  AND b.request_path = s.request_path AND b.snapshot_date = (
                      SELECT max(snapshot_date) FROM monitoring_page_view_snapshots
@@ -438,7 +503,6 @@ impl MonitoringStore {
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
-        set_vercel_slugs(&mut page_views);
 
         let collected_at = accounts
             .iter()
@@ -454,58 +518,6 @@ impl MonitoringStore {
             page_views,
             attention,
         })
-    }
-}
-
-fn set_vercel_slugs(pages: &mut [Compared<PageView, PageViewWow>]) {
-    let mut projects: BTreeMap<&str, &PageView> = BTreeMap::new();
-    for row in pages.iter() {
-        let page = &row.snapshot;
-        let latest = projects.entry(&page.project_id).or_insert(page);
-        if page.collected_at > latest.collected_at {
-            *latest = page;
-        }
-    }
-    let base_slugs: BTreeMap<String, String> = projects
-        .into_iter()
-        .map(|(id, page)| {
-            let base = page.project_slug.trim_start_matches(['-', '_', '.']);
-            let base = if base.is_empty() { "vercel" } else { base };
-            (id.to_owned(), base.chars().take(64).collect())
-        })
-        .collect();
-    let mut counts = BTreeMap::new();
-    for base in base_slugs.values() {
-        *counts.entry(base.as_str()).or_insert(0usize) += 1;
-    }
-    let mut reserved: BTreeSet<_> = base_slugs.values().cloned().collect();
-    let slugs: BTreeMap<_, _> = base_slugs
-        .iter()
-        .map(|(id, base)| {
-            let slug = if counts[base.as_str()] == 1 {
-                base.clone()
-            } else {
-                let digest = format!("{:x}", Sha256::digest(id.as_bytes()));
-                let tag = &digest[..8];
-                let mut suffix = format!("-{tag}");
-                let mut index = 1;
-                loop {
-                    let prefix: String = base.chars().take(64 - suffix.len()).collect();
-                    let candidate = format!("{prefix}{suffix}");
-                    if reserved.insert(candidate.clone()) {
-                        break candidate;
-                    }
-                    index += 1;
-                    suffix = format!("-{tag}-{index}");
-                }
-            };
-            (id.as_str(), slug)
-        })
-        .collect();
-    for row in pages {
-        row.snapshot
-            .project_slug
-            .clone_from(&slugs[row.snapshot.project_id.as_str()]);
     }
 }
 

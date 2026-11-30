@@ -110,10 +110,7 @@ async fn mock_api(
         "/xrpc/app.bsky.feed.getAuthorFeed" => {
             assert_eq!(query["actor"], DID);
             assert_eq!(query["filter"], "posts_no_replies");
-            let text = format!(
-                "<b>Launch</b>\nme@example.org @other.bsky.social {PASSWORD}\n{}",
-                "字 ".repeat(160)
-            );
+            let text = format!("CUSTOM-HANDLE.example UNPREFIXED_PRIVATE_VALUE {PASSWORD}");
             let own = author(DID, HANDLE);
             let mut feed = vec![
                 json!({"post": {"uri": format!("at://{DID}/app.bsky.feed.post/two"),
@@ -387,7 +384,7 @@ fn exact_keys(value: &Value, keys: &str) {
 }
 
 #[tokio::test]
-async fn bluesky_collects_canonical_posts_and_redacts_text() {
+async fn bluesky_collects_canonical_posts_without_body_text() {
     let (db, store) = fixture().await;
     let id = seed_bluesky(&store).await;
     let mock = Mock::start().await;
@@ -433,11 +430,11 @@ async fn bluesky_collects_canonical_posts_and_redacts_text() {
     assert_eq!(post["unreplied_comments_count"], 1);
     assert_eq!(posts[1]["published_at"], Value::Null);
     assert_eq!(posts[1]["unreplied_comments_count"], Value::Null);
-    let excerpt = post["text_excerpt"].as_str().unwrap();
-    assert!((139..=140).contains(&excerpt.chars().count()));
-    assert!(excerpt.starts_with("[redacted]Launch[redacted]"));
-    assert!(!excerpt.contains(['\n', '@', '<', '>']));
-    assert!(!excerpt.contains(PASSWORD));
+    assert!(
+        posts
+            .iter()
+            .all(|post| post["text_excerpt"].is_null() && post["title"].is_null())
+    );
     let items = array(&value, "attention");
     assert_eq!(items.len(), 1);
     exact_keys(&items[0], "id platform post_url kind summary created_at");
@@ -451,6 +448,8 @@ async fn bluesky_collects_canonical_posts_and_redacts_text() {
     assert!(!exported.contains("PRIVATE THIRD-PARTY FEED TEXT"));
     assert!(!exported.contains("PRIVATE COMMENT TEXT"));
     assert!(!exported.contains("reader.bsky.social"));
+    assert!(!exported.contains("CUSTOM-HANDLE.example"));
+    assert!(!exported.contains("UNPREFIXED_PRIVATE_VALUE"));
     assert_audit_pair(&store, id, "ok").await;
 }
 
@@ -523,7 +522,10 @@ async fn vercel_emits_null_metrics_for_explicitly_tracked_paths_never_returned()
     let (db, store) = fixture().await;
     seed_vercel(&store).await;
     let mock = Mock::start().await;
-    let track = ["/never-seen".to_owned(), "/also-never-seen".to_owned()];
+    let track = [
+        "prj_synthetic=/never-seen".to_owned(),
+        "prj_synthetic=/also-never-seen".to_owned(),
+    ];
     for (date, paths) in [
         ("2026-11-29T10:00:00Z", track.as_slice()),
         ("2026-11-30T10:00:00Z", &[]),
@@ -537,10 +539,10 @@ async fn vercel_emits_null_metrics_for_explicitly_tracked_paths_never_returned()
         assert_eq!(collected.page_views, 4);
         let summary = summary(&db).await;
         let expected_date = at.date().to_string();
-        for path in &track {
+        for path in ["/never-seen", "/also-never-seen"] {
             let tracked = array(&summary, "page_views")
                 .iter()
-                .find(|page| page["request_path"] == *path)
+                .find(|page| page["request_path"] == path)
                 .unwrap();
             assert_eq!(tracked["snapshot_date"], expected_date);
             for field in [
@@ -556,7 +558,7 @@ async fn vercel_emits_null_metrics_for_explicitly_tracked_paths_never_returned()
 }
 
 #[tokio::test]
-async fn vercel_keeps_project_baselines_separate_and_marks_omitted_paths_unknown() {
+async fn tracked_paths_are_project_scoped_and_validation_rejects_other_project_tokens() {
     let (db, store) = fixture().await;
     seed_vercel(&store).await;
     seed_vercel_project(
@@ -567,6 +569,58 @@ async fn vercel_keeps_project_baselines_separate_and_marks_omitted_paths_unknown
     )
     .await;
     let mock = Mock::start().await;
+    let run = async |specs: &[String]| {
+        mock.collector
+            .collect(
+                &db,
+                &store,
+                Platforms::Vercel,
+                parse_time("2026-11-30T10:00:00Z"),
+                specs,
+            )
+            .await
+    };
+    for spec in [
+        "/unscoped",
+        "prj_missing=/unknown",
+        "prj_synthetic=relative",
+        "prj_synthetic=/white space",
+        "prj_synthetic=/line\nbreak",
+    ] {
+        assert!(matches!(run(&[spec.to_owned()]).await, Err(Error::Invalid)));
+    }
+    let safe_path = "prj_secondary=/must-not-persist".to_owned();
+    let secret_path = format!("prj_synthetic=/unsafe/{SECOND_VERCEL_TOKEN}");
+    assert!(matches!(
+        run(&[safe_path, secret_path]).await,
+        Err(Error::Invalid)
+    ));
+    let collected = run(&["prj_synthetic=/only-primary".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(collected.page_views, 5);
+    let result = summary(&db).await;
+    let pages = array(&result, "page_views");
+    let project = pages
+        .iter()
+        .find(|page| page["pageviews_day"] == 4)
+        .unwrap();
+    let tracked: Vec<_> = pages
+        .iter()
+        .filter(|page| page["request_path"] == "/only-primary")
+        .collect();
+    assert_eq!(tracked.len(), 1);
+    assert_eq!(tracked[0]["project_slug"], project["project_slug"]);
+    let exported = result.to_string();
+    assert!(!exported.contains(SECOND_VERCEL_TOKEN));
+    assert!(!exported.contains("must-not-persist"));
+}
+
+#[tokio::test]
+async fn vercel_keeps_project_baselines_separate_and_marks_omitted_paths_unknown() {
+    let (db, store) = fixture().await;
+    seed_vercel(&store).await;
+    let mock = Mock::start().await;
     let run = async |date| {
         mock.collector
             .collect(&db, &store, Platforms::Vercel, parse_time(date), &[])
@@ -574,9 +628,31 @@ async fn vercel_keeps_project_baselines_separate_and_marks_omitted_paths_unknown
             .unwrap();
     };
     run("2026-11-23T10:00:00Z").await;
+    let primary = summary(&db).await;
+    let primary_slug = primary["page_views"][0]["project_slug"].as_str().unwrap();
+    assert_eq!(primary_slug, "kirzner-staging");
+    seed_vercel_project(
+        &store,
+        "prj_secondary",
+        "team_secondary",
+        SECOND_VERCEL_TOKEN,
+    )
+    .await;
+    run("2026-11-23T11:00:00Z").await;
     let previous = summary(&db).await;
-    assert_eq!(array(&previous, "page_views").len(), 4);
-    assert_eq!(previous["page_views"][2]["pageviews_7d"], 8);
+    let previous = array(&previous, "page_views");
+    assert_eq!(previous.len(), 4);
+    let secondary_slug = previous
+        .iter()
+        .map(|page| page["project_slug"].as_str().unwrap())
+        .find(|slug| *slug != primary_slug)
+        .unwrap();
+    assert!(secondary_slug.starts_with("kirzner-staging-"));
+    assert!(
+        previous
+            .iter()
+            .any(|page| page["project_slug"] == primary_slug)
+    );
     mock.metrics.omit_older_path.store(true, Relaxed);
     mock.metrics.views.store(7, Relaxed);
     run("2026-11-30T10:00:00Z").await;
@@ -585,23 +661,21 @@ async fn vercel_keeps_project_baselines_separate_and_marks_omitted_paths_unknown
     assert_eq!(pages.len(), 4);
     for page in pages {
         assert_eq!(page["snapshot_date"], "2026-11-30");
-        assert!(
-            page["project_slug"]
-                .as_str()
-                .unwrap()
-                .starts_with("kirzner-staging-")
-        );
         assert_eq!(page["wow"]["baseline_date"], "2026-11-23");
         assert!(page.get("project_id").is_none());
     }
-    assert_ne!(pages[0]["project_slug"], pages[1]["project_slug"]);
-    assert_eq!(pages[0]["project_slug"], pages[2]["project_slug"]);
-    assert_eq!(pages[1]["project_slug"], pages[3]["project_slug"]);
-    assert_eq!(pages[0]["pageviews_day"], 70);
-    assert_eq!(pages[0]["wow"]["pageviews_day"], 30);
-    assert_eq!(pages[1]["pageviews_day"], 7);
-    assert_eq!(pages[1]["wow"]["pageviews_day"], 3);
-    for older in &pages[2..] {
+    for (slug, current, delta) in [(primary_slug, 7, 3), (secondary_slug, 70, 30)] {
+        let home = pages
+            .iter()
+            .find(|page| page["project_slug"] == slug && page["request_path"] == "/")
+            .unwrap();
+        assert_eq!(home["pageviews_day"], current);
+        assert_eq!(home["wow"]["pageviews_day"], delta);
+    }
+    for older in pages
+        .iter()
+        .filter(|page| page["request_path"] == "/blog/older")
+    {
         assert_eq!(older["request_path"], "/blog/older");
         for field in [
             "pageviews_day",
@@ -641,6 +715,13 @@ async fn bluesky_refreshes_stored_and_confirmed_posts_outside_the_feed() {
             "reference": format!("https://bsky.app/profile/{HANDLE}/post/confirmed"),
             "note": "", "self_prepared": false, "publish_attempt_id": "confirmed-attempt", "recorded_at": 0}]
     })).unwrap());
+    workspace.articles.push(
+        serde_json::from_value(json!({
+            "id": "article", "title": "Workspace title", "tags": [],
+            "source_sha256": "synthetic", "normalized_body_sha256": "synthetic", "assets": []
+        }))
+        .unwrap(),
+    );
     db.commit_workspace(0, &workspace).await.unwrap();
 
     mock.metrics.followers.store(10, Relaxed);
@@ -652,7 +733,7 @@ async fn bluesky_refreshes_stored_and_confirmed_posts_outside_the_feed() {
     let older = posts.iter().find(|post| post["uri"] == POST).unwrap();
     assert_eq!(older["snapshot_date"], "2026-11-30");
     assert_eq!(older["likes"], 10);
-    assert_eq!(older["text_excerpt"], "Refreshed");
+    assert!(older["text_excerpt"].is_null());
     assert_eq!(older["unreplied_comments_count"], 1);
     assert_eq!(older["wow"]["likes"], 5);
     let confirmed = posts
@@ -661,6 +742,8 @@ async fn bluesky_refreshes_stored_and_confirmed_posts_outside_the_feed() {
         .unwrap();
     assert_eq!(confirmed["snapshot_date"], "2026-11-30");
     assert_eq!(confirmed["likes"], 10);
+    assert_eq!(confirmed["title"], "Workspace title");
+    assert!(confirmed["text_excerpt"].is_null());
     assert!(confirmed["wow"].is_null());
 }
 

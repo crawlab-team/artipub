@@ -27,7 +27,7 @@ impl Endpoint {
         target: Target<'_>,
         day: Date,
         total: &mut Collection,
-        track_paths: &[String],
+        track_paths: &[&str],
     ) -> Result<(), Error> {
         let window_day = day
             .checked_sub(Duration::days(1))
@@ -63,6 +63,9 @@ impl Endpoint {
         monitoring
             .track_vercel_paths(&project.id, track_paths)
             .await?;
+        let project_slug = monitoring
+            .register_vercel_project(&project.id, &project.name, &total.collected_at)
+            .await?;
 
         let (daily, weekly) = tokio::try_join!(
             self.analytics(&target, &window_day, &until),
@@ -83,7 +86,7 @@ impl Endpoint {
                 PageView {
                     platform: "vercel".into(),
                     project_id: project.id.clone(),
-                    project_slug: project.name.clone(),
+                    project_slug: project_slug.clone(),
                     project_name: project.name.clone(),
                     request_path: path.clone(),
                     snapshot_date: snapshot_date.clone(),
@@ -130,7 +133,7 @@ impl Endpoint {
 }
 
 pub(super) fn is_request_path(path: &str) -> bool {
-    path.starts_with('/') && !path.chars().any(char::is_control)
+    path.starts_with('/') && !path.chars().any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
 #[derive(Deserialize)]

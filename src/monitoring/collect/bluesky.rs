@@ -5,16 +5,11 @@ use crate::{
     monitoring::store::{Account, Post},
 };
 use percent_encoding::percent_decode_str;
-use regex::Regex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
-};
+use std::collections::{BTreeMap, BTreeSet};
 use time::{Date, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use url::Url;
-use zeroize::Zeroizing;
 
 const POST_COLLECTION: &str = "app.bsky.feed.post";
 
@@ -23,8 +18,7 @@ impl Endpoint {
         &self,
         monitoring: &MonitoringStore,
         verified_handle: &str,
-        password: &str,
-        confirmed_posts: &[String],
+        confirmed_posts: &BTreeMap<String, Option<String>>,
         day: Date,
         total: &mut Collection,
     ) -> Result<(), Error> {
@@ -43,17 +37,17 @@ impl Endpoint {
 
         let snapshot_date = day.to_string();
         let known = monitoring.bluesky_uris(&actor.did, &snapshot_date).await?;
+        let confirmed: BTreeMap<_, _> = confirmed_posts
+            .iter()
+            .filter_map(|(reference, title)| {
+                reference_uri(reference, &actor).map(|uri| (uri, title))
+            })
+            .collect();
         let tracked = known
             .iter()
-            .chain(confirmed_posts)
-            .filter_map(|reference| reference_uri(reference, &actor));
+            .filter_map(|reference| reference_uri(reference, &actor))
+            .chain(confirmed.keys().cloned());
         let candidates = self.bluesky_posts(&actor, tracked).await?;
-        let secret = Zeroizing::new(
-            password
-                .chars()
-                .filter(|ch| !ch.is_whitespace())
-                .collect::<String>(),
-        );
         let collected_at = total.collected_at.clone();
         let account = Account {
             platform: "bluesky".into(),
@@ -82,6 +76,10 @@ impl Endpoint {
                 .and_then(|result| result.unreplied(key, &actor, replies));
             let id = format!("bluesky:{:x}", Sha256::digest(uri.as_bytes()));
             let record = post.as_ref().map(|post| &post.record);
+            let title = confirmed
+                .get(&uri)
+                .and_then(|title| title.as_ref())
+                .cloned();
             posts.push((
                 Post {
                     id,
@@ -91,10 +89,8 @@ impl Endpoint {
                     handle: actor.handle.clone(),
                     product_slug: None,
                     label: None,
-                    title: None,
-                    text_excerpt: record
-                        .and_then(|record| record.text.as_deref())
-                        .and_then(|text| sanitize(text, &secret)),
+                    title,
+                    text_excerpt: None,
                     url,
                     published_at: record
                         .and_then(|record| record.created_at.as_deref())
@@ -174,73 +170,6 @@ fn public_time(value: &str) -> Option<String> {
         .ok()
 }
 
-fn sanitize(text: &str, secret: &str) -> Option<String> {
-    static SENSITIVE_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i)<[^<>]*>|",
-            r"[\p{L}\p{N}_%+!#$&'*/=?^{}|~-]+(?:\s*\.\s*[\p{L}\p{N}_%+!#$&'*/=?^{}|~-]+)*\s*@\s*[\p{L}\p{N}-]+(?:\s*\.\s*[\p{L}\p{N}-]+)*|",
-            r"@\s*[\p{L}\p{N}-]+(?:\s*\.\s*[\p{L}\p{N}-]+)*|",
-            r"\b(?:[a-z0-9-]+\s*\.\s*)+bsky\s*\.\s*social\b|",
-            r"\bd\s*i\s*d\s*:\s*[a-z0-9]+\s*:\s*[a-z0-9._:%-]+|",
-            r"\b(?:(?:[a-z0-9]\s*){4}-\s*){3}(?:[a-z0-9]\s*){3}[a-z0-9]\b|",
-            r"[^\s<>]{24,}",
-        )).expect("fixed excerpt pattern")
-    });
-    static INCOMPLETE_IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)@|\bd\s*i\s*d\s*:|\bbsky\s*\.\s*social\b")
-            .expect("fixed identifier pattern")
-    });
-    // A line break can split a token at any character. Discard the rest of the
-    // excerpt once the token prefix is seen so no continuation is exposed.
-    static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i)\b(?:k\s*z\s*_|g\s*h\s*p\s*_|",
-            r"g\s*i\s*t\s*h\s*u\s*b\s*_\s*p\s*a\s*t\s*_|",
-            r"b\s*e\s*a\s*r\s*e\s*r\s+).*",
-        ))
-        .expect("fixed token pattern")
-    });
-    let plain: String = text.chars().filter(|&ch| {
-        !matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}')
-    }).map(|ch| if ch.is_control() { ' ' } else { ch }).collect();
-    let mut normalized = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    redact_password(&mut normalized, secret);
-    let redacted = TOKEN.replace(&normalized, "[redacted]");
-    let redacted = SENSITIVE_TEXT.replace_all(&redacted, "[redacted]");
-    if INCOMPLETE_IDENTIFIER.is_match(&redacted) {
-        return None;
-    }
-    let excerpt: String = redacted
-        .replace(['<', '>'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(140)
-        .collect();
-    let excerpt = excerpt.trim_end();
-    (!excerpt.is_empty()).then(|| excerpt.to_owned())
-}
-
-fn redact_password(text: &mut String, secret: &str) {
-    if secret.is_empty() {
-        return;
-    }
-    let mut index = Vec::new();
-    let mut compact = Zeroizing::new(String::new());
-    for (start, ch) in text.char_indices().filter(|&(_, ch)| ch != ' ') {
-        compact.push(ch);
-        index.extend(start..start + ch.len_utf8());
-    }
-    let matches: Vec<_> = compact
-        .match_indices(secret)
-        .map(|(start, found)| index[start]..index[start + found.len() - 1] + 1)
-        .collect();
-    for range in matches.into_iter().rev() {
-        text.replace_range(range, "[redacted]");
-    }
-}
-
 #[derive(Deserialize)]
 struct Profile {
     #[serde(flatten)]
@@ -288,7 +217,6 @@ struct FeedPost {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Record {
-    text: Option<String>,
     created_at: Option<String>,
 }
 
@@ -430,54 +358,4 @@ fn post_key<'a>(uri: &'a str, actor: &BlueskyActor) -> Option<&'a str> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".:-_~".contains(&b)))
     .then_some(key)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::sanitize;
-
-    #[test]
-    fn excerpts_redact_sensitive_values_split_by_whitespace() {
-        assert_eq!(
-            sanitize(
-                "Contact first . last \n@ example . org; @ reader \n. bsky . social",
-                ""
-            ),
-            Some("Contact [redacted]; [redacted]".into())
-        );
-        assert_eq!(
-            sanitize(
-                "Password: local \n syn\tthetic app pass word",
-                "localsyntheticapppassword"
-            ),
-            Some("Password: [redacted]".into())
-        );
-        assert_eq!(
-            sanitize("Code abcd-efgh-\nijkl- mnop done", ""),
-            Some("Code [redacted] done".into())
-        );
-        for text in [
-            "Key kz_ mon_ ABC DEF",
-            "Key ghp_\nAB CD",
-            "Key github_ pat_ AB CD",
-            "Key Bearer\nAB CD",
-        ] {
-            assert_eq!(sanitize(text, ""), Some("Key [redacted]".into()));
-        }
-    }
-
-    #[test]
-    fn excerpts_redact_bare_identifiers_and_opaque_secrets() {
-        assert_eq!(
-            sanitize(
-                "Handles foo.bsky.social FOO . BSKY . SOCIAL did:plc:test did:web:example.com abcd-efgh-ijkl-mnop 0123456789abcdefghijklmn.",
-                "",
-            ),
-            Some(
-                "Handles [redacted] [redacted] [redacted] [redacted] [redacted] [redacted]".into()
-            )
-        );
-        assert_eq!(sanitize("Unknown identity did:plc:", ""), None);
-        assert_eq!(sanitize("Incomplete address reader@", ""), None);
-    }
 }

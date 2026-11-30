@@ -37,7 +37,7 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     kirzner campaign check-bluesky-health [url]\n  \
     kirzner campaign run <campaign.md> --use-credential-store \
     [--bluesky-credential <id>] [--github-credential <id>]\n  \
-    kirzner monitoring collect [--platform bluesky|vercel|all] [--track-path <path>]...\n  \
+    kirzner monitoring collect [--platform bluesky|vercel|all] [--track-path <project_id>=<path>]...\n  \
     kirzner credentials <import-env|rotate-kek|list>\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
@@ -368,7 +368,13 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                         _ => return Err(usage().into()),
                     });
                 }
-                "--track-path" => track_paths.push(text(value)?.to_owned()),
+                "--track-path" => {
+                    let spec = text(value)?;
+                    if spec.split_once('=').is_none() {
+                        return Err(usage().into());
+                    }
+                    track_paths.push(spec.to_owned());
+                }
                 _ => return Err(usage().into()),
             }
         }

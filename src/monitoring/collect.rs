@@ -5,12 +5,13 @@ use super::MonitoringStore;
 use crate::{
     BusinessStore,
     campaign::{bounded_body, provider_client},
-    credentials::{self, Error, Payload, Provider, providers::check_status},
+    credentials::{self, Credential, Error, Payload, Provider, providers::check_status},
     publish,
     storage::LOCAL_WORKSPACE_ID,
 };
 use reqwest::{Client, Proxy, RequestBuilder};
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::{BTreeMap, BTreeSet};
 use time::{OffsetDateTime, UtcOffset};
 use url::{Host, Url};
 use zeroize::Zeroizing;
@@ -110,33 +111,13 @@ impl Collector {
         let at = at.to_offset(UtcOffset::UTC);
         let monitoring = business.monitoring_store();
         let credentials_to_use = credentials.list().await?;
-        let usable = |status: &str| matches!(status, "valid" | "expiring");
-        if !track_paths.is_empty()
-            && (platforms.provider("vercel").is_none()
-                || track_paths
-                    .iter()
-                    .any(|path| !vercel::is_request_path(path))
-                || !credentials_to_use
-                    .iter()
-                    .any(|row| row.provider == "vercel" && usable(&row.status)))
-        {
-            return Err(Error::Invalid);
-        }
+        let tracked =
+            validate_tracked_paths(platforms, credentials, &credentials_to_use, track_paths)
+                .await?;
         let confirmed_posts = if matches!(platforms, Platforms::Bluesky | Platforms::All) {
-            business
-                .read_workspace(LOCAL_WORKSPACE_ID)
-                .await
-                .map_err(|_| Error::Database)?
-                .map(|workspace| {
-                    publish::status_filtered(&workspace, None, None, Some("bluesky"))
-                        .into_iter()
-                        .filter(|post| post.state == "confirmed_public")
-                        .filter_map(|post| post.public_url)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+            confirmed_bluesky_posts(business).await?
         } else {
-            Vec::new()
+            BTreeMap::new()
         };
         let mut total = Collection {
             collected_at: format!(
@@ -158,21 +139,17 @@ impl Collector {
             let Some(provider) = platforms.provider(&credential.provider) else {
                 continue;
             };
-            if !usable(&credential.status) {
+            if !usable(&credential) {
                 continue;
             }
             ran = true;
             let result = credentials
                 .use_monitoring(&credential.id, provider, async |payload| match payload {
-                    Payload::Bluesky {
-                        identifier,
-                        password,
-                    } => {
+                    Payload::Bluesky { identifier, .. } => {
                         self.bluesky
                             .collect_bluesky(
                                 &monitoring,
                                 identifier,
-                                password,
                                 &confirmed_posts,
                                 at.date(),
                                 &mut total,
@@ -189,8 +166,11 @@ impl Collector {
                             project_id,
                             team_id: team_id.as_deref(),
                         };
+                        let paths = tracked
+                            .get(project_id.as_str())
+                            .map_or(&[][..], Vec::as_slice);
                         self.vercel
-                            .collect_vercel(&monitoring, target, at.date(), &mut total, track_paths)
+                            .collect_vercel(&monitoring, target, at.date(), &mut total, paths)
                             .await
                     }
                     Payload::GitHub { .. } => Err(Error::Target),
@@ -208,6 +188,101 @@ impl Collector {
         }
         Ok(total)
     }
+}
+
+fn usable(credential: &Credential) -> bool {
+    matches!(credential.status.as_str(), "valid" | "expiring")
+}
+
+async fn validate_tracked_paths<'a>(
+    platforms: Platforms,
+    credentials: &credentials::Store,
+    selected: &[Credential],
+    specs: &'a [String],
+) -> Result<BTreeMap<&'a str, Vec<&'a str>>, Error> {
+    let mut tracked = BTreeMap::<_, Vec<_>>::new();
+    if specs.is_empty() {
+        return Ok(tracked);
+    }
+    if platforms.provider("vercel").is_none() {
+        return Err(Error::Invalid);
+    }
+    for spec in specs {
+        let (project, path) = spec.split_once('=').ok_or(Error::Invalid)?;
+        if project.is_empty() || !vercel::is_request_path(path) {
+            return Err(Error::Invalid);
+        }
+        tracked.entry(project).or_default().push(path);
+    }
+    // Validate the entire submission before persisting paths for any project.
+    let mut enrolled = BTreeSet::new();
+    for row in selected
+        .iter()
+        .filter(|row| row.provider == "vercel" && usable(row))
+    {
+        let project = credentials
+            .use_monitoring(&row.id, Provider::Vercel, async |payload| {
+                let Payload::Vercel {
+                    project_id, token, ..
+                } = payload
+                else {
+                    return Err(Error::Target);
+                };
+                if tracked
+                    .values()
+                    .flatten()
+                    .any(|path| path.contains(token.as_str()))
+                {
+                    return Err(Error::Invalid);
+                }
+                Ok(project_id.clone())
+            })
+            .await?;
+        enrolled.insert(project);
+    }
+    if tracked.keys().any(|project| !enrolled.contains(*project)) {
+        return Err(Error::Invalid);
+    }
+    Ok(tracked)
+}
+
+async fn confirmed_bluesky_posts(
+    business: &BusinessStore,
+) -> Result<BTreeMap<String, Option<String>>, Error> {
+    let mut posts = BTreeMap::new();
+    let Some(workspace) = business
+        .read_workspace(LOCAL_WORKSPACE_ID)
+        .await
+        .map_err(|_| Error::Database)?
+    else {
+        return Ok(posts);
+    };
+    for published in publish::status_filtered(&workspace, None, None, Some("bluesky")) {
+        let Some(url) = published
+            .public_url
+            .filter(|_| published.state == "confirmed_public")
+        else {
+            continue;
+        };
+        let title = if let Some(article_id) = published.article_id {
+            match workspace
+                .articles
+                .iter()
+                .find(|article| article.id == article_id)
+            {
+                Some(article) => Some(article.title.clone()),
+                None => business
+                    .get_article(&article_id)
+                    .await
+                    .map_err(|_| Error::Database)?
+                    .map(|article| article.title),
+            }
+        } else {
+            None
+        };
+        posts.insert(url, title);
+    }
+    Ok(posts)
 }
 
 impl Endpoint {
