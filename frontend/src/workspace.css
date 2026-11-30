@@ -20,3 +20,8 @@
   .task-brief-fallback textarea { min-height: 110px; }
   .preview-panel { padding: 10px; }
 }
+.supervised-draft { margin-top: 1rem; }
+.supervised-draft .row h3 { margin: 0; }
+.draft-history { display: grid; gap: .75rem; padding-left: 1.25rem; }
+.draft-history li { overflow-wrap: anywhere; }
+.draft-history p { margin: .35rem 0; }

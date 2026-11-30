@@ -25,6 +25,22 @@ struct Manifest<'a> {
     assets: &'a [Asset],
 }
 
+#[derive(Serialize)]
+struct SupervisedDraftContract<'a> {
+    platform: &'static str,
+    editor_url: &'static str,
+    proposal_version: u32,
+    package_digest: &'a str,
+    expected_title: &'a str,
+    overwrite_policy: &'static str,
+    lifecycle_states: [&'static str; 4],
+    auto_submit: bool,
+    scheduling_supported: bool,
+    confirmed_public_requires_operator: bool,
+    browser_boundary: &'static str,
+    readback_checks: [&'static str; 4],
+}
+
 pub struct Bundle<'a> {
     article_id: &'a str,
     platform: &'a str,
@@ -35,6 +51,14 @@ pub struct Bundle<'a> {
 
 impl<'a> Bundle<'a> {
     pub fn build(article: &'a Article, adapter: &'a dyn PublisherAdapter) -> Result<Self> {
+        Self::build_for_proposal(article, adapter, None)
+    }
+
+    pub(super) fn build_for_proposal(
+        article: &'a Article,
+        adapter: &'a dyn PublisherAdapter,
+        proposal_version: Option<u32>,
+    ) -> Result<Self> {
         let platform = adapter.id();
         if platform.is_empty()
             || !platform
@@ -86,6 +110,37 @@ impl<'a> Bundle<'a> {
             canonical.extend_from_slice(bytes);
         }
         let digest = sha256(&canonical);
+        if platform == "zhihu" {
+            let contract = SupervisedDraftContract {
+                platform: "zhihu",
+                editor_url: "https://zhuanlan.zhihu.com/write",
+                proposal_version: proposal_version.unwrap_or_default(),
+                package_digest: &digest,
+                expected_title: &manifest.title,
+                overwrite_policy: "refuse_populated_conflict",
+                lifecycle_states: [
+                    "prepared_in_editor",
+                    "verified_draft",
+                    "unknown",
+                    "confirmed_public",
+                ],
+                auto_submit: false,
+                scheduling_supported: false,
+                confirmed_public_requires_operator: true,
+                browser_boundary: "operator_visible_session_no_stealth",
+                readback_checks: [
+                    "saved draft URL or ID is present when available",
+                    "title matches expected_title",
+                    "normalized content digest matches manifest.normalized_body_sha256",
+                    "article is still a draft and is not published",
+                ],
+            };
+            let mut contract_json = serde_json::to_vec_pretty(&contract)?;
+            contract_json.push(b'\n');
+            // package_digest hashes the ordinary package files. The contract is
+            // excluded because including its own digest would be self-referential.
+            files.insert("supervised-draft.json", contract_json);
+        }
         Ok(Self {
             article_id: &record.id,
             platform,
@@ -151,9 +206,23 @@ impl BundleExport<'_> {
         };
         let assets = self.destination.join("assets");
         if !metadata.is_dir()
-            || fs::read_dir(&self.destination)?.count() != 4
+            || fs::read_dir(&self.destination)?.count()
+                != self.bundle.files.len()
+                    - self
+                        .bundle
+                        .files
+                        .keys()
+                        .filter(|path| path.starts_with("assets/"))
+                        .count()
+                    + 1
             || !assets.symlink_metadata()?.is_dir()
-            || fs::read_dir(assets)?.count() != self.bundle.files.len() - 3
+            || fs::read_dir(assets)?.count()
+                != self
+                    .bundle
+                    .files
+                    .keys()
+                    .filter(|path| path.starts_with("assets/"))
+                    .count()
         {
             return Err(conflict());
         }

@@ -3,7 +3,7 @@ import { Button } from '../components/ui/button'
 import { Empty, Field, Form, JsonDetails, Panel, Select, SourceEditor, Sources, Status, text } from '../components/forms'
 import { ProposalFields, proposalFields } from '../components/proposal'
 import { useWorkspace } from '../store'
-import type { Attempt, Brief, Deliverable, OpportunityInput, ProposalInput, Source } from '../types'
+import type { Attempt, Brief, Deliverable, OpportunityInput, ProposalInput, Source, SupervisedDraftEvent } from '../types'
 
 const briefFields: [keyof Omit<Brief, 'materials'>, string][] = [
   ['product', 'Product'], ['customer', 'Target customer'], ['capabilities', 'Verified capabilities'], ['objective', 'Current business objective'],
@@ -134,6 +134,67 @@ function snapshotProposal(attempt: Attempt) {
   return snapshot?.proposal?.content
 }
 
+function SupervisedDraftPanel({ attempt }: { attempt: Attempt }) {
+  const { workspace, save, busy } = useWorkspace()
+  const pkg = attempt.publish_package
+  if (!pkg || pkg.platform !== 'zhihu') return null
+  const history = attempt.supervised_draft_history || []
+  const latest = history.at(-1)
+  const unresolved = latest?.state === 'unknown' && !latest.reconciliation_of
+  const reconciled = latest?.state === 'unknown' && Boolean(latest.reconciliation_of)
+  const publicRecorded = workspace.experiments.some(experiment => experiment.actions.some(action => action.publish_attempt_id === attempt.id))
+  const currentState = publicRecorded ? 'confirmed_public' : reconciled ? 'reconciled' : latest?.state || 'not_prepared'
+  const command = (data: FormData, type: string) => ({
+    type,
+    attempt_id: attempt.id,
+    version: attempt.proposal_version,
+    package_digest: pkg.digest,
+    evidence_kind: String(data.get('evidence_kind') || 'synthetic'),
+  })
+  return <section className="subpanel supervised-draft" aria-label="Supervised Draft Verification">
+    <div className="row"><h3>Supervised Draft Verification</h3><Status tone={currentState === 'verified_draft' || currentState === 'confirmed_public' ? 'good' : currentState === 'unknown' ? 'amber' : ''}>{currentState}</Status></div>
+    <p className="muted">Draft verification never publishes publicly. Use your visible Zhihu session. Manually publishing and recording the live URL is a separate operator action.</p>
+    <p className="technical">Bound to proposal version {attempt.proposal_version} · package digest <code>{pkg.digest}</code></p>
+    {history.length > 0 && <ol className="draft-history">{history.map((event: SupervisedDraftEvent) => <li key={event.id}>
+      <Status tone={event.state === 'verified_draft' ? 'good' : event.state === 'unknown' ? 'amber' : ''}>{event.reconciliation_of ? 'reconciled' : event.state}</Status>
+      <span> v{event.proposal_version} · <code>{event.package_digest}</code> · {event.evidence_kind}</span>
+      {event.overwrite_check && <span> · overwrite check: {event.overwrite_check}</span>}
+      {event.draft_id && <span> · draft ID: {event.draft_id}</span>}
+      {event.draft_url && <span> · <a href={event.draft_url} target="_blank" rel="noreferrer">draft URL ↗</a></span>}
+      {event.note && <p>{event.note}</p>}{event.readback_evidence && <p>Read-back evidence: {event.readback_evidence}</p>}
+    </li>)}</ol>}
+    {!unresolved && <>
+      <details><summary>Record prepared in editor</summary><p className="muted">Confirm the Zhihu editor was empty or already matched this digest. A populated conflict must be recorded as unknown and resolved before continuing.</p>
+        <Form key={`draft-prepare-${workspace.revision}`} submit="Record prepared in editor" busy={busy} onSubmit={data => {
+          const overwriteCheck = text(data, 'overwrite_check')
+          return overwriteCheck === 'populated_conflict'
+            ? save({ ...command(data, 'unknown_draft'), reason: 'populated_conflict: unrelated populated Zhihu draft; stopped without overwriting.' })
+            : save({ ...command(data, 'prepare_draft'), overwrite_check: overwriteCheck, evidence: text(data, 'evidence') })
+        }}>
+          <Select name="overwrite_check" label="Overwrite check" options={[{ value: 'empty', label: 'empty' }, { value: 'matching_digest', label: 'matching_digest' }, { value: 'populated_conflict', label: 'populated_conflict' }]}/>
+          <Select name="evidence_kind" label="Evidence kind" options={[{ value: 'synthetic', label: 'synthetic' }, { value: 'operator_live', label: 'operator_live' }]}/>
+          <Field name="evidence" label="Preparation evidence or note"/>
+        </Form>
+      </details>
+      <details><summary>Verify saved draft by read-back</summary><p className="muted">Check the title and the normalized content digest against the package manifest, confirm the draft identity, and ensure the article remains unpublished. The API records the package digest in its read-back field.</p>
+        <Form key={`draft-verify-${workspace.revision}`} submit="Record verified draft" busy={busy} onSubmit={data => save({ ...command(data, 'verify_draft'), draft_id: text(data, 'draft_id'), draft_url: text(data, 'draft_url') || null, readback_digest: pkg.digest })}>
+          <Field name="draft_id" label="Saved draft ID" short/>
+          <Field name="draft_url" label="Saved draft URL" short required={false}/>
+          <Field name="readback_digest" label="Read-back content digest" value={pkg.digest} short/>
+          <Select name="evidence_kind" label="Evidence kind" options={[{ value: 'synthetic', label: 'synthetic' }, { value: 'operator_live', label: 'operator_live' }]}/>
+        </Form>
+      </details>
+      <details><summary>Record an unknown draft outcome</summary><Form key={`draft-unknown-${workspace.revision}`} submit="Record unknown outcome" busy={busy} onSubmit={data => save({ ...command(data, 'unknown_draft'), reason: text(data, 'reason') })}>
+        <Field name="reason" label="Reason the draft outcome is unknown"/><Select name="evidence_kind" label="Evidence kind" options={[{ value: 'synthetic', label: 'synthetic' }, { value: 'operator_live', label: 'operator_live' }]}/>
+      </Form></details>
+    </>}
+    {unresolved && <details open><summary>Reconcile unknown draft outcome</summary><Form key={`draft-reconcile-${workspace.revision}`} submit="Reconcile draft outcome" busy={busy} onSubmit={data => save({ type: 'reconcile_draft', attempt_id: attempt.id, note: text(data, 'note'), readback_evidence: text(data, 'readback_evidence'), evidence_kind: text(data, 'evidence_kind') })}>
+      <Field name="note" label="Reconciliation note"/><Field name="readback_evidence" label="Read-back evidence"/>
+      <Select name="evidence_kind" label="Evidence kind" options={[{ value: 'synthetic', label: 'synthetic' }, { value: 'operator_live', label: 'operator_live' }]}/>
+    </Form></details>}
+  </section>
+}
+
 function PreviewMaterial({ attempt, deliverable }: { attempt: Attempt; deliverable: Deliverable }) {
   const criteria = snapshotProposal(attempt)
   const path = localFilePath(deliverable.reference)
@@ -182,6 +243,7 @@ export function AttemptCard({ attempt, embedded = false }: { attempt: Attempt; e
     {copyMessage && <p role="status" className="muted">{copyMessage}</p>}
     <label className="field task-brief-fallback"><span>Task brief text · selectable copy fallback</span><textarea aria-label="Task brief text" readOnly value={attempt.brief_markdown} rows={8}/></label>
     {proposal && <div className="finding acceptance-criteria"><h3>Original acceptance criteria · proposal v{attempt.proposal_version}</h3><p><strong>Expected deliverables:</strong> {proposal.expected_deliverables}</p><p><strong>Resource limits:</strong> {proposal.resource_limits}</p><p><strong>Preparation scope:</strong> {proposal.authorization_scope}</p></div>}
+    <SupervisedDraftPanel attempt={attempt}/>
     {attempt.kind === 'research' && <p className="muted">Research returns may include an unapproved experiment_draft and a business brief_suggestion. State what is evidence, what is inference, and what remains unknown.</p>}
     <TaskReturnPaste attempt={attempt}/>
     <details open={attempt.returns.length === 0}><summary>Enter a return using the full form</summary><ReturnEditor attempt={attempt}/></details>

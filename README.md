@@ -73,7 +73,9 @@ cargo run --locked -- publish package --experiment experiment-1 --version 1 \
 ```
 
 Each package has a deterministic `<article-id>/<platform>/` directory with
-`manifest.json`, `article.md`, `assets/`, and `checklist.md`. For local images,
+`manifest.json`, `article.md`, `assets/`, and `checklist.md`. Zhihu packages
+also include `supervised-draft.json` with the operator-controlled draft
+verification contract. For local images,
 the checklist gives their upload order and reminds you to replace each relative
 `assets/...` link in `article.md` with the URL returned by the platform's image
 uploader. After publishing, use the package digest printed by `publish package`

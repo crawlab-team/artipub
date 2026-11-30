@@ -961,6 +961,12 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
         let second = fixture.dir.0.join("second");
         let repeated = stdout(package(&second));
         assert!(repeated.starts_with(&format!("{attempt_id} {digest} ")));
+        if platform == "zhihu" {
+            assert_eq!(
+                fs::read(bundle.join("supervised-draft.json")).unwrap(),
+                fs::read(second.join(&relative).join("supervised-draft.json")).unwrap()
+            );
+        }
         for path in [
             "manifest.json",
             "article.md",
@@ -1026,6 +1032,63 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
             checklist.contains("Replace each relative `assets/...` image link in `article.md`")
         );
         assert!(checklist.contains("`kirzner publish record`"));
+        if platform == "zhihu" {
+            let contract: Value =
+                serde_json::from_slice(&fs::read(bundle.join("supervised-draft.json")).unwrap())
+                    .unwrap();
+            assert_eq!(contract["platform"], "zhihu");
+            assert_eq!(contract["editor_url"], creator);
+            assert_eq!(contract["proposal_version"], 1);
+            assert_eq!(contract["expected_title"], "发布示例");
+            assert_eq!(contract["package_digest"], digest);
+            assert_eq!(contract["overwrite_policy"], "refuse_populated_conflict");
+            assert_eq!(
+                contract["lifecycle_states"],
+                serde_json::json!([
+                    "prepared_in_editor",
+                    "verified_draft",
+                    "unknown",
+                    "confirmed_public"
+                ])
+            );
+            assert_eq!(contract["auto_submit"], false);
+            assert_eq!(contract["scheduling_supported"], false);
+            assert_eq!(contract["confirmed_public_requires_operator"], true);
+            assert_eq!(
+                contract["browser_boundary"],
+                "operator_visible_session_no_stealth"
+            );
+            for check in [
+                "saved draft URL or ID is present when available",
+                "title matches expected_title",
+                "normalized content digest matches manifest.normalized_body_sha256",
+                "article is still a draft and is not published",
+            ] {
+                assert!(
+                    contract["readback_checks"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|value| value == check)
+                );
+            }
+            for step in [
+                "existing populated draft",
+                "populated_conflict",
+                "kirzner publish prepare",
+                "prepared_in_editor",
+                "kirzner publish verify-draft",
+                "verified_draft",
+                "kirzner publish unknown",
+                "confirmed_public",
+                "manually publish",
+            ] {
+                assert!(
+                    checklist.contains(step),
+                    "Missing Zhihu checklist step: {step}"
+                );
+            }
+        }
         for (index, path, bytes) in [
             (0, "assets/001-cover.jpg", b"cover"),
             (1, "assets/002-z.png", b"first"),
@@ -1051,6 +1114,64 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
         assert_eq!(action.reference, url);
         assert_eq!(action.publish_attempt_id.as_deref(), Some(attempt_id));
     }
+}
+
+#[tokio::test]
+async fn zhihu_package_prepares_verifies_then_records_publication_separately() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    let article = source(&fixture.dir.0, "---\ntitle: Zhihu draft\n---\nDraft body\n");
+    let package_output = stdout(fixture.package_for(
+        "zhihu",
+        "1",
+        article.as_os_str(),
+        &fixture.dir.0.join("out"),
+    ));
+    let mut fields = package_output.split_whitespace();
+    let attempt_id = fields.next().unwrap();
+    let digest = fields.next().unwrap();
+    assert!(
+        fixture
+            .prepare_draft(attempt_id, "1", digest)
+            .status
+            .success()
+    );
+    assert!(
+        fixture
+            .verify_draft(attempt_id, "1", digest)
+            .status
+            .success()
+    );
+    let before_publication = fixture.store.load_workspace("local").await.unwrap();
+    assert_eq!(before_publication.experiments[0].actions.len(), 0);
+    assert_eq!(
+        before_publication.attempts[0]
+            .supervised_draft_history
+            .len(),
+        2
+    );
+    assert_eq!(
+        before_publication.attempts[0].supervised_draft_history[1].state,
+        kirzner::model::SupervisedDraftState::VerifiedDraft
+    );
+    let live_url = "https://zhuanlan.zhihu.com/p/synthetic-article";
+    assert_eq!(
+        stdout(fixture.record("1", digest, live_url)),
+        format!("action-1 {live_url}\n")
+    );
+    let after_publication = fixture.store.load_workspace("local").await.unwrap();
+    assert_eq!(after_publication.experiments[0].actions.len(), 1);
+    assert_eq!(
+        after_publication.experiments[0].actions[0]
+            .publish_attempt_id
+            .as_deref(),
+        Some(attempt_id)
+    );
+    assert_eq!(
+        after_publication.attempts[0].supervised_draft_history.len(),
+        2,
+        "Public confirmation remains a separate operator action"
+    );
 }
 
 #[tokio::test]
