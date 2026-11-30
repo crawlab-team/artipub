@@ -1,4 +1,4 @@
-use kirzner::{AppState, BusinessStore, campaign, publish, router};
+use kirzner::{AppState, BusinessStore, campaign, model::*, publish, router};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
@@ -13,6 +13,16 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --out <dir>\n  \
     kirzner publish record --experiment <id> --version <n> --package-digest <sha256> \
     --url <https-url>\n  kirzner campaign <plan|status|approve|run> <campaign.md>\n  \
+    kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> \
+    --overwrite-check <empty|matching_digest> --evidence-kind <synthetic|operator_live> \
+    --evidence <text>\n  \
+    kirzner publish verify-draft --attempt <id> --version <n> --package-digest <sha256> \
+    --draft-id <id> --draft-url <https-url> --readback-digest <sha256> \
+    --evidence-kind <synthetic|operator_live>\n  \
+    kirzner publish unknown --attempt <id> --version <n> --package-digest <sha256> \
+    --evidence-kind <synthetic|operator_live> --reason <text>\n  \
+    kirzner publish reconcile-draft --attempt <id> --evidence-kind <synthetic|operator_live> \
+    --note <text> --readback-evidence <text>\n  \
     kirzner campaign reconcile <campaign.md> <item> --absent\n  \
     kirzner campaign check-bluesky-health [url]";
 
@@ -25,6 +35,15 @@ enum Cli<'a> {
         digest: &'a str,
         url: &'a str,
     },
+    Draft(Command),
+}
+
+fn evidence_kind(value: &str) -> io::Result<DraftEvidenceKind> {
+    match value {
+        "synthetic" => Ok(DraftEvidenceKind::Synthetic),
+        "operator_live" => Ok(DraftEvidenceKind::OperatorLive),
+        _ => Err(usage()),
+    }
 }
 
 fn usage() -> io::Error {
@@ -45,6 +64,29 @@ fn flags<'a>(args: &'a [OsString], expected: &[&str]) -> io::Result<BTreeMap<&'a
         if !expected.contains(&key) || found.insert(key, pair[1].as_os_str()).is_some() {
             return Err(usage());
         }
+    }
+    Ok(found)
+}
+
+fn flags_optional<'a>(
+    args: &'a [OsString],
+    required: &[&str],
+    optional: &[&str],
+) -> io::Result<BTreeMap<&'a str, &'a OsStr>> {
+    if args.len() % 2 != 0 {
+        return Err(usage());
+    }
+    let mut found = BTreeMap::new();
+    for pair in args.chunks_exact(2) {
+        let key = text(&pair[0])?;
+        if (!required.contains(&key) && !optional.contains(&key))
+            || found.insert(key, pair[1].as_os_str()).is_some()
+        {
+            return Err(usage());
+        }
+    }
+    if required.iter().any(|key| !found.contains_key(key)) {
+        return Err(usage());
     }
     Ok(found)
 }
@@ -86,6 +128,95 @@ fn parse_cli(args: &[OsString]) -> io::Result<Option<Cli<'_>>> {
                 url: text(args["--url"])?,
             }))
         }
+        [noun, verb, args @ ..] if noun == "publish" && verb == "prepare" => {
+            let args = flags(
+                args,
+                &[
+                    "--attempt",
+                    "--version",
+                    "--package-digest",
+                    "--overwrite-check",
+                    "--evidence-kind",
+                    "--evidence",
+                ],
+            )?;
+            let overwrite_check = match text(args["--overwrite-check"])? {
+                "empty" => OverwriteCheck::Empty,
+                "matching_digest" => OverwriteCheck::MatchingDigest,
+                "populated_conflict" => OverwriteCheck::PopulatedConflict,
+                _ => return Err(usage()),
+            };
+            Ok(Some(Cli::Draft(Command::PrepareDraft {
+                attempt_id: text(args["--attempt"])?.into(),
+                version: text(args["--version"])?.parse().map_err(|_| usage())?,
+                package_digest: text(args["--package-digest"])?.into(),
+                evidence_kind: evidence_kind(text(args["--evidence-kind"])?)?,
+                overwrite_check,
+                evidence: text(args["--evidence"])?.into(),
+            })))
+        }
+        [noun, verb, args @ ..] if noun == "publish" && verb == "verify-draft" => {
+            let args = flags_optional(
+                args,
+                &[
+                    "--attempt",
+                    "--version",
+                    "--package-digest",
+                    "--draft-id",
+                    "--readback-digest",
+                    "--evidence-kind",
+                ],
+                &["--draft-url"],
+            )?;
+            Ok(Some(Cli::Draft(Command::VerifyDraft {
+                attempt_id: text(args["--attempt"])?.into(),
+                version: text(args["--version"])?.parse().map_err(|_| usage())?,
+                package_digest: text(args["--package-digest"])?.into(),
+                draft_id: text(args["--draft-id"])?.into(),
+                draft_url: args
+                    .get("--draft-url")
+                    .map(|value| text(value).map(str::to_owned))
+                    .transpose()?,
+                readback_digest: text(args["--readback-digest"])?.into(),
+                evidence_kind: evidence_kind(text(args["--evidence-kind"])?)?,
+            })))
+        }
+        [noun, verb, args @ ..] if noun == "publish" && verb == "unknown" => {
+            let args = flags(
+                args,
+                &[
+                    "--attempt",
+                    "--version",
+                    "--package-digest",
+                    "--evidence-kind",
+                    "--reason",
+                ],
+            )?;
+            Ok(Some(Cli::Draft(Command::UnknownDraft {
+                attempt_id: text(args["--attempt"])?.into(),
+                version: text(args["--version"])?.parse().map_err(|_| usage())?,
+                package_digest: text(args["--package-digest"])?.into(),
+                evidence_kind: evidence_kind(text(args["--evidence-kind"])?)?,
+                reason: text(args["--reason"])?.into(),
+            })))
+        }
+        [noun, verb, args @ ..] if noun == "publish" && verb == "reconcile-draft" => {
+            let args = flags(
+                args,
+                &[
+                    "--attempt",
+                    "--evidence-kind",
+                    "--note",
+                    "--readback-evidence",
+                ],
+            )?;
+            Ok(Some(Cli::Draft(Command::ReconcileDraft {
+                attempt_id: text(args["--attempt"])?.into(),
+                evidence_kind: evidence_kind(text(args["--evidence-kind"])?)?,
+                note: text(args["--note"])?.into(),
+                readback_evidence: text(args["--readback-evidence"])?.into(),
+            })))
+        }
         _ => Err(usage()),
     }
 }
@@ -115,6 +246,7 @@ impl Cli<'_> {
                 let action = publish::record(store, experiment_id, version, digest, url).await?;
                 println!("{} {}", action.id, action.reference);
             }
+            Self::Draft(command) => publish::transition_draft(store, command).await?,
         }
         Ok(())
     }

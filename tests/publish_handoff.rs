@@ -283,6 +283,80 @@ impl Fixture {
         ];
         self.cli(&args.map(OsStr::new))
     }
+
+    fn prepare_draft(&self, attempt: &str, version: &str, digest: &str) -> Output {
+        let args = [
+            "publish",
+            "prepare",
+            "--attempt",
+            attempt,
+            "--version",
+            version,
+            "--package-digest",
+            digest,
+            "--overwrite-check",
+            "empty",
+            "--evidence-kind",
+            "synthetic",
+            "--evidence",
+            "Synthetic visible-editor fixture",
+        ];
+        self.cli(&args.map(OsStr::new))
+    }
+
+    fn verify_draft(&self, attempt: &str, version: &str, digest: &str) -> Output {
+        let args = [
+            "publish",
+            "verify-draft",
+            "--attempt",
+            attempt,
+            "--version",
+            version,
+            "--package-digest",
+            digest,
+            "--draft-id",
+            "draft-synthetic-1",
+            "--readback-digest",
+            digest,
+            "--evidence-kind",
+            "synthetic",
+        ];
+        self.cli(&args.map(OsStr::new))
+    }
+
+    fn unknown_draft(&self, attempt: &str, version: &str, digest: &str) -> Output {
+        let args = [
+            "publish",
+            "unknown",
+            "--attempt",
+            attempt,
+            "--version",
+            version,
+            "--package-digest",
+            digest,
+            "--evidence-kind",
+            "synthetic",
+            "--reason",
+            "Synthetic ambiguous save result",
+        ];
+        self.cli(&args.map(OsStr::new))
+    }
+
+    fn reconcile_draft(&self, attempt: &str) -> Output {
+        let args = [
+            "publish",
+            "reconcile-draft",
+            "--attempt",
+            attempt,
+            "--evidence-kind",
+            "synthetic",
+            "--note",
+            "Synthetic operator reconciled the outcome",
+            "--readback-evidence",
+            "Read-back matched the prepared package digest",
+        ];
+        self.cli(&args.map(OsStr::new))
+    }
 }
 
 fn proposal(action: &str) -> ProposalInput {
@@ -421,6 +495,122 @@ async fn cli_packages_only_approved_current_versions_and_records_matching_urls()
     assert_eq!(action.publish_attempt_id.as_deref(), Some(attempt_id));
     assert!(action.note.contains(digest));
     assert!(workspace.experiments[0].observations.is_empty());
+}
+
+#[tokio::test]
+async fn supervised_draft_lifecycle_is_append_only_and_never_records_publication() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    let source = source(&fixture.dir.0, "---\ntitle: Draft\n---\nSynthetic body\n");
+    let output = fixture.package("1", source.as_os_str(), &fixture.dir.0.join("out"));
+    let mut fields = stdout(output)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let digest = fields.remove(1);
+    let attempt_id = fields.remove(0);
+
+    stdout(fixture.prepare_draft(&attempt_id, "1", &digest));
+    let prepared = fixture.store.load_workspace("local").await.unwrap();
+    assert!(prepared.experiments[0].actions.is_empty());
+    assert_eq!(prepared.attempts[0].supervised_draft_history.len(), 1);
+    assert_eq!(
+        prepared.attempts[0].supervised_draft_history[0].state,
+        kirzner::model::SupervisedDraftState::PreparedInEditor
+    );
+    stdout(fixture.verify_draft(&attempt_id, "1", &digest));
+    assert!(
+        fixture
+            .verify_draft(&attempt_id, "1", &digest)
+            .status
+            .success()
+    );
+    let verified = fixture.store.load_workspace("local").await.unwrap();
+    assert_eq!(verified.attempts[0].supervised_draft_history.len(), 2);
+    assert!(verified.experiments[0].actions.is_empty());
+    assert_eq!(
+        verified.attempts[0].supervised_draft_history[1]
+            .draft_id
+            .as_deref(),
+        Some("draft-synthetic-1")
+    );
+    assert_eq!(
+        verified.attempts[0].supervised_draft_history[1]
+            .readback_evidence
+            .as_deref(),
+        Some(digest.as_str())
+    );
+
+    let mut legacy = serde_json::to_value(&verified).unwrap();
+    legacy["attempts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("supervised_draft_history");
+    let legacy: kirzner::model::Workspace = serde_json::from_value(legacy).unwrap();
+    assert!(legacy.attempts[0].supervised_draft_history.is_empty());
+
+    let url = "https://example.com/published-draft";
+    stdout(fixture.record("1", &digest, url));
+    let published = fixture.store.load_workspace("local").await.unwrap();
+    assert_eq!(published.attempts[0].supervised_draft_history.len(), 2);
+    assert_eq!(published.experiments[0].actions.len(), 1);
+    assert_eq!(published.experiments[0].actions[0].reference, url);
+}
+
+#[tokio::test]
+async fn supervised_draft_refusal_version_binding_and_unknown_reconciliation() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    let source = source(&fixture.dir.0, "---\ntitle: Draft\n---\nSynthetic body\n");
+    let output = fixture.package("1", source.as_os_str(), &fixture.dir.0.join("out"));
+    let fields = stdout(output)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let attempt_id = &fields[0];
+    let digest = &fields[1];
+
+    let before = fixture.store.load_workspace("local").await.unwrap();
+    let mut refused = before.clone();
+    let result = marketing::apply(
+        &mut refused,
+        Command::PrepareDraft {
+            attempt_id: attempt_id.clone(),
+            version: 1,
+            package_digest: digest.clone(),
+            evidence_kind: kirzner::model::DraftEvidenceKind::Synthetic,
+            overwrite_check: kirzner::model::OverwriteCheck::PopulatedConflict,
+            evidence: "Synthetic conflicting editor content".into(),
+        },
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Refusing to overwrite")
+    );
+    assert_eq!(refused, before);
+
+    stdout(fixture.prepare_draft(attempt_id, "1", digest));
+    stdout(fixture.unknown_draft(attempt_id, "1", digest));
+    let blocked = fixture.prepare_draft(attempt_id, "1", digest);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("Reconcile the unknown"));
+    stdout(fixture.reconcile_draft(attempt_id));
+    stdout(fixture.prepare_draft(attempt_id, "1", digest));
+
+    fixture
+        .apply(Command::ReviseProposal {
+            experiment_id: "experiment-1".into(),
+            proposal: proposal("Revised after draft preparation"),
+        })
+        .await;
+    fixture.decide(2, true).await;
+    let invalidated = fixture.verify_draft(attempt_id, "1", digest);
+    assert!(!invalidated.status.success());
+    let workspace = fixture.store.load_workspace("local").await.unwrap();
+    assert_eq!(workspace.attempts[0].supervised_draft_history.len(), 4);
+    assert!(workspace.experiments[0].actions.is_empty());
 }
 
 #[tokio::test]

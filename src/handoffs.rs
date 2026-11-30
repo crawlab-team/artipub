@@ -95,6 +95,7 @@ fn make(
         reviews: vec![],
         reconciliations: vec![],
         publish_package: None,
+        supervised_draft_history: vec![],
         created_at: now(),
     }
 }

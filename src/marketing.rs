@@ -123,6 +123,72 @@ pub fn authorized(experiment: &Experiment, version: u32) -> Result<()> {
     Ok(())
 }
 
+fn current_draft_attempt(
+    workspace: &Workspace,
+    attempt_id: &str,
+    version: u32,
+    digest: &str,
+) -> Result<usize> {
+    let (index, attempt) = workspace
+        .attempts
+        .iter()
+        .enumerate()
+        .find(|(_, attempt)| attempt.id == attempt_id)
+        .ok_or_else(|| BusinessError::NotFound("Publication attempt not found".into()))?;
+    if attempt.kind != "publish_package"
+        || attempt.proposal_version != Some(version)
+        || attempt
+            .publish_package
+            .as_ref()
+            .is_none_or(|package| package.digest != digest)
+    {
+        return Err(BusinessError::Conflict(
+            "Attempt, proposal version, and package digest do not match".into(),
+        ));
+    }
+    let experiment_id = attempt
+        .experiment_id
+        .as_deref()
+        .ok_or_else(|| BusinessError::Invalid("Package attempt has no experiment".into()))?;
+    let experiment = workspace
+        .experiments
+        .iter()
+        .find(|experiment| experiment.id == experiment_id)
+        .ok_or_else(|| BusinessError::NotFound("Experiment not found".into()))?;
+    authorized(experiment, version)?;
+    if attempt
+        .supervised_draft_history
+        .last()
+        .is_some_and(|event| {
+            event.state == SupervisedDraftState::Unknown && event.reconciliation_of.is_none()
+        })
+    {
+        return Err(BusinessError::Conflict(
+            "Reconcile the unknown draft outcome before retrying".into(),
+        ));
+    }
+    Ok(index)
+}
+
+fn append_draft_event(attempt: &mut Attempt, mut event: SupervisedDraftEvent) -> bool {
+    if attempt
+        .supervised_draft_history
+        .last()
+        .is_some_and(|existing| {
+            let mut candidate = (*existing).clone();
+            candidate.id.clear();
+            candidate.recorded_at = 0;
+            candidate == event
+        })
+    {
+        return false;
+    }
+    event.id = next_id("draft-event", attempt.supervised_draft_history.len());
+    event.recorded_at = now();
+    attempt.supervised_draft_history.push(event);
+    true
+}
+
 pub(crate) fn authorized_preparation<'a>(
     workspace: &'a Workspace,
     experiment_id: &str,
@@ -674,6 +740,250 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                 evidence,
                 recorded_at: now(),
             });
+        }
+        Command::PrepareDraft {
+            attempt_id,
+            version,
+            package_digest,
+            evidence_kind,
+            overwrite_check,
+            evidence,
+        } => {
+            required(&evidence, "editor preparation evidence")?;
+            if overwrite_check == OverwriteCheck::PopulatedConflict {
+                return Err(BusinessError::Conflict(
+                    "Refusing to overwrite populated editor content with a different digest".into(),
+                ));
+            }
+            if !crate::publish::is_digest(&package_digest) {
+                return Err(BusinessError::Invalid(
+                    "Package digest must be a lowercase SHA-256 hex string".into(),
+                ));
+            }
+            let index = current_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
+            let attempt = &mut workspace.attempts[index];
+            let latest = attempt.supervised_draft_history.last();
+            if latest.is_some_and(|event| {
+                event.state == SupervisedDraftState::VerifiedDraft
+                    && event.proposal_version == version
+                    && event.package_digest == package_digest
+            }) {
+                return Err(BusinessError::Conflict(
+                    "The package already has a verified draft".into(),
+                ));
+            }
+            let changed = append_draft_event(
+                attempt,
+                SupervisedDraftEvent {
+                    id: String::new(),
+                    state: SupervisedDraftState::PreparedInEditor,
+                    recorded_at: 0,
+                    proposal_version: version,
+                    package_digest: package_digest.clone(),
+                    draft_id: None,
+                    draft_url: None,
+                    evidence_kind,
+                    overwrite_check: Some(overwrite_check),
+                    reconciliation_note: Some(evidence),
+                    readback_evidence: None,
+                    reconciliation_of: None,
+                },
+            );
+            if !changed {
+                return Ok(unchanged());
+            }
+        }
+        Command::VerifyDraft {
+            attempt_id,
+            version,
+            package_digest,
+            draft_id,
+            draft_url,
+            readback_digest,
+            evidence_kind,
+        } => {
+            required(&draft_id, "remote draft ID")?;
+            if !crate::publish::is_digest(&package_digest) || readback_digest != package_digest {
+                return Err(BusinessError::Conflict(
+                    "Read-back digest does not match the prepared package".into(),
+                ));
+            }
+            if let Some(url) = &draft_url
+                && !crate::publish::https_url(url)
+            {
+                return Err(BusinessError::Invalid(
+                    "Draft URL must be an absolute HTTPS URL".into(),
+                ));
+            }
+            let index = current_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
+            let attempt = &mut workspace.attempts[index];
+            if attempt
+                .supervised_draft_history
+                .last()
+                .is_some_and(|event| {
+                    event.state == SupervisedDraftState::VerifiedDraft
+                        && event.proposal_version == version
+                        && event.package_digest == package_digest
+                        && event.draft_id.as_deref() == Some(draft_id.as_str())
+                        && event.draft_url == draft_url
+                        && event.readback_evidence.as_deref() == Some(readback_digest.as_str())
+                        && event.evidence_kind == evidence_kind
+                })
+            {
+                return Ok(unchanged());
+            }
+            if !attempt
+                .supervised_draft_history
+                .last()
+                .is_some_and(|event| {
+                    event.state == SupervisedDraftState::PreparedInEditor
+                        && event.proposal_version == version
+                        && event.package_digest == package_digest
+                })
+            {
+                return Err(BusinessError::Conflict(
+                    "Record matching editor preparation before draft read-back".into(),
+                ));
+            }
+            let changed = append_draft_event(
+                attempt,
+                SupervisedDraftEvent {
+                    id: String::new(),
+                    state: SupervisedDraftState::VerifiedDraft,
+                    recorded_at: 0,
+                    proposal_version: version,
+                    package_digest,
+                    draft_id: Some(draft_id),
+                    draft_url,
+                    evidence_kind,
+                    overwrite_check: None,
+                    reconciliation_note: None,
+                    readback_evidence: Some(readback_digest),
+                    reconciliation_of: None,
+                },
+            );
+            if !changed {
+                return Ok(unchanged());
+            }
+        }
+        Command::UnknownDraft {
+            attempt_id,
+            version,
+            package_digest,
+            evidence_kind,
+            reason,
+        } => {
+            required(&reason, "unknown outcome reason")?;
+            if !crate::publish::is_digest(&package_digest) {
+                return Err(BusinessError::Invalid(
+                    "Package digest must be a lowercase SHA-256 hex string".into(),
+                ));
+            }
+            if workspace
+                .attempts
+                .iter()
+                .find(|attempt| attempt.id == attempt_id)
+                .and_then(|attempt| attempt.supervised_draft_history.last())
+                .is_some_and(|event| {
+                    event.state == SupervisedDraftState::Unknown
+                        && event.proposal_version == version
+                        && event.package_digest == package_digest
+                        && event.reconciliation_note.as_deref() == Some(reason.as_str())
+                        && event.evidence_kind == evidence_kind
+                        && event.reconciliation_of.is_none()
+                })
+            {
+                return Ok(unchanged());
+            }
+            let index = current_draft_attempt(workspace, &attempt_id, version, &package_digest)?;
+            let attempt = &mut workspace.attempts[index];
+            if !attempt
+                .supervised_draft_history
+                .last()
+                .is_some_and(|event| {
+                    event.state == SupervisedDraftState::PreparedInEditor
+                        && event.proposal_version == version
+                        && event.package_digest == package_digest
+                })
+            {
+                return Err(BusinessError::Conflict(
+                    "Record matching editor preparation before an unknown outcome".into(),
+                ));
+            }
+            let changed = append_draft_event(
+                attempt,
+                SupervisedDraftEvent {
+                    id: String::new(),
+                    state: SupervisedDraftState::Unknown,
+                    recorded_at: 0,
+                    proposal_version: version,
+                    package_digest,
+                    draft_id: None,
+                    draft_url: None,
+                    evidence_kind,
+                    overwrite_check: None,
+                    reconciliation_note: Some(reason),
+                    readback_evidence: None,
+                    reconciliation_of: None,
+                },
+            );
+            if !changed {
+                return Ok(unchanged());
+            }
+        }
+        Command::ReconcileDraft {
+            attempt_id,
+            note,
+            readback_evidence,
+            evidence_kind,
+        } => {
+            required(&note, "draft reconciliation note")?;
+            required(&readback_evidence, "draft read-back evidence")?;
+            let attempt = attempt_mut(workspace, &attempt_id)?;
+            if attempt
+                .supervised_draft_history
+                .last()
+                .is_some_and(|event| {
+                    event.state == SupervisedDraftState::Unknown
+                        && event.reconciliation_of.is_some()
+                        && event.reconciliation_note.as_deref() == Some(note.as_str())
+                        && event.readback_evidence.as_deref() == Some(readback_evidence.as_str())
+                        && event.evidence_kind == evidence_kind
+                })
+            {
+                return Ok(unchanged());
+            }
+            let unresolved = attempt
+                .supervised_draft_history
+                .last()
+                .filter(|event| {
+                    event.state == SupervisedDraftState::Unknown
+                        && event.reconciliation_of.is_none()
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    BusinessError::Conflict("There is no unresolved unknown draft outcome".into())
+                })?;
+            let changed = append_draft_event(
+                attempt,
+                SupervisedDraftEvent {
+                    id: String::new(),
+                    state: SupervisedDraftState::Unknown,
+                    recorded_at: 0,
+                    proposal_version: unresolved.proposal_version,
+                    package_digest: unresolved.package_digest,
+                    draft_id: unresolved.draft_id,
+                    draft_url: unresolved.draft_url,
+                    evidence_kind,
+                    overwrite_check: None,
+                    reconciliation_note: Some(note),
+                    readback_evidence: Some(readback_evidence),
+                    reconciliation_of: Some(unresolved.id),
+                },
+            );
+            if !changed {
+                return Ok(unchanged());
+            }
         }
         Command::RecordAction {
             experiment_id,
