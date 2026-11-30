@@ -330,12 +330,23 @@ async fn packages_are_linked_to_workspace_and_publish_status() {
     .await;
     assert_eq!(prepared_status.0, StatusCode::OK);
     assert_eq!(prepared_status.1["items"][0]["state"], "prepared_in_editor");
-    let (verify_status, _) = send(&app, "POST", "/api/workspace", Some(json!({
+    let (verify_status, verified) = send(&app, "POST", "/api/workspace", Some(json!({
         "expected_revision": revision + 1,
         "command": {"type":"verify_draft", "attempt_id":attempt_id, "version":1, "package_digest":digest,
-            "draft_id":"synthetic-draft", "draft_url":null, "readback_digest":digest, "evidence_kind":"synthetic"}
+            "draft_id":"synthetic-draft", "draft_url":null, "readback_digest":digest, "evidence_kind":"synthetic",
+            "note":"Synthetic verification note"}
     })), None).await;
     assert_eq!(verify_status, StatusCode::OK);
+    let attempt = verified["workspace"]["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|attempt| attempt["id"] == attempt_id)
+        .unwrap();
+    assert_eq!(
+        attempt["supervised_draft_history"][1]["note"],
+        "Synthetic verification note"
+    );
     let verified_status = send(
         &app,
         "GET",
@@ -363,6 +374,172 @@ async fn packages_are_linked_to_workspace_and_publish_status() {
         .await
         .0,
         StatusCode::NOT_FOUND
+    );
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn recording_a_public_url_links_the_package_attempt() {
+    let (app, directory, store) = setup().await;
+    let (_, article) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Synthetic publication","body_markdown":"Body"})),
+        None,
+    )
+    .await;
+    let id = article["id"].as_str().unwrap();
+    let (status, packaged) = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["v2ex"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let package = &packaged["packages"][0];
+    let input = json!({
+        "experiment_id": packaged["experiment_id"],
+        "version": 1,
+        "package_digest": package["package_digest"],
+        "url": "https://example.com/synthetic-publication",
+    });
+    let mut insecure = input.clone();
+    insecure["url"] = json!("http://example.com/synthetic-publication");
+    let record = "/api/publish/record";
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            record,
+            Some(input.clone()),
+            Some("https://evil.example")
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(&app, "POST", record, Some(insecure), None).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let (status, recorded) = send(&app, "POST", record, Some(input.clone()), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        recorded["action"]["publish_attempt_id"],
+        package["attempt_id"]
+    );
+    assert_eq!(
+        recorded["workspace_revision"],
+        packaged["workspace_revision"].as_i64().unwrap() + 1
+    );
+    let (status, published) =
+        send(&app, "GET", "/api/publish/status?platform=v2ex", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        published["workspace_revision"],
+        recorded["workspace_revision"]
+    );
+    assert_eq!(published["items"][0]["attempt_id"], package["attempt_id"]);
+    assert_eq!(published["items"][0]["state"], "confirmed_public");
+    assert_eq!(published["items"][0]["public_url"], input["url"]);
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn recording_a_public_url_requires_resolving_the_matched_draft() {
+    let (app, directory, store) = setup().await;
+    let (status, article) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Synthetic draft conflict","body_markdown":"Body"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = article["id"].as_str().unwrap();
+    let (status, packaged) = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["zhihu"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let package = &packaged["packages"][0];
+    let revision = packaged["workspace_revision"].as_i64().unwrap();
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/workspace",
+        Some(json!({
+            "expected_revision": revision,
+            "command": {
+                "type": "unknown_draft",
+                "attempt_id": package["attempt_id"],
+                "version": 1,
+                "package_digest": package["package_digest"],
+                "evidence_kind": "synthetic",
+                "reason": "Synthetic unknown draft outcome",
+            },
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let record = "/api/publish/record";
+    let input = json!({
+        "experiment_id": packaged["experiment_id"],
+        "version": 1,
+        "package_digest": package["package_digest"],
+        "url": "https://example.com/synthetic-publication",
+    });
+    let (status, rejected) = send(&app, "POST", record, Some(input.clone()), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("Reconcile the unknown draft outcome")
+    );
+
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/workspace",
+        Some(json!({
+            "expected_revision": revision + 1,
+            "command": {
+                "type": "reconcile_draft",
+                "attempt_id": package["attempt_id"],
+                "note": "Synthetic reconciliation",
+                "readback_evidence": "Synthetic editor read-back",
+                "evidence_kind": "synthetic",
+            },
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, recorded) = send(&app, "POST", record, Some(input.clone()), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        recorded["action"]["publish_attempt_id"],
+        package["attempt_id"]
+    );
+    assert_eq!(recorded["workspace_revision"], revision + 3);
+    assert_eq!(
+        send(&app, "POST", record, Some(input), None).await,
+        (StatusCode::OK, recorded)
     );
     store.close().await;
     std::fs::remove_dir_all(directory).unwrap();

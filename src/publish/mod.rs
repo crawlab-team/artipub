@@ -50,6 +50,13 @@ fn invalid(message: impl Into<String>) -> PublishError {
     BusinessError::Invalid(message.into()).into()
 }
 
+fn conflict(error: BusinessError) -> PublishError {
+    match error {
+        BusinessError::Conflict(message) => PublishError::Conflict(message),
+        other => PublishError::Business(other),
+    }
+}
+
 /// Target-specific metadata and Markdown transformations for a manual handoff.
 pub trait PublisherAdapter {
     fn id(&self) -> &str;
@@ -345,10 +352,6 @@ fn authorized_package<'a>(
     experiment_id: &str,
     proposal_version: u32,
 ) -> Result<&'a Experiment> {
-    let conflict = |error| match error {
-        BusinessError::Conflict(message) => PublishError::Conflict(message),
-        other => PublishError::Business(other),
-    };
     let experiment = marketing::authorized_preparation(workspace, experiment_id, proposal_version)
         .map_err(conflict)?;
     for attempt in workspace
@@ -545,6 +548,18 @@ pub async fn record(
     package_digest: &str,
     url: &str,
 ) -> Result<Action> {
+    record_with_revision(store, experiment_id, version, package_digest, url)
+        .await
+        .map(|(action, _)| action)
+}
+
+pub async fn record_with_revision(
+    store: &BusinessStore,
+    experiment_id: &str,
+    version: u32,
+    package_digest: &str,
+    url: &str,
+) -> Result<(Action, i64)> {
     if !https_url(url) {
         return Err(invalid("Publication requires an absolute HTTPS URL"));
     }
@@ -554,10 +569,10 @@ pub async fn record(
         ));
     }
     let mut workspace = store.load_workspace(LOCAL_WORKSPACE_ID).await?;
-    let attempt_id = package_attempt(&workspace, experiment_id, version, package_digest)
-        .ok_or_else(|| BusinessError::NotFound("No package for this proposal version".into()))?
-        .id
-        .clone();
+    let attempt = package_attempt(&workspace, experiment_id, version, package_digest)
+        .ok_or_else(|| BusinessError::NotFound("No package for this proposal version".into()))?;
+    marketing::ensure_draft_outcome_resolved(attempt).map_err(conflict)?;
+    let attempt_id = attempt.id.clone();
     let index = workspace
         .experiments
         .iter()
@@ -569,7 +584,7 @@ pub async fn record(
         .find(|action| action.publish_attempt_id.as_deref() == Some(attempt_id.as_str()))
     {
         if action.reference == url {
-            return Ok(action.clone());
+            return Ok((action.clone(), workspace.revision));
         }
         return Err(BusinessError::Conflict("Package already has a recorded URL".into()).into());
     }
@@ -590,7 +605,7 @@ pub async fn record(
     action.publish_attempt_id = Some(attempt_id);
     let action = action.clone();
     commit(store, &mut workspace).await?;
-    Ok(action)
+    Ok((action, workspace.revision))
 }
 
 pub async fn transition_draft(store: &BusinessStore, command: Command) -> Result<()> {

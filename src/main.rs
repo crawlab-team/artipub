@@ -232,6 +232,7 @@ fn parse_cli(args: &[OsString]) -> io::Result<Option<Cli<'_>>> {
                     .transpose()?,
                 readback_digest: text(args["--readback-digest"])?.into(),
                 evidence_kind: evidence_kind(text(args["--evidence-kind"])?)?,
+                note: None,
             })))
         }
         [noun, verb, args @ ..] if noun == "publish" && verb == "unknown" => {
