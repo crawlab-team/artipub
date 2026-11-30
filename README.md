@@ -35,14 +35,21 @@ cargo run --locked
 # Open http://127.0.0.1:4317
 ```
 
-Agents submit business briefs, research, experiment drafts, and returns to
-`POST /api/workspace` and create articles with `POST /api/articles`. The operator
-triggers `POST /api/articles/{id}/package`. Agents must wait for the backend
-to separate package preparation from owner approval through distinct owner
-and agent permissions before calling this endpoint autonomously. The Exception queue
-shows drafts, unknown outcomes, and proposals awaiting review. The Article radar
-shows each destination's evidence and links. Review returns in Handoffs and make
-next-step and learning decisions in Results.
+Agents use a `kz_agent_` bearer token to submit business briefs, research,
+experiment drafts, and returns to `POST /api/workspace`. They can create articles
+with `POST /api/articles`, update them with `PUT /api/articles/{id}`, and prepare
+packages with `POST /api/articles/{id}/package`. New packages are stored for
+review under a pending proposal version.
+
+In the Exception queue, the owner can open the article's adapted packages and
+choose **Approve** to record `decide_proposal` with `approved: true` for that
+version. Use the trusted local UI or a `kz_owner_` bearer token for owner
+decisions and for `POST /api/publish/record`. Draft preparation, draft
+verification, and public URL recording require explicit approval of the package's
+proposal version. A supplied bearer token determines the request's write
+permissions. A `kz_mon_` bearer token has read-only scope.
+The Article radar shows each destination's evidence and links.
+Review returns in Handoffs and make next-step and learning decisions in Results.
 
 Core rules:
 

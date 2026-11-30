@@ -239,12 +239,20 @@ pub(crate) fn authorized_preparation<'a>(
         .find(|e| e.id == experiment_id)
         .ok_or_else(|| BusinessError::NotFound("Experiment not found".into()))?;
     authorized(experiment, version)?;
+    ensure_preparation_effects_resolved(workspace, experiment_id)?;
+    Ok(experiment)
+}
+
+pub(crate) fn ensure_preparation_effects_resolved(
+    workspace: &Workspace,
+    experiment_id: &str,
+) -> Result<()> {
     if experiment_has_unresolved_effects(workspace, experiment_id) {
         return Err(BusinessError::Conflict(
             "Reconcile unknown external effects before preparing another attempt".into(),
         ));
     }
-    Ok(experiment)
+    Ok(())
 }
 
 fn unresolved_effects(attempt: &Attempt) -> bool {
@@ -483,6 +491,14 @@ fn import_return(
 }
 
 pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
+    apply_with_owner_decisions(workspace, command, true)
+}
+
+pub(crate) fn apply_with_owner_decisions(
+    workspace: &mut Workspace,
+    command: Command,
+    owner: bool,
+) -> Result<Applied> {
     match command {
         Command::SaveBrief { brief } => {
             validate_brief(&brief)?;
@@ -588,19 +604,20 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     )
                 })?;
             validate_proposal(&proposal)?;
-            // All validation precedes the atomic selection plus experiment creation.
-            let opportunity = workspace
-                .opportunities
-                .iter_mut()
-                .find(|o| o.id == opportunity_id)
-                .expect("validated opportunity");
-            opportunity.disposition = "choose".into();
-            opportunity.decisions.push(OpportunityDecision {
-                disposition: "choose".into(),
-                reason: "Founder selected this opportunity and reviewed its experiment draft"
-                    .into(),
-                recorded_at: now(),
-            });
+            if owner {
+                let opportunity = workspace
+                    .opportunities
+                    .iter_mut()
+                    .find(|o| o.id == opportunity_id)
+                    .expect("validated opportunity");
+                opportunity.disposition = "choose".into();
+                opportunity.decisions.push(OpportunityDecision {
+                    disposition: "choose".into(),
+                    reason: "Founder selected this opportunity and reviewed its experiment draft"
+                        .into(),
+                    recorded_at: now(),
+                });
+            }
             workspace.experiments.push(Experiment {
                 id: next_id("experiment", workspace.experiments.len()),
                 opportunity_id: Some(opportunity_id),

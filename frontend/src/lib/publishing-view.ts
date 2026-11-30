@@ -65,7 +65,6 @@ export function isArticlePackageExperiment(experiment: Experiment) {
 }
 
 export function pendingProposal(experiment: Experiment) {
-  if (isArticlePackageExperiment(experiment)) return undefined
   const proposal = experiment.proposals.at(-1)
   return proposal && !experiment.decisions.some(decision => decision.version === proposal.version) ? proposal : undefined
 }
