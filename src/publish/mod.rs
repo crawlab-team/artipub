@@ -138,7 +138,7 @@ pub async fn package(
         Some(record) => read_article(data_dir, record)?,
         None => Article::read(Path::new(request.article))?,
     };
-    let bundle = Bundle::build(&article, adapter)?;
+    let bundle = Bundle::build_for_proposal(&article, adapter, Some(request.version))?;
     // Stage the export before CAS, then make it visible only after approval and
     // the matching attempt are durable. Repeating the command reuses that attempt.
     let export = bundle.stage(request.out)?;

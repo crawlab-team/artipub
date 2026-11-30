@@ -111,6 +111,16 @@ refuse populated non-matching content, then read back and verify draft URL/ID,
 title, and content digest. Scheduling is out of scope. Existing topic
 suggestions and manual cover selection remain operator choices.
 
+Zhihu packages include a deterministic `supervised-draft.json` contract with
+the editor URL, proposal version, expected title, lifecycle states, browser
+boundary, overwrite policy, and read-back checks. Its `package_digest` is the
+canonical digest of `manifest.json`, `article.md`, `checklist.md`, and assets;
+the contract file is excluded from that digest because it contains the digest
+itself. Other platform packages keep their existing file set. The Zhihu
+checklist guides the operator through conflict detection, preparation,
+read-back verification or unknown-outcome reconciliation, and separate
+operator-only public confirmation.
+
 **WeChat Official Account second.** Add a `wechat_oa` adapter for
 WeChat-compatible HTML and inline styling plus a cover/image asset manifest.
 Specify supervised draft preparation and read-back evidence. Live editor
