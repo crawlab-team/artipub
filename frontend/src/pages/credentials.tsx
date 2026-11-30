@@ -1,15 +1,264 @@
-import { PageHeading, Status } from '../components/forms'
+import { useState, type FormEvent } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Facts, PageHeading, Status } from '../components/forms'
+import { Button } from '../components/ui/button'
+import { credentialsKey, credentialsPath, OwnerApiError, useOwnerAuth, type Credential, type OwnerSession } from '../lib/owner-auth'
+
+const providers = {
+  bluesky: { label: 'Bluesky', kind: 'app_password', fields: [['identifier', 'Identifier'], ['password', 'App password']] },
+  github: { label: 'GitHub', kind: 'api_token', fields: [['token', 'Token']] },
+  vercel: { label: 'Vercel', kind: 'api_token', fields: [['token', 'Token'], ['project_id', 'Project ID'], ['team_id', 'Team ID (optional)']] },
+} as const
+
+type Provider = keyof typeof providers
+
+function isProvider(provider: string): provider is Provider {
+  return Object.hasOwn(providers, provider)
+}
+
+const statusTone = { valid: 'good', expiring: 'warning', failed: 'error', revoked: 'neutral' }
+const statusOrder = { failed: 0, expiring: 1, valid: 2, revoked: 3 }
+
+function requestError(error: unknown, fallback: string) {
+  if (error instanceof OwnerApiError) {
+    switch (error.status) {
+      case 400: return 'Check the credential fields and try again.'
+      case 401:
+      case 403: return 'The owner token was rejected.'
+      case 409: return 'The credential changed. Check its current status before trying again.'
+      case 422: return 'The provider could not verify the credential or its target.'
+      case 503: return 'The credential store is unavailable.'
+    }
+  }
+  return fallback
+}
+
+function UnlockCard() {
+  const { unlock } = useOwnerAuth()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const token = String(new FormData(form).get('owner-token')).trim()
+    form.reset()
+    setError('')
+    setBusy(true)
+    try {
+      await unlock(token)
+    } catch (error) {
+      setError(requestError(error, 'Could not unlock the owner session.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section className="card" aria-labelledby="unlock-heading">
+    <h2 id="unlock-heading">Unlock credentials and monitoring</h2>
+    <p>Issue an owner token with <code>kirzner credentials issue-token --scope owner --actor owner</code>. Unlock lasts until you lock the session or reload this tab.</p>
+    <form className="credential-form" method="post" autoComplete="off" onSubmit={event => void submit(event)}>
+      <label className="field">Owner token<input type="password" name="owner-token" autoComplete="new-password" required disabled={busy}/></label>
+      <Button type="submit" disabled={busy}>{busy ? 'Unlocking…' : 'Unlock session'}</Button>
+    </form>
+    {error && <p role="alert" className="error">{error}</p>}
+  </section>
+}
+
+function CredentialFields({ provider, busy, submitLabel, onSubmit }: {
+  provider: Provider
+  busy: boolean
+  submitLabel: string
+  onSubmit: (payload: Record<string, string>) => void
+}) {
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const data = new FormData(form)
+    form.reset()
+    const payload: Record<string, string> = {}
+    for (const [name] of providers[provider].fields) {
+      const value = data.get(name)
+      if (typeof value === 'string' && value !== '') payload[name] = value
+    }
+    onSubmit(payload)
+  }
+
+  return <form className="credential-form" method="post" autoComplete="off" onSubmit={submit}>
+    {providers[provider].fields.map(([name, label]) => <label key={name} className="field">{label}
+      <input name={name} type="password" autoComplete="new-password" required={name !== 'team_id'} disabled={busy}/>
+    </label>)}
+    <Button type="submit" disabled={busy}>{submitLabel}</Button>
+  </form>
+}
+
+function useCredentialAction(session: OwnerSession) {
+  const client = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+
+  async function run(path: string, success: string, body?: unknown) {
+    setBusy(true)
+    setMessage('')
+    setError('')
+    try {
+      const credential = await session.request<Credential>(path, { method: 'POST', body })
+      if (session.signal.aborted) return false
+      client.setQueryData<Credential[]>(credentialsKey, list => [
+        credential, ...(list ?? []).filter(item => item.id !== credential.id),
+      ])
+      setMessage(success)
+      return true
+    } catch (error) {
+      setError(requestError(error, 'Could not complete the credential operation.'))
+      if (error instanceof OwnerApiError && error.status === 409) {
+        void client.invalidateQueries({ queryKey: credentialsKey })
+      }
+      return false
+    } finally {
+      if (!session.signal.aborted) void client.invalidateQueries({ queryKey: ['owner', 'audit'] })
+      setBusy(false)
+    }
+  }
+
+  return { run, busy, feedback: error ? <p role="alert" className="error">{error}</p> :
+    message ? <p role="status">{message}</p> : null }
+}
+
+type AuditPage = {
+  events: {
+    id: string
+    action: string
+    target_action: string | null
+    actor_type: string
+    actor_id: string
+    outcome: string
+    detail_code: string | null
+    created_at: string
+  }[]
+}
+
+function CredentialActivity({ id, session }: { id: string; session: OwnerSession }) {
+  const audit = useQuery({
+    queryKey: ['owner', 'audit', id],
+    queryFn: () => session.request<AuditPage>(`${credentialsPath}/audit?credential_id=${encodeURIComponent(id)}`),
+    retry: false,
+  })
+  return <section className="drawer" aria-label="Credential activity">
+    <h4>Recent activity</h4>
+    {audit.isPending ? <p role="status">Loading activity…</p> :
+      audit.isError ? <p role="alert" className="error">Could not load credential activity.</p> :
+      audit.data.events.length === 0 ? <p className="muted">No activity recorded.</p> :
+      <ul className="compact-list">{audit.data.events.map(row => <li key={row.id}>
+        <strong>{row.action.replaceAll('_', ' ')} · {row.outcome}</strong>
+        <p>{row.target_action && `${row.target_action} · `}{row.actor_type} {row.actor_id}{row.detail_code && ` · ${row.detail_code}`}</p>
+        <time className="muted" dateTime={row.created_at}>{row.created_at}</time>
+      </li>)}</ul>}
+  </section>
+}
+
+function CredentialCard({ credential, session }: { credential: Credential; session: OwnerSession }) {
+  const { id, provider, status, account_label, current_version } = credential
+  const path = `${credentialsPath}/${encodeURIComponent(id)}`
+  const [activity, setActivity] = useState(false)
+  const [rotationVersion, setRotationVersion] = useState<number | null>(null)
+  const [confirm, setConfirm] = useState(false)
+  const { run, busy, feedback } = useCredentialAction(session)
+  const providerLabel = isProvider(provider) ? providers[provider].label : provider
+
+  return <article className="card" aria-label={`${providerLabel} · ${account_label}`}>
+    <div className="row"><h3>{providerLabel}</h3><Status tone={statusTone[status]}>{status}</Status></div>
+    <p><strong>{account_label}</strong></p>
+    {credential.last_error_summary && <p className="error">{credential.last_error_summary}</p>}
+    <Facts items={[
+      ['Last used', credential.last_used_at ? <time dateTime={credential.last_used_at}>{credential.last_used_at}</time> : '—'],
+      ['Expires', credential.expires_at ? <time dateTime={credential.expires_at}>{credential.expires_at}</time> : '—'],
+    ]}/>
+    <div className="inline">
+      {current_version !== null && <>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => void run(`${path}/verify`, 'Credential check completed.')}>Test</Button>
+        {isProvider(provider) && <Button type="button" variant="outline" disabled={busy} aria-expanded={rotationVersion !== null}
+          onClick={() => { setConfirm(false); setRotationVersion(rotationVersion === null ? current_version : null) }}>Rotate</Button>}
+        <Button type="button" variant="outline" disabled={busy} aria-expanded={confirm}
+          onClick={() => { setRotationVersion(null); setConfirm(!confirm) }}>Revoke</Button>
+      </>}
+      <Button type="button" variant="outline" aria-expanded={activity} onClick={() => setActivity(!activity)}>Activity</Button>
+    </div>
+    {feedback}
+    {rotationVersion !== null && current_version !== null && isProvider(provider) &&
+      <section className="drawer" aria-label="Rotate credential">
+        <h4>Replace {providerLabel} credential</h4>
+        <CredentialFields provider={provider} busy={busy} submitLabel="Save replacement" onSubmit={async payload => {
+          if (await run(`${path}/rotate`, 'Credential rotated.', { expected_version: rotationVersion, payload })) setRotationVersion(null)
+        }}/>
+      </section>}
+    {confirm && current_version !== null && <section className="drawer" aria-label="Confirm revocation">
+      <p>Revoke this credential in Kirzner? The provider token must be revoked separately at the provider.</p>
+      <div className="inline">
+        <Button type="button" disabled={busy} onClick={async () => {
+          if (await run(`${path}/revoke`, 'Credential revoked.')) setConfirm(false)
+        }}>Confirm revocation</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
+      </div>
+    </section>}
+    {activity && <CredentialActivity id={id} session={session}/>}
+  </article>
+}
+
+function ConnectCredential({ session }: { session: OwnerSession }) {
+  const [provider, setProvider] = useState<Provider>('bluesky')
+  const [manual, setManual] = useState(false)
+  const { run, busy, feedback } = useCredentialAction(session)
+  return <section className="card" aria-labelledby="connect-heading">
+    <h2 id="connect-heading">Connect a provider</h2>
+    <p>OAuth or browser sign-in is preferred. Bluesky, GitHub, and Vercel use tokens or app passwords while OAuth connectors await provider setup.</p>
+    <details onToggle={event => setManual(event.currentTarget.open)}>
+      <summary>Manual token fallback</summary>
+      {manual && <div className="drawer">
+        <label className="field">Provider
+          <select value={provider} disabled={busy} onChange={event => {
+            if (isProvider(event.target.value)) setProvider(event.target.value)
+          }}>
+            {Object.entries(providers).map(([value, info]) => <option key={value} value={value}>{info.label}</option>)}
+          </select>
+        </label>
+        <CredentialFields key={provider} provider={provider} busy={busy} submitLabel="Connect credential" onSubmit={payload => {
+          void run(credentialsPath, 'Credential connected.', { provider, kind: providers[provider].kind, payload })
+        }}/>
+      </div>}
+    </details>
+    {feedback}
+  </section>
+}
+
+function UnlockedCredentials({ session }: { session: OwnerSession }) {
+  const { lock } = useOwnerAuth()
+  const { data, isError, isPending } = useQuery({
+    queryKey: credentialsKey,
+    queryFn: () => session.request<Credential[]>(credentialsPath),
+    retry: false,
+  })
+  const credentials = [...(data ?? [])].sort((a, b) => statusOrder[a.status] - statusOrder[b.status])
+  return <>
+    <section aria-labelledby="credentials-heading">
+      <div className="row credential-section-heading">
+        <h2 id="credentials-heading">Connection status</h2>
+        <Button type="button" variant="outline" onClick={lock}>Lock session</Button>
+      </div>
+      {isError && <p role="alert" className="error">Could not load credentials.</p>}
+      {isPending ? <p role="status">Loading credentials…</p> : data && (credentials.length === 0 ?
+        <p className="muted">No credentials connected.</p> :
+        <div className="card-grid">{credentials.map(credential => <CredentialCard key={credential.id} credential={credential} session={session}/>)}</div>)}
+    </section>
+    <ConnectCredential session={session}/>
+  </>
+}
 
 export function CredentialsPage() {
+  const { session } = useOwnerAuth()
   return <>
-    <PageHeading title="Credentials">Encrypted credential store awaiting security review — no secrets stored yet.</PageHeading>
-    <section aria-labelledby="connections"><h2 id="connections">Planned connections</h2>
-      <div className="card-grid">
-        {['Bluesky', 'GitHub', 'Vercel'].map(name => <article className="card" key={name}>
-          <div className="row"><h3>{name}</h3><Status>Pending security review</Status></div>
-          <p className="muted">Last used · —</p>
-        </article>)}
-      </div>
-    </section>
+    <PageHeading title="Credentials">Check the connections agents use to publish and collect monitoring data.</PageHeading>
+    {session ? <UnlockedCredentials session={session}/> : <UnlockCard/>}
   </>
 }

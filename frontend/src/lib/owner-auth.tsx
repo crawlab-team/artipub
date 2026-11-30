@@ -1,0 +1,89 @@
+import { createContext, useContext, useState, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+
+export type Credential = {
+  id: string
+  provider: string
+  account_label: string
+  status: 'valid' | 'expiring' | 'failed' | 'revoked'
+  current_version: number | null
+  expires_at: string | null
+  last_used_at: string | null
+  last_error_summary: string | null
+}
+
+export class OwnerApiError extends Error {
+  constructor(readonly status: number) {
+    super('Owner request failed')
+  }
+}
+
+export const credentialsPath = '/api/credentials'
+export const credentialsKey = ['owner', 'credentials'] as const
+
+function ownerSession(token: string) {
+  const controller = new AbortController()
+  return {
+    signal: controller.signal,
+    close() {
+      token = ''
+      controller.abort()
+    },
+    async request<T>(path: string, options?: { method: 'POST'; body?: unknown }): Promise<T> {
+      controller.signal.throwIfAborted()
+      const headers = new Headers({ Authorization: `Bearer ${token}` })
+      if (options?.body !== undefined) headers.set('Content-Type', 'application/json')
+      const response = await fetch(path, {
+        method: options?.method,
+        headers,
+        body: options?.body === undefined ? undefined : JSON.stringify(options.body),
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: controller.signal,
+      })
+      if (!response.ok) throw new OwnerApiError(response.status)
+      return response.json() as Promise<T>
+    },
+  }
+}
+
+export type OwnerSession = ReturnType<typeof ownerSession>
+
+const OwnerAuth = createContext<{
+  session: OwnerSession | null
+  unlock: (token: string) => Promise<void>
+  lock: () => void
+} | null>(null)
+
+export function OwnerAuthProvider({ children }: { children: ReactNode }) {
+  const [session, setSession] = useState<OwnerSession | null>(null)
+  const client = useQueryClient()
+
+  async function unlock(token: string) {
+    if (!/^kz_owner_[A-Za-z0-9_-]+$/.test(token)) throw new OwnerApiError(401)
+    const next = ownerSession(token)
+    try {
+      const credentials = await next.request<Credential[]>(credentialsPath)
+      client.setQueryData(credentialsKey, credentials)
+      setSession(next)
+    } catch (error) {
+      next.close()
+      throw error
+    }
+  }
+
+  function lock() {
+    session?.close()
+    setSession(null)
+    client.removeQueries({ queryKey: ['owner'] })
+  }
+
+  return <OwnerAuth.Provider value={{ session, unlock, lock }}>{children}</OwnerAuth.Provider>
+}
+
+export function useOwnerAuth() {
+  const auth = useContext(OwnerAuth)
+  if (!auth) throw new Error('OwnerAuthProvider is required')
+  return auth
+}

@@ -13,7 +13,6 @@ import { externalHttpUrl, externalHttpsUrl } from '../lib/utils'
 import { useWorkspace } from '../store'
 import type { DraftReviewChoice } from '../types'
 
-export const collectorNote = 'Daily metrics and reply triage will start when the encrypted credential store and monitoring collector ship.'
 
 export function AgentArticleEmpty() {
   return <div className="card empty">
@@ -257,13 +256,4 @@ export function PlatformResult({ destination }: { destination: Destination }) {
       </p>)}
     </details>
   </article>
-}
-
-export function PostActivity({ destination }: { destination: Destination }) {
-  const href = externalHttpsUrl(destination.item.public_url)
-  return <div className="result">
-    <div className="row"><strong>{destination.name}</strong>{href && <a href={href} target="_blank" rel="noopener noreferrer">Open live</a>}</div>
-    <div className="inline metrics">{['Views', 'Likes', 'Comments', 'Reposts', 'Account follower delta'].map(metric =>
-      <span key={metric}>{metric} <strong>—</strong></span>)}</div>
-  </div>
 }

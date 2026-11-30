@@ -4,8 +4,9 @@ import { PageHeading } from '../components/forms'
 import { MarkdownPreview } from '../components/markdown-preview'
 import { Button } from '../components/ui/button'
 import {
-  AgentArticleEmpty, collectorNote, DestinationBadge, DraftDecision, draftShortcuts, ManualOverride, PlatformResult, PostActivity,
+  AgentArticleEmpty, DestinationBadge, DraftDecision, draftShortcuts, ManualOverride, PlatformResult,
 } from '../components/publishing'
+import { MonitoringNote, monitoringPostMatches, PostActivity, ReplyAttention, unrepliedComments, useMonitoring } from '../components/monitoring'
 import { canReviewDraft, failed, inFlight, live, usePublishingView, waiting, type Destination } from '../lib/publishing-view'
 
 const filters = ['Needs you', 'In flight', 'Published', 'All'] as const
@@ -71,9 +72,12 @@ function DecisionCanvas({ article, destinations }: { article: SelectedArticle; d
   const active = reviews.find(destination => destination.item.attempt_id === selectedDraft) ??
     reviews.find(waiting) ?? reviews[0]
   const posts = destinations.filter(live)
+  const monitoring = useMonitoring()
+  const replies = unrepliedComments(monitoring.data).filter(item =>
+    posts.some(destination => monitoringPostMatches(destination, item.post_url)))
 
   return <article className="card inspector" aria-label="Decision canvas">
-    <div className="pinned-decision" role="region" aria-label="Draft decisions" tabIndex={0} onKeyDown={draftShortcuts}>
+    <div className="decision-header" role="region" aria-label="Draft decisions" tabIndex={0} onKeyDown={draftShortcuts}>
       <h2>{article.title}</h2>
       {article.summary && <p className="muted">{article.summary}</p>}
       {reviews.length > 1 && <label className="field">Draft to review
@@ -104,9 +108,14 @@ function DecisionCanvas({ article, destinations }: { article: SelectedArticle; d
     </section>
     <section className="block" aria-labelledby="post-activity">
       <h3 id="post-activity">Post activity</h3>
-      <p className="muted">{collectorNote}</p>
+      <MonitoringNote state={monitoring.state}/>
       {posts.length === 0 ? <p className="muted">No published posts recorded yet.</p> :
-        posts.map(destination => <PostActivity key={destination.item.attempt_id} destination={destination}/>)}
+        posts.map(destination => <PostActivity key={destination.item.attempt_id} destination={destination}
+          post={monitoring.data?.posts.find(post => monitoringPostMatches(destination, post.url))}/>)}
+    </section>
+    <section className="block" aria-labelledby="article-replies">
+      <h3 id="article-replies">Unreplied comments</h3>
+      <ReplyAttention items={replies} collected={Boolean(monitoring.data?.collected_at)}/>
     </section>
   </article>
 }

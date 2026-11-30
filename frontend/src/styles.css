@@ -130,7 +130,7 @@ details[open] > summary { margin-bottom: 6px; }
 .radar-item:hover { background: var(--soft); text-decoration: none; }
 .radar-item[aria-current] { border-color: var(--ring); box-shadow: inset 4px 0 var(--ring); background: var(--soft); }
 .inspector { border-top: 4px solid var(--ring); }
-.pinned-decision { display: grid; gap: 8px; background: var(--card); }
+.decision-header { display: grid; gap: 8px; }
 .draft-controls { display: grid; gap: 7px; }
 .disclosure .button { margin-top: 7px; }
 .drawer { display: grid; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--soft); }
@@ -139,6 +139,9 @@ details[open] > summary { margin-bottom: 6px; }
 .field { display: grid; gap: 4px; font-weight: 680; max-width: 100%; }
 .field input, .field select { padding: 8px 10px; width: min(100%, 32rem); min-width: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--foreground); font-weight: 400; }
 .field select { width: 100%; }
+.credential-form { display: grid; justify-items: start; gap: 9px; }
+.credential-form .field { width: 100%; }
+.credential-section-heading { margin-bottom: 10px; }
 .experiment-selector { max-width: 42rem; }
 .owner-choices { margin-block: 8px; }
 .owner-choices .disclosure { margin-top: 4px; }
@@ -164,9 +167,6 @@ details[open] > summary { margin-bottom: 6px; }
 .toast { position: fixed; z-index: 2; bottom: 12px; right: 12px; width: max-content; max-width: min(calc(100% - 24px), 36rem); border: 1px solid currentColor; display: flex; align-items: start; gap: 12px; }
 .toast button { margin-inline-start: auto; font-weight: 720; }
 
-@media (min-width: 761px) {
-  .pinned-decision:not(:has(details[open])) { position: sticky; top: 0; z-index: 1; padding-block: 6px 9px; border-bottom: 1px solid var(--border); }
-}
 @media (max-width: 760px) {
   .primary-nav { order: 2; flex: 1 0 100%; }
   .card-grid, .radar-layout, .facts { grid-template-columns: minmax(0, 1fr); }
