@@ -5,13 +5,17 @@ mod platforms;
 
 pub use article::{Article, ArticleRecord, Asset};
 pub use bundle::Bundle;
+pub use platforms::{PlatformInfo, is_valid_platform, platform_catalog};
 
 use crate::{
     marketing,
     model::{
-        Action, Attempt, BusinessError, Command, SupervisedDraftState, Workspace, next_id, now,
+        Action, Attempt, BusinessError, Command, Decision, Experiment, Proposal, ProposalInput,
+        SupervisedDraftState, Workspace, next_id, now,
     },
-    storage::{BusinessStore, LOCAL_WORKSPACE_ID, StorageError, put_content, sha256},
+    storage::{
+        BusinessStore, LOCAL_WORKSPACE_ID, StorageError, StoredArticle, put_content, sha256,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -110,6 +114,172 @@ pub struct Packaged {
     pub path: PathBuf,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct ArticlePackaged {
+    pub platform: String,
+    pub attempt_id: String,
+    pub package_digest: String,
+    pub supervised_draft: bool,
+    pub editor_url: Option<String>,
+    pub files: Vec<String>,
+}
+
+pub async fn package_stored_article(
+    store: &BusinessStore,
+    data_dir: &Path,
+    record: &StoredArticle,
+    platforms: &[String],
+) -> Result<(String, i64, Vec<ArticlePackaged>)> {
+    let mut workspace = store.load_workspace(LOCAL_WORKSPACE_ID).await?;
+    let experiment_id = format!("exp-article-{}", record.id);
+    let mut changed = false;
+    if !workspace
+        .experiments
+        .iter()
+        .any(|item| item.id == experiment_id)
+    {
+        let proposal = Proposal {
+            version: 1,
+            content: ProposalInput {
+                audience: "Readers of the article".into(),
+                action: "Publish the article manually on the selected platform".into(),
+                expected_deliverables: "A manually reviewed draft".into(),
+                observation_window: "Owner-selected".into(),
+                success_criteria: "Article is prepared as a draft for manual review".into(),
+                failure_criteria: "The package cannot be reviewed or saved as a draft".into(),
+                inconclusive_criteria: "Draft persistence cannot be verified".into(),
+                resource_limits: "No automated posting, credentials, retries, or scheduling".into(),
+                authorization_scope:
+                    "Draft-first only; public submission remains operator-controlled".into(),
+            },
+            created_at: now(),
+        };
+        workspace.experiments.push(Experiment {
+            id: experiment_id.clone(),
+            opportunity_id: None,
+            proposals: vec![proposal],
+            decisions: vec![Decision {
+                version: 1,
+                approved: true,
+                reason: "Approved local article packaging request".into(),
+                recorded_at: now(),
+            }],
+            actions: vec![],
+            observations: vec![],
+            next_steps: vec![],
+        });
+        changed = true;
+    }
+    let proposal_version = workspace
+        .experiments
+        .iter()
+        .find(|item| item.id == experiment_id)
+        .and_then(|item| item.proposals.last())
+        .map_or(1, |proposal| proposal.version);
+    let frontmatter = serde_json::json!({"title": record.title, "summary": record.summary, "tags": record.tags, "category": record.category, "cover": record.cover});
+    let source = format!(
+        "---\ntitle: {}\nsummary: {}\ntags: {}\ncategory: {}\ncover: {}\n---\n{}",
+        serde_json::to_string(&frontmatter["title"])?,
+        serde_json::to_string(&frontmatter["summary"])?,
+        serde_json::to_string(&frontmatter["tags"])?,
+        serde_json::to_string(&frontmatter["category"])?,
+        serde_json::to_string(&frontmatter["cover"])?,
+        record.body_markdown
+    );
+    let digest = sha256(source.as_bytes());
+    let article = Article {
+        record: ArticleRecord {
+            id: record.id.clone(),
+            title: record.title.clone(),
+            summary: record.summary.clone(),
+            tags: record.tags.clone(),
+            category: record.category.clone(),
+            cover: record.cover.clone(),
+            source_sha256: digest.clone(),
+            normalized_body_sha256: sha256(record.body_markdown.as_bytes()),
+            assets: vec![],
+        },
+        markdown: record.body_markdown.clone(),
+        source: source.into_bytes(),
+        asset_bytes: vec![],
+    };
+    let mut packages = Vec::new();
+    for platform in platforms {
+        let adapter = platforms::lookup(platform)?;
+        let bundle = Bundle::build_for_proposal(&article, adapter, Some(proposal_version))?;
+        let path = data_dir.join("packages");
+        bundle.write(&path)?;
+        let existing = workspace.attempts.iter().find(|attempt| {
+            attempt.kind == "publish_package"
+                && attempt.experiment_id.as_deref() == Some(experiment_id.as_str())
+                && attempt.publish_package.as_ref().is_some_and(|item| {
+                    item.article_id == record.id
+                        && item.platform == *platform
+                        && item.digest == bundle.digest()
+                })
+        });
+        let attempt_id = existing.map_or_else(
+            || next_id("attempt", workspace.attempts.len()),
+            |attempt| attempt.id.clone(),
+        );
+        if existing.is_none() {
+            let proposal = workspace
+                .experiments
+                .iter()
+                .find(|item| item.id == experiment_id)
+                .and_then(|item| item.proposals.last())
+                .expect("article experiment proposal");
+            workspace.attempts.push(Attempt {
+                id: attempt_id.clone(),
+                kind: "publish_package".into(),
+                experiment_id: Some(experiment_id.clone()),
+                proposal_version: Some(proposal_version),
+                snapshot: json!({"experiment_id": experiment_id, "proposal": proposal}),
+                brief_markdown: "Publication package prepared for the founder.\n".into(),
+                execution_refs: vec![],
+                returns: vec![],
+                reviews: vec![],
+                reconciliations: vec![],
+                publish_package: Some(PackageReference {
+                    article_id: record.id.clone(),
+                    platform: platform.clone(),
+                    digest: bundle.digest().into(),
+                }),
+                supervised_draft_history: vec![],
+                created_at: now(),
+            });
+            changed = true;
+        }
+        put_content(data_dir, &bundle.canonical)?;
+        packages.push(ArticlePackaged {
+            platform: platform.clone(),
+            attempt_id,
+            package_digest: bundle.digest().into(),
+            supervised_draft: platforms::supervised_draft_editor_url(platform).is_some(),
+            editor_url: platforms::supervised_draft_editor_url(platform).map(str::to_owned),
+            files: [
+                Some("manifest.json"),
+                Some("article.md"),
+                (platform == "wechat_oa").then_some("article.html"),
+                Some("checklist.md"),
+                platforms::supervised_draft_editor_url(platform)
+                    .is_some()
+                    .then_some("supervised-draft.json"),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::to_owned)
+            .collect(),
+        });
+    }
+    if changed {
+        let expected = workspace.revision;
+        workspace.revision += 1;
+        store.commit_workspace(expected, &workspace).await?;
+    }
+    Ok((experiment_id, workspace.revision, packages))
+}
+
 #[derive(Debug, Serialize)]
 pub struct PublishStatus {
     pub attempt_id: String,
@@ -134,6 +304,15 @@ pub fn status(
     experiment_filter: Option<&str>,
     attempt_filter: Option<&str>,
 ) -> Vec<PublishStatus> {
+    status_filtered(workspace, experiment_filter, attempt_filter, None)
+}
+
+pub fn status_filtered(
+    workspace: &Workspace,
+    experiment_filter: Option<&str>,
+    attempt_filter: Option<&str>,
+    platform_filter: Option<&str>,
+) -> Vec<PublishStatus> {
     workspace
         .attempts
         .iter()
@@ -142,6 +321,14 @@ pub fn status(
             experiment_filter.is_none_or(|id| attempt.experiment_id.as_deref() == Some(id))
         })
         .filter(|attempt| attempt_filter.is_none_or(|id| attempt.id == id))
+        .filter(|attempt| {
+            platform_filter.is_none_or(|platform| {
+                attempt
+                    .publish_package
+                    .as_ref()
+                    .is_some_and(|package| package.platform == platform)
+            })
+        })
         .map(|attempt| {
             let package = attempt.publish_package.as_ref();
             let current_proposal_version = attempt
@@ -170,7 +357,7 @@ pub fn status(
                     Some(SupervisedDraftState::PreparedInEditor) => "prepared_in_editor",
                     Some(SupervisedDraftState::VerifiedDraft) => "verified_draft",
                     Some(SupervisedDraftState::Unknown) => "unknown",
-                    None => "not_prepared",
+                    None => "packaged",
                 }
             };
             PublishStatus {

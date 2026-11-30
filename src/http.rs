@@ -1,7 +1,7 @@
 use crate::{
     handoffs, marketing,
     model::{BusinessError, Mutation, Workspace},
-    storage::{BusinessStore, StorageError},
+    storage::{BusinessStore, StorageError, StoredArticle},
 };
 use axum::{
     Json, Router,
@@ -10,11 +10,18 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post, put},
 };
 use serde::Deserialize;
-use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
 use url::Url;
 
 #[derive(Clone)]
@@ -186,6 +193,18 @@ pub fn router_with_allowed_origins(
         .route("/api/handoffs/{id}", get(handoff))
         .route("/api/handoffs/{id}/continuation", get(continuation))
         .route("/api/files", post(upload))
+        .route("/api/platforms", get(platforms))
+        .route("/api/articles", get(list_articles).post(create_article))
+        .route(
+            "/api/articles/{id}",
+            get(get_article).put(update_article).delete(delete_article),
+        )
+        .route("/api/articles/{id}/package", post(package_article))
+        .route(
+            "/api/articles/{id}/packages/{platform}",
+            get(article_package),
+        )
+        .route("/api/publish/status", get(publish_status))
         .route("/files/{id}", get(download))
         .route("/assets/{file}", get(asset))
         .route("/", get(index))
@@ -193,6 +212,12 @@ pub fn router_with_allowed_origins(
         .route("/experiments", get(index))
         .route("/handoffs", get(index))
         .route("/results", get(index))
+        .route("/brief", get(index))
+        .route("/articles", get(index))
+        .route("/articles/new", get(index))
+        .route("/articles/{id}", get(index))
+        .route("/publishing", get(index))
+        .route("/platforms", get(index))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             allowed_origins,
@@ -308,6 +333,275 @@ fn same_origin(left: &AllowedOrigin, right: &AllowedOrigin) -> bool {
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(json!({"application": "kirzner", "backend": state.store.backend()}))
+}
+
+async fn platforms() -> Json<Value> {
+    Json(json!({"platforms": crate::publish::platform_catalog()}))
+}
+
+async fn list_articles(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        json!({"articles": state.store.list_articles().await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ArticleInput {
+    title: String,
+    #[serde(default)]
+    summary: Option<String>,
+    body_markdown: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    cover: Option<String>,
+}
+
+fn validate_article(input: &mut ArticleInput) -> Result<(), ApiError> {
+    input.title = input.title.trim().to_owned();
+    if input.title.is_empty() || input.title.chars().count() > 200 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Title must contain 1–200 characters".into(),
+        ));
+    }
+    if input.body_markdown.len() > 524_288 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Article body exceeds 524288 bytes".into(),
+        ));
+    }
+    input.tags = input.tags.iter().map(|tag| tag.trim().to_owned()).collect();
+    if input.tags.len() > 20 || input.tags.iter().any(String::is_empty) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Tags must be nonempty and contain at most 20 entries".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn timestamp() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .to_string()
+}
+
+static ARTICLE_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+async fn create_article(
+    State(state): State<Arc<AppState>>,
+    input: Result<Json<ArticleInput>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(mut input) = input.map_err(|error| ApiError(error.status(), error.body_text()))?;
+    validate_article(&mut input)?;
+    let time = timestamp();
+    let article = StoredArticle {
+        id: format!(
+            "art-{time}-{:x}",
+            ARTICLE_ID_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ),
+        title: input.title,
+        summary: input.summary,
+        body_markdown: input.body_markdown,
+        tags: input.tags,
+        category: input.category,
+        cover: input.cover,
+        created_at: time.clone(),
+        updated_at: time,
+    };
+    state.store.create_article(&article).await?;
+    Ok((StatusCode::CREATED, Json(article)).into_response())
+}
+
+async fn get_article(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<StoredArticle>, ApiError> {
+    state
+        .store
+        .get_article(&id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Article not found".into()))
+}
+
+async fn update_article(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    input: Result<Json<ArticleInput>, JsonRejection>,
+) -> Result<Json<StoredArticle>, ApiError> {
+    let Json(mut input) = input.map_err(|error| ApiError(error.status(), error.body_text()))?;
+    validate_article(&mut input)?;
+    let Some(mut article) = state.store.get_article(&id).await? else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Article not found".into()));
+    };
+    article.title = input.title;
+    article.summary = input.summary;
+    article.body_markdown = input.body_markdown;
+    article.tags = input.tags;
+    article.category = input.category;
+    article.cover = input.cover;
+    let next_timestamp = timestamp();
+    article.updated_at = if next_timestamp <= article.updated_at {
+        article
+            .updated_at
+            .parse::<u128>()
+            .unwrap_or_default()
+            .saturating_add(1)
+            .to_string()
+    } else {
+        next_timestamp
+    };
+    if !state.store.update_article(&article).await? {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Article not found".into()));
+    }
+    Ok(Json(article))
+}
+
+async fn delete_article(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if state.store.delete_article(&id).await? {
+        Ok(Json(json!({"deleted": true, "id": id})))
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "Article not found".into()))
+    }
+}
+
+#[derive(Deserialize)]
+struct PackageInput {
+    platforms: Vec<String>,
+}
+
+async fn package_article(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    input: Result<Json<PackageInput>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    if !safe_article_id(&id) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Invalid article ID".into(),
+        ));
+    }
+    let Json(input) = input.map_err(|error| ApiError(error.status(), error.body_text()))?;
+    let mut platforms = input.platforms;
+    platforms.sort();
+    platforms.dedup();
+    if platforms.is_empty()
+        || platforms
+            .iter()
+            .any(|platform| !crate::publish::is_valid_platform(platform))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Choose one or more valid platforms".into(),
+        ));
+    }
+    let article = state
+        .store
+        .get_article(&id)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Article not found".into()))?;
+    let (experiment_id, workspace_revision, packages) =
+        crate::publish::package_stored_article(&state.store, &state.data_dir, &article, &platforms)
+            .await
+            .map_err(publish_error)?;
+    Ok(Json(
+        json!({"article_id": id, "experiment_id": experiment_id, "workspace_revision": workspace_revision, "packages": packages}),
+    ))
+}
+
+fn safe_article_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains('/')
+        && !id.contains("..")
+        && !id.contains('\\')
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn publish_error(error: crate::publish::PublishError) -> ApiError {
+    match error {
+        crate::publish::PublishError::Business(crate::model::BusinessError::Invalid(message)) => {
+            ApiError(StatusCode::BAD_REQUEST, message)
+        }
+        crate::publish::PublishError::Business(crate::model::BusinessError::NotFound(message)) => {
+            ApiError(StatusCode::NOT_FOUND, message)
+        }
+        _ => ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not create publication package".into(),
+        ),
+    }
+}
+
+async fn article_package(
+    State(state): State<Arc<AppState>>,
+    Path((id, platform)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    if !safe_article_id(&id) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Invalid article ID".into(),
+        ));
+    }
+    if !crate::publish::is_valid_platform(&platform) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Package not found".into()));
+    }
+    let directory = state.data_dir.join("packages").join(&id).join(&platform);
+    let read = |name: &str| std::fs::read_to_string(directory.join(name));
+    let manifest: Value = serde_json::from_str(
+        &read("manifest.json")
+            .map_err(|_| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?,
+    )
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Package manifest is invalid".into(),
+        )
+    })?;
+    let article_md = read("article.md")
+        .map_err(|_| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?;
+    let checklist_md = read("checklist.md")
+        .map_err(|_| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?;
+    let article_html = read("article.html").ok();
+    let supervised_draft = read("supervised-draft.json")
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    Ok(Json(
+        json!({"article_id": id, "platform": platform, "manifest": manifest, "article_md": article_md, "article_html": article_html, "checklist_md": checklist_md, "supervised_draft": supervised_draft}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct PublishStatusQuery {
+    experiment: Option<String>,
+    attempt: Option<String>,
+    platform: Option<String>,
+}
+
+async fn publish_status(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<PublishStatusQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let workspace = state.store.load_workspace(&state.workspace_id).await?;
+    let items = crate::publish::status_filtered(
+        &workspace,
+        query.experiment.as_deref(),
+        query.attempt.as_deref(),
+        query.platform.as_deref(),
+    );
+    Ok(Json(
+        json!({"workspace_revision": workspace.revision, "items": items}),
+    ))
 }
 async fn workspace(State(state): State<Arc<AppState>>) -> Result<Json<Workspace>, ApiError> {
     Ok(Json(state.store.load_workspace(&state.workspace_id).await?))

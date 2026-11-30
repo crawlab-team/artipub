@@ -1,6 +1,7 @@
 //! SQLite business store for a small workspace aggregate. Immutable business
 //! revisions are inside it; this is not an event sourcing framework.
 use crate::model::Workspace;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{
     SqlitePool,
@@ -29,6 +30,19 @@ pub enum StorageError {
 }
 pub type Result<T> = std::result::Result<T, StorageError>;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredArticle {
+    pub id: String,
+    pub title: String,
+    pub summary: Option<String>,
+    pub body_markdown: String,
+    pub tags: Vec<String>,
+    pub category: Option<String>,
+    pub cover: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Clone)]
 pub struct BusinessStore {
     pool: SqlitePool,
@@ -46,6 +60,8 @@ impl BusinessStore {
             .connect_with(options)
             .await?;
         sqlx::migrate!("./migrations/sqlite").run(&pool).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS articles (id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT, body_markdown TEXT NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]', category TEXT, cover TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+            .execute(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -86,6 +102,42 @@ impl BusinessStore {
             .transpose()
     }
 
+    pub async fn list_articles(&self) -> Result<Vec<StoredArticle>> {
+        let rows = sqlx::query_as::<_, (String, String, Option<String>, String, String, Option<String>, Option<String>, String, String)>(
+            "SELECT id, title, summary, body_markdown, tags_json, category, cover, created_at, updated_at FROM articles ORDER BY updated_at DESC, id ASC",
+        ).fetch_all(&self.pool).await?;
+        rows.into_iter().map(article_from_row).collect()
+    }
+
+    pub async fn get_article(&self, id: &str) -> Result<Option<StoredArticle>> {
+        let row = sqlx::query_as::<_, (String, String, Option<String>, String, String, Option<String>, Option<String>, String, String)>(
+            "SELECT id, title, summary, body_markdown, tags_json, category, cover, created_at, updated_at FROM articles WHERE id = ?",
+        ).bind(id).fetch_optional(&self.pool).await?;
+        row.map(article_from_row).transpose()
+    }
+
+    pub async fn create_article(&self, article: &StoredArticle) -> Result<()> {
+        let tags = serde_json::to_string(&article.tags)?;
+        sqlx::query("INSERT INTO articles (id, title, summary, body_markdown, tags_json, category, cover, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .bind(&article.id).bind(&article.title).bind(&article.summary).bind(&article.body_markdown).bind(tags).bind(&article.category).bind(&article.cover).bind(&article.created_at).bind(&article.updated_at).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn update_article(&self, article: &StoredArticle) -> Result<bool> {
+        let tags = serde_json::to_string(&article.tags)?;
+        let result = sqlx::query("UPDATE articles SET title = ?, summary = ?, body_markdown = ?, tags_json = ?, category = ?, cover = ?, updated_at = ? WHERE id = ?")
+            .bind(&article.title).bind(&article.summary).bind(&article.body_markdown).bind(tags).bind(&article.category).bind(&article.cover).bind(&article.updated_at).bind(&article.id).execute(&self.pool).await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    pub async fn delete_article(&self, id: &str) -> Result<bool> {
+        let result = sqlx::query("DELETE FROM articles WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub async fn commit_workspace(&self, expected: i64, workspace: &Workspace) -> Result<()> {
         if workspace.revision != expected + 1 {
             return Err(StorageError::StaleRevision);
@@ -109,6 +161,32 @@ impl BusinessStore {
     pub fn backend(&self) -> &'static str {
         "sqlite"
     }
+}
+
+type ArticleRow = (
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+);
+
+fn article_from_row(row: ArticleRow) -> Result<StoredArticle> {
+    Ok(StoredArticle {
+        id: row.0,
+        title: row.1,
+        summary: row.2,
+        body_markdown: row.3,
+        tags: serde_json::from_str(&row.4)?,
+        category: row.5,
+        cover: row.6,
+        created_at: row.7,
+        updated_at: row.8,
+    })
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
