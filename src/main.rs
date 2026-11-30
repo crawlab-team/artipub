@@ -37,7 +37,7 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     kirzner campaign check-bluesky-health [url]\n  \
     kirzner campaign run <campaign.md> --use-credential-store \
     [--bluesky-credential <id>] [--github-credential <id>]\n  \
-    kirzner monitoring collect [--platform bluesky|vercel|all]\n  \
+    kirzner monitoring collect [--platform bluesky|vercel|all] [--track-path <path>]...\n  \
     kirzner credentials <import-env|rotate-kek|list>\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
@@ -347,18 +347,31 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let [group, rest @ ..] = args.as_slice()
         && group == "monitoring"
     {
-        let platforms = match rest {
-            [collect] if collect == "collect" => Platforms::All,
-            [collect, flag, platform] if collect == "collect" && flag == "--platform" => {
-                match text(platform)? {
-                    "bluesky" => Platforms::Bluesky,
-                    "vercel" => Platforms::Vercel,
-                    "all" => Platforms::All,
-                    _ => return Err(usage().into()),
-                }
-            }
-            _ => return Err(usage().into()),
+        let [verb, flags @ ..] = rest else {
+            return Err(usage().into());
         };
+        if verb != "collect" {
+            return Err(usage().into());
+        }
+        let mut platforms = None;
+        let mut track_paths = Vec::new();
+        for pair in flags.chunks(2) {
+            let [flag, value] = pair else {
+                return Err(usage().into());
+            };
+            match text(flag)? {
+                "--platform" if platforms.is_none() => {
+                    platforms = Some(match text(value)? {
+                        "bluesky" => Platforms::Bluesky,
+                        "vercel" => Platforms::Vercel,
+                        "all" => Platforms::All,
+                        _ => return Err(usage().into()),
+                    });
+                }
+                "--track-path" => track_paths.push(text(value)?.to_owned()),
+                _ => return Err(usage().into()),
+            }
+        }
         let store = open_business_store(&data).await?;
         let credentials = store
             .credential_database()
@@ -368,8 +381,9 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             .collect(
                 &store,
                 &credentials,
-                platforms,
+                platforms.unwrap_or(Platforms::All),
                 time::OffsetDateTime::now_utc(),
+                &track_paths,
             )
             .await?;
         println!("{}", serde_json::to_string(&collected)?);

@@ -1,5 +1,7 @@
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Row, SqlitePool, sqlite::SqliteRow};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
 pub struct MonitoringStore {
@@ -149,6 +151,10 @@ impl MonitoringStore {
             );
             CREATE INDEX IF NOT EXISTS monitoring_bluesky_posts_by_actor
             ON monitoring_post_snapshots (platform, actor_id, uri);
+            CREATE TABLE IF NOT EXISTS monitoring_tracked_paths (
+                project_id TEXT NOT NULL, request_path TEXT NOT NULL,
+                PRIMARY KEY (project_id, request_path)
+            );
             CREATE TABLE IF NOT EXISTS monitoring_attention_items (
                 id TEXT NOT NULL PRIMARY KEY, platform TEXT NOT NULL, post_url TEXT NOT NULL,
                 kind TEXT NOT NULL CHECK (kind IN ('unreplied_comment', 'failed_publish', 'needs_approval')),
@@ -317,13 +323,38 @@ impl MonitoringStore {
         date: &str,
     ) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT DISTINCT request_path FROM monitoring_page_view_snapshots
+            "SELECT request_path FROM monitoring_tracked_paths WHERE project_id = ?
+             UNION
+             SELECT request_path FROM monitoring_page_view_snapshots
              WHERE platform = 'vercel' AND project_id = ? AND snapshot_date <= ?",
         )
+        .bind(project_id)
         .bind(project_id)
         .bind(date)
         .fetch_all(&self.pool)
         .await
+    }
+
+    pub(super) async fn track_vercel_paths(
+        &self,
+        project_id: &str,
+        paths: &[String],
+    ) -> Result<(), sqlx::Error> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        for path in paths {
+            sqlx::query(
+                "INSERT INTO monitoring_tracked_paths (project_id, request_path) VALUES (?, ?)
+                 ON CONFLICT (project_id, request_path) DO NOTHING",
+            )
+            .bind(project_id)
+            .bind(path)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await
     }
 
     pub(super) async fn bluesky_uris(
@@ -380,7 +411,7 @@ impl MonitoringStore {
         .try_map(compared::<Post, PostWow>)
         .fetch_all(&mut *tx)
         .await?;
-        let page_views = sqlx::query(
+        let mut page_views = sqlx::query(
             "SELECT s.*, b.snapshot_date AS baseline_date, s.pageviews_day - b.pageviews_day AS wow_pageviews_day,
                     s.visitors_day - b.visitors_day AS wow_visitors_day, s.pageviews_7d - b.pageviews_7d AS wow_pageviews_7d,
                     s.visitors_7d - b.visitors_7d AS wow_visitors_7d
@@ -407,6 +438,7 @@ impl MonitoringStore {
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
+        set_vercel_slugs(&mut page_views);
 
         let collected_at = accounts
             .iter()
@@ -422,6 +454,58 @@ impl MonitoringStore {
             page_views,
             attention,
         })
+    }
+}
+
+fn set_vercel_slugs(pages: &mut [Compared<PageView, PageViewWow>]) {
+    let mut projects: BTreeMap<&str, &PageView> = BTreeMap::new();
+    for row in pages.iter() {
+        let page = &row.snapshot;
+        let latest = projects.entry(&page.project_id).or_insert(page);
+        if page.collected_at > latest.collected_at {
+            *latest = page;
+        }
+    }
+    let base_slugs: BTreeMap<String, String> = projects
+        .into_iter()
+        .map(|(id, page)| {
+            let base = page.project_slug.trim_start_matches(['-', '_', '.']);
+            let base = if base.is_empty() { "vercel" } else { base };
+            (id.to_owned(), base.chars().take(64).collect())
+        })
+        .collect();
+    let mut counts = BTreeMap::new();
+    for base in base_slugs.values() {
+        *counts.entry(base.as_str()).or_insert(0usize) += 1;
+    }
+    let mut reserved: BTreeSet<_> = base_slugs.values().cloned().collect();
+    let slugs: BTreeMap<_, _> = base_slugs
+        .iter()
+        .map(|(id, base)| {
+            let slug = if counts[base.as_str()] == 1 {
+                base.clone()
+            } else {
+                let digest = format!("{:x}", Sha256::digest(id.as_bytes()));
+                let tag = &digest[..8];
+                let mut suffix = format!("-{tag}");
+                let mut index = 1;
+                loop {
+                    let prefix: String = base.chars().take(64 - suffix.len()).collect();
+                    let candidate = format!("{prefix}{suffix}");
+                    if reserved.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                    index += 1;
+                    suffix = format!("-{tag}-{index}");
+                }
+            };
+            (id.as_str(), slug)
+        })
+        .collect();
+    for row in pages {
+        row.snapshot
+            .project_slug
+            .clone_from(&slugs[row.snapshot.project_id.as_str()]);
     }
 }
 

@@ -105,9 +105,23 @@ impl Collector {
         credentials: &credentials::Store,
         platforms: Platforms,
         at: OffsetDateTime,
+        track_paths: &[String],
     ) -> Result<Collection, Error> {
         let at = at.to_offset(UtcOffset::UTC);
         let monitoring = business.monitoring_store();
+        let credentials_to_use = credentials.list().await?;
+        let usable = |status: &str| matches!(status, "valid" | "expiring");
+        if !track_paths.is_empty()
+            && (platforms.provider("vercel").is_none()
+                || track_paths
+                    .iter()
+                    .any(|path| !vercel::is_request_path(path))
+                || !credentials_to_use
+                    .iter()
+                    .any(|row| row.provider == "vercel" && usable(&row.status)))
+        {
+            return Err(Error::Invalid);
+        }
         let confirmed_posts = if matches!(platforms, Platforms::Bluesky | Platforms::All) {
             business
                 .read_workspace(LOCAL_WORKSPACE_ID)
@@ -140,11 +154,11 @@ impl Collector {
         };
         let mut ran = false;
         let mut failure = None;
-        for credential in credentials.list().await? {
+        for credential in credentials_to_use {
             let Some(provider) = platforms.provider(&credential.provider) else {
                 continue;
             };
-            if !matches!(credential.status.as_str(), "valid" | "expiring") {
+            if !usable(&credential.status) {
                 continue;
             }
             ran = true;
@@ -176,7 +190,7 @@ impl Collector {
                             team_id: team_id.as_deref(),
                         };
                         self.vercel
-                            .collect_vercel(&monitoring, target, at.date(), &mut total)
+                            .collect_vercel(&monitoring, target, at.date(), &mut total, track_paths)
                             .await
                     }
                     Payload::GitHub { .. } => Err(Error::Target),

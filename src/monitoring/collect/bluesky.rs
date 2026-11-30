@@ -175,13 +175,20 @@ fn public_time(value: &str) -> Option<String> {
 }
 
 fn sanitize(text: &str, secret: &str) -> Option<String> {
-    static MARKUP_ADDRESS_OR_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+    static SENSITIVE_TEXT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)<[^<>]*>|",
             r"[\p{L}\p{N}_%+!#$&'*/=?^{}|~-]+(?:\s*\.\s*[\p{L}\p{N}_%+!#$&'*/=?^{}|~-]+)*\s*@\s*[\p{L}\p{N}-]+(?:\s*\.\s*[\p{L}\p{N}-]+)*|",
             r"@\s*[\p{L}\p{N}-]+(?:\s*\.\s*[\p{L}\p{N}-]+)*|",
-            r"\b(?:(?:[a-z0-9]\s*){4}-\s*){3}(?:[a-z0-9]\s*){3}[a-z0-9]\b",
+            r"\b(?:[a-z0-9-]+\s*\.\s*)+bsky\s*\.\s*social\b|",
+            r"\bd\s*i\s*d\s*:\s*[a-z0-9]+\s*:\s*[a-z0-9._:%-]+|",
+            r"\b(?:(?:[a-z0-9]\s*){4}-\s*){3}(?:[a-z0-9]\s*){3}[a-z0-9]\b|",
+            r"[^\s<>]{24,}",
         )).expect("fixed excerpt pattern")
+    });
+    static INCOMPLETE_IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)@|\bd\s*i\s*d\s*:|\bbsky\s*\.\s*social\b")
+            .expect("fixed identifier pattern")
     });
     // A line break can split a token at any character. Discard the rest of the
     // excerpt once the token prefix is seen so no continuation is exposed.
@@ -199,7 +206,10 @@ fn sanitize(text: &str, secret: &str) -> Option<String> {
     let mut normalized = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     redact_password(&mut normalized, secret);
     let redacted = TOKEN.replace(&normalized, "[redacted]");
-    let redacted = MARKUP_ADDRESS_OR_PASSWORD.replace_all(&redacted, "[redacted]");
+    let redacted = SENSITIVE_TEXT.replace_all(&redacted, "[redacted]");
+    if INCOMPLETE_IDENTIFIER.is_match(&redacted) {
+        return None;
+    }
     let excerpt: String = redacted
         .replace(['<', '>'], " ")
         .split_whitespace()
@@ -454,5 +464,20 @@ mod tests {
         ] {
             assert_eq!(sanitize(text, ""), Some("Key [redacted]".into()));
         }
+    }
+
+    #[test]
+    fn excerpts_redact_bare_identifiers_and_opaque_secrets() {
+        assert_eq!(
+            sanitize(
+                "Handles foo.bsky.social FOO . BSKY . SOCIAL did:plc:test did:web:example.com abcd-efgh-ijkl-mnop 0123456789abcdefghijklmn.",
+                "",
+            ),
+            Some(
+                "Handles [redacted] [redacted] [redacted] [redacted] [redacted] [redacted]".into()
+            )
+        );
+        assert_eq!(sanitize("Unknown identity did:plc:", ""), None);
+        assert_eq!(sanitize("Incomplete address reader@", ""), None);
     }
 }

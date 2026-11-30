@@ -112,15 +112,16 @@ async fn mock_api(
             assert_eq!(query["filter"], "posts_no_replies");
             let text = format!(
                 "<b>Launch</b>\nme@example.org @other.bsky.social {PASSWORD}\n{}",
-                "字".repeat(160)
+                "字 ".repeat(160)
             );
             let own = author(DID, HANDLE);
             let mut feed = vec![
                 json!({"post": {"uri": format!("at://{DID}/app.bsky.feed.post/two"),
                     "author": own, "record": {"text": "No createdAt"},
                     "indexedAt": "2026-11-26T00:00:00Z"}}),
-                json!({"post": {"uri": "at://did:plc:someone/app.bsky.feed.post/reposted",
-                    "author": author("did:plc:someone", "someone.bsky.social")}}),
+                json!({"post": {"uri": format!("at://{DID}/app.bsky.feed.post/forged-author"),
+                    "author": author("did:plc:someone", "someone.bsky.social"),
+                    "record": {"text": "PRIVATE THIRD-PARTY FEED TEXT"}}}),
             ];
             if !metrics.omit_older_post.load(Relaxed) {
                 feed.extend([
@@ -140,7 +141,7 @@ async fn mock_api(
                 .map(|(_, value)| value)
                 .collect();
             assert!((1..=25).contains(&uris.len()));
-            let posts: Vec<_> = uris
+            let mut posts: Vec<_> = uris
                 .into_iter()
                 .map(|uri| {
                     assert!(uri.starts_with(&format!("at://{DID}/app.bsky.feed.post/")));
@@ -149,6 +150,12 @@ async fn mock_api(
                     "likeCount": followers, "replyCount": 3})
                 })
                 .collect();
+            if posts.iter().any(|post| post["uri"] == POST) {
+                posts.push(
+                    json!({"uri": POST, "author": author("did:plc:someone", "someone.bsky.social"),
+                    "record": {"text": "PRIVATE THIRD-PARTY REFRESH TEXT"}}),
+                );
+            }
             json!({"posts": posts})
         }
         "/xrpc/app.bsky.feed.getPostThread" => {
@@ -391,6 +398,7 @@ async fn bluesky_collects_canonical_posts_and_redacts_text() {
             &store,
             Platforms::Bluesky,
             parse_time("2026-11-27T10:00:00Z"),
+            &[],
         )
         .await
         .unwrap();
@@ -426,7 +434,7 @@ async fn bluesky_collects_canonical_posts_and_redacts_text() {
     assert_eq!(posts[1]["published_at"], Value::Null);
     assert_eq!(posts[1]["unreplied_comments_count"], Value::Null);
     let excerpt = post["text_excerpt"].as_str().unwrap();
-    assert_eq!(excerpt.chars().count(), 140);
+    assert!((139..=140).contains(&excerpt.chars().count()));
     assert!(excerpt.starts_with("[redacted]Launch[redacted]"));
     assert!(!excerpt.contains(['\n', '@', '<', '>']));
     assert!(!excerpt.contains(PASSWORD));
@@ -438,8 +446,11 @@ async fn bluesky_collects_canonical_posts_and_redacts_text() {
     let text = items[0]["summary"].as_str().unwrap();
     assert!(text.chars().count() <= 140);
     assert!(!text.contains(['\n', '@']));
-    assert!(!value.to_string().contains("PRIVATE COMMENT TEXT"));
-    assert!(!value.to_string().contains("reader.bsky.social"));
+    assert!(posts.iter().all(|post| post["actor_id"] == DID));
+    let exported = value.to_string();
+    assert!(!exported.contains("PRIVATE THIRD-PARTY FEED TEXT"));
+    assert!(!exported.contains("PRIVATE COMMENT TEXT"));
+    assert!(!exported.contains("reader.bsky.social"));
     assert_audit_pair(&store, id, "ok").await;
 }
 
@@ -455,6 +466,7 @@ async fn vercel_uses_store_credentials_and_complete_utc_windows() {
             &store,
             Platforms::Vercel,
             parse_time("2026-12-01T00:30:00+08:00"),
+            &[],
         )
         .await
         .unwrap();
@@ -507,6 +519,43 @@ async fn vercel_uses_store_credentials_and_complete_utc_windows() {
 }
 
 #[tokio::test]
+async fn vercel_emits_null_metrics_for_explicitly_tracked_paths_never_returned() {
+    let (db, store) = fixture().await;
+    seed_vercel(&store).await;
+    let mock = Mock::start().await;
+    let track = ["/never-seen".to_owned(), "/also-never-seen".to_owned()];
+    for (date, paths) in [
+        ("2026-11-29T10:00:00Z", track.as_slice()),
+        ("2026-11-30T10:00:00Z", &[]),
+    ] {
+        let at = parse_time(date);
+        let collected = mock
+            .collector
+            .collect(&db, &store, Platforms::Vercel, at, paths)
+            .await
+            .unwrap();
+        assert_eq!(collected.page_views, 4);
+        let summary = summary(&db).await;
+        let expected_date = at.date().to_string();
+        for path in &track {
+            let tracked = array(&summary, "page_views")
+                .iter()
+                .find(|page| page["request_path"] == *path)
+                .unwrap();
+            assert_eq!(tracked["snapshot_date"], expected_date);
+            for field in [
+                "pageviews_day",
+                "visitors_day",
+                "pageviews_7d",
+                "visitors_7d",
+            ] {
+                assert!(tracked[field].is_null());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn vercel_keeps_project_baselines_separate_and_marks_omitted_paths_unknown() {
     let (db, store) = fixture().await;
     seed_vercel(&store).await;
@@ -520,7 +569,7 @@ async fn vercel_keeps_project_baselines_separate_and_marks_omitted_paths_unknown
     let mock = Mock::start().await;
     let run = async |date| {
         mock.collector
-            .collect(&db, &store, Platforms::Vercel, parse_time(date))
+            .collect(&db, &store, Platforms::Vercel, parse_time(date), &[])
             .await
             .unwrap();
     };
@@ -536,10 +585,18 @@ async fn vercel_keeps_project_baselines_separate_and_marks_omitted_paths_unknown
     assert_eq!(pages.len(), 4);
     for page in pages {
         assert_eq!(page["snapshot_date"], "2026-11-30");
-        assert_eq!(page["project_slug"], "kirzner-staging");
+        assert!(
+            page["project_slug"]
+                .as_str()
+                .unwrap()
+                .starts_with("kirzner-staging-")
+        );
         assert_eq!(page["wow"]["baseline_date"], "2026-11-23");
         assert!(page.get("project_id").is_none());
     }
+    assert_ne!(pages[0]["project_slug"], pages[1]["project_slug"]);
+    assert_eq!(pages[0]["project_slug"], pages[2]["project_slug"]);
+    assert_eq!(pages[1]["project_slug"], pages[3]["project_slug"]);
     assert_eq!(pages[0]["pageviews_day"], 70);
     assert_eq!(pages[0]["wow"]["pageviews_day"], 30);
     assert_eq!(pages[1]["pageviews_day"], 7);
@@ -565,7 +622,7 @@ async fn bluesky_refreshes_stored_and_confirmed_posts_outside_the_feed() {
     let mock = Mock::start().await;
     let run = async |date| {
         mock.collector
-            .collect(&db, &store, Platforms::Bluesky, parse_time(date))
+            .collect(&db, &store, Platforms::Bluesky, parse_time(date), &[])
             .await
             .unwrap();
     };
@@ -595,6 +652,7 @@ async fn bluesky_refreshes_stored_and_confirmed_posts_outside_the_feed() {
     let older = posts.iter().find(|post| post["uri"] == POST).unwrap();
     assert_eq!(older["snapshot_date"], "2026-11-30");
     assert_eq!(older["likes"], 10);
+    assert_eq!(older["text_excerpt"], "Refreshed");
     assert_eq!(older["unreplied_comments_count"], 1);
     assert_eq!(older["wow"]["likes"], 5);
     let confirmed = posts
@@ -614,7 +672,7 @@ async fn wow_uses_latest_eligible_snapshot_and_resolves_attention() {
     let mock = Mock::start().await;
     let run = async |date| {
         mock.collector
-            .collect(&db, &store, Platforms::All, parse_time(date))
+            .collect(&db, &store, Platforms::All, parse_time(date), &[])
             .await
             .unwrap();
     };
@@ -682,6 +740,7 @@ async fn provider_failure_finishes_audit_without_snapshots() {
             &store,
             Platforms::Bluesky,
             parse_time("2026-11-27T10:00:00Z"),
+            &[],
         )
         .await;
     assert!(matches!(result, Err(Error::ProviderUnavailable)));

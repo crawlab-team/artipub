@@ -27,6 +27,7 @@ impl Endpoint {
         target: Target<'_>,
         day: Date,
         total: &mut Collection,
+        track_paths: &[String],
     ) -> Result<(), Error> {
         let window_day = day
             .checked_sub(Duration::days(1))
@@ -56,6 +57,12 @@ impl Endpoint {
         {
             return Err(Error::ProviderUnavailable);
         }
+        if track_paths.iter().any(|path| path.contains(target.token)) {
+            return Err(Error::Invalid);
+        }
+        monitoring
+            .track_vercel_paths(&project.id, track_paths)
+            .await?;
 
         let (daily, weekly) = tokio::try_join!(
             self.analytics(&target, &window_day, &until),
@@ -66,6 +73,7 @@ impl Endpoint {
             .keys()
             .chain(weekly.keys())
             .chain(tracked.iter())
+            .filter(|path| !path.contains(target.token))
             .collect();
         let pages: Vec<_> = paths
             .into_iter()
@@ -115,13 +123,14 @@ impl Endpoint {
         Ok(result
             .data
             .into_iter()
-            .filter(|row| {
-                row.request_path.starts_with('/') && !row.request_path.chars().any(char::is_control)
-            })
-            .filter(|row| !row.request_path.contains(target.token))
+            .filter(|row| is_request_path(&row.request_path))
             .map(|row| (row.request_path.clone(), row))
             .collect())
     }
+}
+
+pub(super) fn is_request_path(path: &str) -> bool {
+    path.starts_with('/') && !path.chars().any(char::is_control)
 }
 
 #[derive(Deserialize)]
