@@ -93,6 +93,7 @@ const metrics = {
     mobile_overflow: null,
     supplemental_route_changes: [],
   },
+  artipub_article_to_draft: { completed: false, mobile_overflow: null },
   visual_screenshots: [],
   visual_capture_errors: [],
   page_errors: pageErrors,
@@ -173,16 +174,17 @@ async function recordObservation(result, actionId, label) {
   await input('Proposed learning', 'No business learning is asserted by this synthetic record.', result)
   await submit('Record business observation', result)
 }
-async function captureStage(stage, widths, themes, bestEffort = false) {
+async function captureStage(stage, widths, themes, bestEffort = false, capturePage = page) {
   await mkdir('test-results', { recursive: true })
   for (const width of widths) {
     for (const theme of themes) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
-      await page.emulateMedia({ colorScheme: theme })
+      await capturePage.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      await capturePage.emulateMedia({ colorScheme: theme })
+      await capturePage.waitForFunction(dark => document.documentElement.classList.contains('dark') === dark, theme === 'dark')
       for (const capture of ['viewport', 'fullpage']) {
         const filename = `${stage}-${width}-${theme}-${capture}.png`
         try {
-          await page.screenshot({ path: `test-results/${filename}`, fullPage: capture === 'fullpage', animations: 'disabled' })
+          await capturePage.screenshot({ path: `test-results/${filename}`, fullPage: capture === 'fullpage', animations: 'disabled' })
           metrics.visual_screenshots.push(filename)
         } catch (error) {
           metrics.visual_capture_errors.push({ filename, message: error instanceof Error ? error.message : String(error) })
@@ -191,12 +193,12 @@ async function captureStage(stage, widths, themes, bestEffort = false) {
       }
     }
   }
-  await page.setViewportSize({ width: 1280, height: 900 })
-  await page.emulateMedia({ colorScheme: 'light' })
+  await capturePage.setViewportSize({ width: 1280, height: 900 })
+  await capturePage.emulateMedia({ colorScheme: 'light' })
 }
 
 try {
-  await page.goto(base)
+  await page.goto(`${base}/brief`)
   const starter = panel('Your first business brief')
   await starter.getByRole('heading', { level: 2, name: 'Your first business brief', exact: true }).waitFor()
   await captureStage('minimal-start', [1280], ['light'])
@@ -488,7 +490,7 @@ try {
 
   primaryRouteChanges = await routeChanges()
   assert.deepEqual(primaryRouteChanges, [
-    { from: '/', to: '/opportunities' },
+    { from: '/brief', to: '/opportunities' },
     { from: '/opportunities', to: '/experiments' },
   ])
   metrics.measured_primary_journey.primary_route_changes = primaryRouteChanges
@@ -506,7 +508,7 @@ try {
   primaryFrozen = true
   await captureStage('primary-reopen', [1280, 390], ['light', 'dark'])
 
-  await page.goto(base)
+  await navigate('Business brief', '/brief')
   const resumeExperiment = page.getByRole('link', { name: 'Resume current experiment', exact: true })
   await resumeExperiment.waitFor()
   assert.equal(await resumeExperiment.getAttribute('href'), `/experiments?experiment=${encodeURIComponent(experimentId)}`)
@@ -940,10 +942,11 @@ try {
   current = await workspace()
   experiment = current.experiments.find(item => item.id === experimentId)
   metrics.supplemental_regressions.supplemental_route_changes = routeRegressionEvents.slice(primaryRouteChanges.length)
+  await verifyArticleToDraft()
   metrics.page_errors = pageErrors
   assert.deepEqual(pageErrors, [])
   metrics.completed = true
-  console.log('PASS: synthetic primary founder flow and separately measured return, version, historical, multiple-experiment, status-label, reconciliation, file-compatibility, and responsive regressions.')
+  console.log('PASS: synthetic primary founder flow and separately measured return, version, historical, multiple-experiment, status-label, reconciliation, file-compatibility, and responsive regressions, plus the synthetic ArtiPub article-to-draft journey.')
 } finally {
   metrics.page_errors = pageErrors
   try {
@@ -958,4 +961,125 @@ try {
   try { await context.tracing.stop({ path: 'test-results/browser-trace.zip' }) } catch { /* best-effort trace artifact */ }
   await writeFile('test-results/founder-friction.json', `${JSON.stringify(metrics, null, 2)}\n`)
   await browser.close()
+}
+
+async function verifyArticleToDraft() {
+  const studio = await context.newPage()
+  studio.setDefaultTimeout(10000)
+  studio.on('pageerror', error => pageErrors.push(error.message))
+  const publishingNav = studio.getByRole('navigation', { name: 'Publishing', exact: true })
+  const businessNav = studio.getByRole('navigation', { name: 'Business loop', exact: true })
+  const title = 'SYNTHETIC Draft Packaging Walkthrough'
+  const revisedTitle = `${title} (edited)`
+  const markdown = '# Synthetic preview heading\n\nA **bold** sentence with *emphasis* and `inline code`.\n\n- One test item\n\n> Draft evidence stays local.\n\n```js\nconst sample = 1\n```\n\n---\n\n[Reference](https://example.com/)\n\n<strong>Literal HTML</strong>\n'
+  const editedMarkdown = `${markdown}\nThe saved edit is in the bundle.\n`
+  const evidence = metrics.artipub_article_to_draft
+
+  try {
+    await studio.emulateMedia({ colorScheme: 'light' })
+    await studio.goto(base)
+    await studio.getByRole('heading', { name: 'Article Library', exact: true }).waitFor()
+    assert.equal(await studio.title(), 'Kirzner · ArtiPub Publishing Studio')
+    await studio.getByText('Draft-first publishing', { exact: true }).waitFor()
+    await studio.getByRole('link', { name: 'Create your first article', exact: true }).waitFor()
+    assert.equal(await publishingNav.getByRole('link').count(), 4)
+    assert.equal(await businessNav.getByRole('link').count(), 5)
+    await studio.getByRole('button', { name: 'Collapse sidebar' }).click()
+    await publishingNav.getByRole('link', { name: 'Articles', exact: true }).waitFor()
+    assert.equal(await studio.getByText('Draft-first publishing', { exact: true }).isVisible(), false)
+    await studio.getByRole('button', { name: 'Expand sidebar' }).click()
+    await captureStage('artipub-library', [1280, 390], ['light', 'dark'], false, studio)
+
+    await publishingNav.getByRole('link', { name: 'New Article', exact: true }).click()
+    await studio.waitForURL('**/articles/new')
+    await input('Title', title, studio)
+    await input('Summary', 'Synthetic browser fixture for local draft packaging.', studio)
+    await input('Category', 'Engineering', studio)
+    await input('Tags', 'synthetic, draft', studio)
+    await input('Markdown body', markdown, studio)
+    await studio.getByRole('button', { name: 'Split', exact: true }).click()
+    const preview = studio.getByRole('region', { name: 'Markdown preview', exact: true })
+    await preview.getByRole('heading', { name: 'Synthetic preview heading', exact: true }).waitFor()
+    assert.equal(await preview.locator('pre code').textContent(), 'const sample = 1')
+    assert.equal(await preview.getByRole('link', { name: 'Reference', exact: true }).getAttribute('href'), 'https://example.com/')
+    assert.equal(await preview.locator('strong').count(), 1)
+    await preview.getByText('<strong>Literal HTML</strong>', { exact: true }).waitFor()
+    await studio.getByRole('button', { name: 'Preview', exact: true }).click()
+    assert.equal(await studio.getByLabel('Markdown body', { exact: true }).count(), 0)
+
+    const created = studio.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/articles' && response.request().method() === 'POST')
+    await studio.getByRole('button', { name: 'Save Article', exact: true }).click()
+    const createResponse = await created
+    assert.equal(createResponse.status(), 201, await createResponse.text())
+    const { id } = await createResponse.json()
+    await studio.waitForURL(`**/articles/${id}`)
+    await studio.getByRole('status').filter({ hasText: 'Article saved.' }).waitFor()
+
+    await studio.getByRole('link', { name: 'Back to articles', exact: true }).click()
+    await studio.waitForURL('**/articles')
+    await input('Search articles', 'engineering', studio)
+    const savedArticle = studio.getByRole('region', { name: title, exact: true })
+    await savedArticle.getByRole('heading', { name: title, exact: true }).waitFor()
+    await savedArticle.getByRole('link', { name: 'Edit', exact: true }).click()
+    assert.equal(await studio.getByLabel('Title', { exact: true }).inputValue(), title)
+    await input('Title', revisedTitle, studio)
+    await input('Markdown body', editedMarkdown, studio)
+    await studio.getByRole('checkbox', { name: 'Zhihu', exact: true }).check()
+    await studio.getByRole('checkbox', { name: 'V2EX', exact: true }).check()
+    await studio.getByText('Manual only — never automated', { exact: true }).waitFor()
+    const packaged = studio.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/articles/${id}/package` && response.request().method() === 'POST')
+    await studio.getByRole('button', { name: 'Package Selected Platforms', exact: true }).click()
+    const packageResponse = await packaged
+    assert.equal(packageResponse.status(), 200, await packageResponse.text())
+    const { packages, workspace_revision } = await packageResponse.json()
+    assert.deepEqual(packages.map(item => [item.platform, item.supervised_draft]), [['v2ex', false], ['zhihu', true]])
+    await studio.getByText(`Local · rev ${workspace_revision}`, { exact: true }).waitFor()
+    const results = studio.getByRole('region', { name: 'Packaged results', exact: true })
+    for (const [platform, name, mode] of [['zhihu', 'Zhihu', 'supervised_draft'], ['v2ex', 'V2EX', 'manual_only']]) {
+      const result = results.getByRole('article', { name, exact: true })
+      const metadata = packages.find(item => item.platform === platform)
+      await result.getByText(metadata.attempt_id, { exact: true }).waitFor()
+      await result.getByText(metadata.package_digest, { exact: true }).waitFor()
+      assert.equal(await result.locator(`[data-mode="${mode}"]`).count(), 1)
+    }
+
+    const zhihu = results.getByRole('article', { name: 'Zhihu', exact: true })
+    await zhihu.getByRole('button', { name: 'Inspect Bundle', exact: true }).click()
+    const bundle = zhihu.getByRole('region', { name: 'Bundle preview', exact: true })
+    await bundle.getByText('The saved edit is in the bundle.', { exact: true }).waitFor()
+    await bundle.getByRole('button', { name: 'Copy Markdown', exact: true }).click()
+    await bundle.getByRole('status').filter({ hasText: 'Markdown copied.' }).waitFor()
+    assert.ok((await studio.evaluate(() => navigator.clipboard.readText())).includes('The saved edit is in the bundle.'))
+    await bundle.getByRole('button', { name: 'Checklist', exact: true }).click()
+    await bundle.getByRole('region', { name: 'Publishing checklist', exact: true }).waitFor()
+
+    await studio.setViewportSize({ width: 390, height: 844 })
+    await studio.getByRole('button', { name: 'Split', exact: true }).click()
+    await studio.getByRole('button', { name: 'Toggle navigation', exact: true }).click()
+    await businessNav.waitFor()
+    const editorOverflow = await studio.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+    assert.equal(editorOverflow, false, 'The editor, bundle inspector, and open mobile drawer must fit at 390px')
+    await studio.getByRole('button', { name: 'Toggle navigation', exact: true }).click()
+    await captureStage('artipub-editor', [1280, 390], ['light', 'dark'], false, studio)
+
+    await studio.getByRole('link', { name: 'Back to articles', exact: true }).click()
+    const updatedArticle = studio.getByRole('region', { name: revisedTitle, exact: true })
+    await updatedArticle.getByText('Zhihu · Packaged', { exact: true }).waitFor()
+    await updatedArticle.getByText('V2EX · Packaged', { exact: true }).waitFor()
+    await studio.setViewportSize({ width: 390, height: 844 })
+    const libraryOverflow = await studio.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+    evidence.mobile_overflow = editorOverflow || libraryOverflow
+    assert.equal(evidence.mobile_overflow, false, 'The populated library must fit at 390px')
+
+    await studio.getByRole('button', { name: 'Switch to dark mode', exact: true }).click()
+    await studio.reload()
+    await studio.getByRole('button', { name: 'Switch to light mode', exact: true }).waitFor()
+    assert.equal(await studio.evaluate(() => document.documentElement.classList.contains('dark')), true)
+    evidence.completed = true
+  } finally {
+    await studio.evaluate(() => localStorage.removeItem('kirzner-theme')).catch(() => {})
+    await studio.close()
+  }
 }

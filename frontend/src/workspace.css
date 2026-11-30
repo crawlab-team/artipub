@@ -1,15 +1,15 @@
-.stage-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 20px; margin: 20px 0; background: #edf5f2; border: 1px solid #dce9e3; border-radius: 8px; }
+.stage-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 20px; margin: 20px 0; background: var(--muted); border: 1px solid var(--border); border-radius: 8px; }
 .stage-banner h3 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
 .workspace-section { margin: 28px 0; min-width: 0; }
 .workspace-section > .row h2 { margin: 0; }
-.task-return { margin: 20px 0; padding: 18px; border: 1px solid #e1e9e5; border-radius: 7px; background: #f7faf8; min-width: 0; }
+.task-return { margin: 20px 0; padding: 18px; border: 1px solid var(--border); border-radius: 7px; background: var(--muted); min-width: 0; }
 .task-return textarea { min-height: 140px; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .task-return .form-actions { align-items: center; justify-content: flex-start; gap: 18px; flex-wrap: wrap; }
 .task-brief-fallback textarea { min-height: 125px; max-height: 280px; font-family: ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .acceptance-criteria p { margin: 8px 0; }
-.preview-panel { padding: 14px; background: #f5f8f7; border: 1px solid #e1e9e5; border-radius: 6px; min-width: 0; }
+.preview-panel { padding: 14px; background: var(--muted); border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
 .preview-panel h4 { margin: 0 0 10px; font-size: 12px; }
-.preview-panel pre { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: white; border: 1px solid #e6ecea; border-radius: 5px; padding: 12px; font-size: 11px; }
+.preview-panel pre { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--card); border: 1px solid var(--border); border-radius: 5px; padding: 12px; font-size: 11px; }
 .draft-review { min-width: 0; }
 .sources a,.deliverable a,.task-return a { overflow-wrap: anywhere; }
 .panel,.subpanel,.finding,.receipt,.workspace-section { min-width: 0; }
