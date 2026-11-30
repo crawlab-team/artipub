@@ -117,7 +117,7 @@ export function ExperimentsPage() {
       </>}
     </Panel>}
     {workspace.experiments.length === 0 && <Empty title="No experiment yet">Review an evidenced opportunity draft or create a bounded proposal below.</Empty>}
-    <Panel title="Propose an experiment"><p className="muted">Keep the existing full form for an independent proposal or a proposal you write yourself.</p>{!workspace.brief ? <p>Save a <Link to="/">business brief</Link> first.</p> : <details open={workspace.experiments.length === 0}><summary>New experiment proposal</summary><Form key={`new-experiment-${workspace.revision}`} submit="Create experiment" busy={busy} onSubmit={async data => {
+    <Panel title="Propose an experiment"><p className="muted">Keep the existing full form for an independent proposal or a proposal you write yourself.</p>{!workspace.brief ? <p>Save a <Link to="/brief">business brief</Link> first.</p> : <details open={workspace.experiments.length === 0}><summary>New experiment proposal</summary><Form key={`new-experiment-${workspace.revision}`} submit="Create experiment" busy={busy} onSubmit={async data => {
       if (!await save({ type: 'create_experiment', opportunity_id: text(data, 'opportunity') || null, proposal: proposalFrom(data) })) return
       const created = latestWorkspace().experiments.at(-1)
       if (created) selectExperiment(created.id)

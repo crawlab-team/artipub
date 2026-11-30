@@ -1,20 +1,19 @@
-Current status: UI 1/6, live at f3ad0d78, backend 20/22 (31 dropped on purpose)
+Current status: UI 4/6, live at f3ad0d78 (redeploy pending UI PR 3), backend 20/22 (31 dropped on purpose)
 
 # ArtiPub parity checklist
 
 Audit baseline (2026-11-30): Kirzner `origin/main` at `4819357`, ArtiPub
 `origin/legacy/artipub` at `c67d6006`, and the distinct TypeScript campaign
 predecessor `origin/next` at `7403fef`. Source paths in the tables are relative
-to the named branch. UI PR 1 ([#227]) is merged; UI table remains 1/6. Dates are delivery
-targets.
+to the named branch. UI PR 1 ([#227]) added the article APIs. UI PR 2 ([#229])
+adds the shell, library, and editor. Dates are delivery targets.
 
 Each row counts once. Active items are the `done` and `planned` rows. A
 `done` row means the named capability landed or the named operational baseline
 was reported. The Handoffs row credits only the existing panel. A supervised
 platform row credits its Rust bundle and operator contract. Browser publishing
 screens and live screenshot acceptance have their own requirements below.
-The UI table has one of six active items done, and the live side-by-side
-verification remains pending.
+Live side-by-side verification remains pending after the UI PR 3 redeploy.
 
 ## Definition of Done
 
@@ -38,9 +37,9 @@ Umi routes in `frontend/config/routes.ts`. Classic page paths below are under
 | ID | Capability | Legacy ArtiPub Source | Status | Kirzner Evidence / Planned PR & Date / Drop Reason |
 | --- | --- | --- | --- | --- |
 | UI-01 | Supervised draft verification panel in Handoffs | Classic `ArticleList/ArticleList.tsx` task details and v2 `src/components/publishing-dashboard.tsx` are workflow references. | done | [Handoffs panel](../frontend/src/pages/handoffs.tsx) records preparation, read-back, unknown outcomes and reconciliation. Foundation only. [#220], [#221], [#225]. |
-| UI-02 | ArtiPub v2 shell with a collapsible sidebar, topbar and light/dark theme | `src/app/layout.tsx`, `src/components/layout/`, `src/components/theme-provider.tsx`, `src/components/theme-toggle.tsx`; Classic `frontend/src/layouts/BasicLayout.tsx`, `404.tsx`. | planned | UI PR 2 · 2026-12-01. Tailwind 4, shadcn and Lucide shell, with Brief, Opportunities, Experiments, Handoffs and Results in secondary navigation. |
-| UI-03 | Article Library at `/articles` | Classic `ArticleList/ArticleList.tsx`. | planned | UI PR 2 · 2026-12-01. List, edit, delete and package actions. |
-| UI-04 | Markdown Article Editor with preview, metadata and platform selection | v2 `src/components/article-editor.tsx` (Create Article and platform selector); Classic `ArticleEdit/ArticleEdit.tsx` at `/articles/new` and `/articles/edit/:id` (live preview). | planned | UI PR 2 · 2026-12-01. `/articles/new` and `/articles/:id` with live Markdown preview, metadata and multi-platform draft packaging. |
+| UI-02 | ArtiPub v2 shell with a collapsible sidebar, topbar and light/dark theme | `src/app/layout.tsx`, `src/components/layout/`, `src/components/theme-provider.tsx`, `src/components/theme-toggle.tsx`; Classic `frontend/src/layouts/BasicLayout.tsx`, `404.tsx`. | done | [#229]. [Tailwind 4 and shadcn shell](../frontend/src/components/shell.tsx) with a desktop icon rail, phone drawer, system-aware theme and all five founder views in secondary navigation. |
+| UI-03 | Article Library at `/` and `/articles` | Classic `ArticleList/ArticleList.tsx`. | done | [#229]. [Article Library](../frontend/src/pages/articles.tsx) with search, edit, delete, package links and live platform badges. |
+| UI-04 | Markdown Article Editor with preview, metadata and platform selection | v2 `src/components/article-editor.tsx` (Create Article and platform selector); Classic `ArticleEdit/ArticleEdit.tsx` at `/articles/new` and `/articles/edit/:id` (live preview). | done | [#229]. [Editor](../frontend/src/pages/article-editor.tsx) at `/articles/new` and `/articles/:id` with live Markdown preview, SQLite persistence, packaging and bundle inspection. |
 | UI-05 | Publishing Dashboard and draft equivalents of Classic task and publish dialogs | v2 `src/components/publishing-dashboard.tsx`; Classic `ArticleList/ArticleList.tsx` (per-platform task modal and publish selection modal). | planned | UI PR 3 · 2026-12-02. `/publishing` shows real per-article and per-platform status, inline `prepare`, `verify-draft`, `unknown` and `record` actions, and bundle preview and copy. |
 | UI-06 | Platforms Overview at `/platforms` | Classic `PlatformList/PlatformList.tsx`; v2 platform selector and `src/lib/types.ts`. | planned | UI PR 3 · 2026-12-02. Capability and policy cards for the eight supervised CN platforms (including WeChat OA), manual-only V2EX and Generic. |
 | UI-07 | Mock AI Features tab and simulated article optimization, scheduling, publishing and task cancellation | `src/components/ai-features-page.tsx`, `src/lib/ai-processor.ts`, `src/lib/ai-publishing-service.ts`, `README.md`. | dropped | The processor and simulated publishing results supply mock evidence. Kirzner uses explicit external-agent research and handoffs. A real ambiguous outcome is recorded and reconciled through the supervised lifecycle. |
@@ -156,4 +155,5 @@ behavior. See [validation](validation.md).
 [#224]: https://github.com/onsager-ai/kirzner/pull/224
 [#225]: https://github.com/onsager-ai/kirzner/pull/225
 [#227]: https://github.com/onsager-ai/kirzner/pull/227
+[#229]: https://github.com/onsager-ai/kirzner/pull/229
 [legacy-tag]: https://github.com/onsager-ai/kirzner/tree/artipub-legacy-final

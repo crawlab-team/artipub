@@ -1,8 +1,12 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider } from '@tanstack/react-router'
-import { WorkspaceProvider, useWorkspace } from './store'
+import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
+import { WorkspaceProvider } from './store'
+import { Shell } from './components/shell'
+import { ArticlesPage } from './pages/articles'
+import { ArticleEditorPage } from './pages/article-editor'
+import { PlatformsPage, PublishingPage } from './pages/publishing'
 import { BriefPage } from './pages/brief'
 import { OpportunitiesPage } from './pages/opportunities'
 import { ExperimentsPage } from './pages/experiments'
@@ -10,17 +14,38 @@ import { HandoffsPage } from './pages/handoffs'
 import { ResultsPage } from './pages/results'
 import './styles.css'
 import './workspace.css'
-function Shell() {
-  const { workspace } = useWorkspace()
-  const navigation = [{ path: '/', label: 'Business brief', number: '01' }, { path: '/opportunities', label: 'Opportunities', number: '02' }, { path: '/experiments', label: 'Experiment workspace', number: '03' }, { path: '/handoffs', label: 'Handoffs', number: '04' }, { path: '/results', label: 'Results & learning', number: '05' }] as const
-  const pending = workspace.attempts.filter(a => a.returns.length === 0).length
-  return <div className="app"><aside className="sidebar"><Link to="/" className="brand"><span className="brand-icon">k</span><span>kirzner<small>Business workspace</small></span></Link>
-    <div className="workspace-label"><span className="green-dot"/>LOCAL WORKSPACE</div><nav aria-label="Business loop">{navigation.map(item => <Link to={item.path} key={item.path} className="nav-item" activeProps={{ className: 'nav-item active' }} activeOptions={{ exact: true }}><span>{item.number}</span>{item.label}{item.path === '/handoffs' && pending > 0 && <b>{pending}</b>}</Link>)}</nav>
-    <div className="sidebar-note"><strong>You keep the decisions.</strong><p>Your existing agent prepares the work. You decide what to accept, act on, and learn.</p></div>
-  </aside><div className="main"><header className="topbar"><span>{workspace.brief?.product || 'Your first business loop'}</span><span className="local-label"><span className="green-dot"/>Saved locally · revision {workspace.revision}</span></header><main><Outlet/></main><footer>Kirzner core · A small experiment, an honest result, a better next decision.</footer></div></div>
-}
+import './publishing.css'
+
 const rootRoute = createRootRoute({ component: () => <WorkspaceProvider><Shell/></WorkspaceProvider> })
-const routes = [{ path: '/', component: BriefPage }, { path: '/opportunities', component: OpportunitiesPage }, { path: '/experiments', component: ExperimentsPage }, { path: '/handoffs', component: HandoffsPage }, { path: '/results', component: ResultsPage }].map(route => createRoute({ getParentRoute: () => rootRoute, ...route }))
-const router = createRouter({ routeTree: rootRoute.addChildren(routes) })
+const getParentRoute = () => rootRoute
+const home = createRoute({ getParentRoute, path: '/', component: ArticlesPage })
+const articles = createRoute({ getParentRoute, path: '/articles', component: ArticlesPage })
+const newArticle = createRoute({ getParentRoute, path: '/articles/new', component: () => <ArticleEditorPage/> })
+const article = createRoute({
+  getParentRoute,
+  path: '/articles/$id',
+  component: function EditArticle(): React.JSX.Element {
+    const { id } = article.useParams()
+    return <ArticleEditorPage key={id} id={id}/>
+  },
+})
+const routes = [
+  home, articles, newArticle, article,
+  createRoute({ getParentRoute, path: '/publishing', component: PublishingPage }),
+  createRoute({ getParentRoute, path: '/platforms', component: PlatformsPage }),
+  createRoute({ getParentRoute, path: '/brief', component: BriefPage }),
+  createRoute({ getParentRoute, path: '/opportunities', component: OpportunitiesPage }),
+  createRoute({ getParentRoute, path: '/experiments', component: ExperimentsPage }),
+  createRoute({ getParentRoute, path: '/handoffs', component: HandoffsPage }),
+  createRoute({ getParentRoute, path: '/results', component: ResultsPage }),
+]
+const router = createRouter({ routeTree: rootRoute.addChildren(routes), scrollRestoration: true })
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router
+  }
+}
+
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 5000, refetchOnWindowFocus: false } } })
 ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><QueryClientProvider client={queryClient}><RouterProvider router={router}/></QueryClientProvider></React.StrictMode>)

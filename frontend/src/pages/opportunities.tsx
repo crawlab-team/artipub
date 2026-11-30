@@ -11,7 +11,7 @@ export function OpportunitiesPage() {
   return <>
     <div className="page-heading"><span className="eyebrow">02 / Discover</span><h1>Evidence before effort.</h1><p>Give your agent a focused research brief. A useful answer can be “nothing actionable yet.”</p></div>
     <Panel title="Request opportunity research"><p className="muted">Create a task for your existing agent. Copy it and paste the return here; older tasks remain in Handoffs.</p>
-      {!workspace.brief ? <p>Save your <Link to="/">business brief</Link> first.</p> : <Form key={`research-${workspace.revision}`} submit="Create research handoff" busy={busy} onSubmit={data => save({ type: 'create_research', objective: text(data, 'objective'), context: text(data, 'context'), authorization_scope: text(data, 'scope') })}>
+      {!workspace.brief ? <p>Save your <Link to="/brief">business brief</Link> first.</p> : <Form key={`research-${workspace.revision}`} submit="Create research handoff" busy={busy} onSubmit={data => save({ type: 'create_research', objective: text(data, 'objective'), context: text(data, 'context'), authorization_scope: text(data, 'scope') })}>
         <Field name="objective" label="Research objective" value={workspace.brief.objective}/><Field name="context" label="Selected context and previous findings" required={false} hint="The current brief, previous observations, and adopted learning are also included."/>
         <Field name="scope" label="Research authorization scope" value="Read public sources and prepare findings only. Do not contact prospects, publish, purchase, or change external systems."/>
       </Form>}
