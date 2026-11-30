@@ -13,7 +13,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, get, post},
+    routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
@@ -157,22 +157,23 @@ pub(crate) fn live_verifier() -> Arc<dyn Verifier> {
 }
 
 fn routes(state: HttpState) -> Router {
-    Router::new()
-        .route("/api/credentials", get(list).post(create))
-        .route("/api/credentials/audit", get(audit))
-        .route("/api/credentials/{id}/rotate", post(replace))
-        .route("/api/credentials/{id}/revoke", post(revoke))
-        .route("/api/credentials/{id}/verify", post(verify))
-        .route("/api/credentials/capture/start", post(capture_start))
-        .route("/api/credentials/capture/callback", get(capture_callback))
-        .route("/api/credentials/capture/complete", post(capture_complete))
-        .route("/api/credentials/{*unknown}", any(unknown))
+    let credentials = Router::new()
+        .route("/", get(list).post(create))
+        .route("/audit", get(audit))
+        .route("/{id}/rotate", post(replace))
+        .route("/{id}/revoke", post(revoke))
+        .route("/{id}/verify", post(verify))
+        .route("/capture/start", post(capture_start))
+        .route("/capture/callback", get(capture_callback))
+        .route("/capture/complete", post(capture_complete))
+        .fallback(unknown)
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
             state.database.clone(),
             require_owner,
         ))
-        .with_state(state)
+        .with_state(state);
+    Router::new().nest("/api/credentials", credentials)
 }
 
 async fn require_owner(
@@ -180,10 +181,7 @@ async fn require_owner(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let browser_only = request
-        .uri()
-        .path()
-        .starts_with("/api/credentials/capture/");
+    let browser_only = request.uri().path().starts_with("/capture/");
     let session = request.extensions().get::<OwnerSession>().cloned();
     let mut response = match authorization(
         &database,

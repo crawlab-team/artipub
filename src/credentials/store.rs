@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::sync::Arc;
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use zeroize::Zeroizing;
 
 const WRAP_LIMIT: i64 = (1 << 28) - 1;
 
@@ -142,7 +143,7 @@ impl Envelope {
         )
     }
 
-    fn dek(&self, key: &MasterKey) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    fn dek(&self, key: &MasterKey) -> Result<Zeroizing<Vec<u8>>> {
         if self.cipher_alg != ALGORITHM {
             return Err(Error::Envelope);
         }
@@ -155,14 +156,17 @@ impl Envelope {
     }
 
     fn open(&self, keys: &Keys) -> Result<Payload> {
+        let dek = self.dek(keys.select(&self.kek_id)?)?;
+        self.open_with_dek(&dek)
+    }
+
+    fn open_with_dek(&self, dek: &[u8]) -> Result<Payload> {
         let payload_aad = self.aad(&self.payload_kek_id, "payload")?;
         let provider = Provider::parse(&self.provider).map_err(|_| Error::Envelope)?;
         if provider.kind() != self.kind {
             return Err(Error::Envelope);
         }
-        let dek = self.dek(keys.select(&self.kek_id)?)?;
-        let bytes =
-            crypto::open_payload(&dek, &self.payload_nonce, &payload_aad, &self.ciphertext)?;
+        let bytes = crypto::open_payload(dek, &self.payload_nonce, &payload_aad, &self.ciphertext)?;
         Payload::parse(provider, &bytes).map_err(|_| Error::Envelope)
     }
 }
@@ -301,6 +305,9 @@ impl Store {
     ) -> Result<Credential> {
         payload.validate()?;
         payload.validate_label(label)?;
+        if expired(verified.expires_at) {
+            return Err(Error::ProviderExpired);
+        }
         let key = self.reserve(1).await?;
         let mut tx = self.database.write().await?;
         self.confirm_reservation(&mut tx, key).await?;
@@ -318,6 +325,9 @@ impl Store {
         verified: &super::providers::Verification,
     ) -> Result<Credential> {
         payload.validate()?;
+        if expired(verified.expires_at) {
+            return Err(Error::ProviderExpired);
+        }
         check_replace(&self.get(id).await?, expected, payload)?;
         let key = self.reserve(1).await?;
         let mut tx = self.database.write().await?;
@@ -410,12 +420,7 @@ impl Store {
                 }
                 let dek = row.dek(old)?;
                 // Check the unchanged payload before committing, including its immutable AAD.
-                crypto::open_payload(
-                    &dek,
-                    &row.payload_nonce,
-                    &row.aad(&row.payload_kek_id, "payload")?,
-                    &row.ciphertext,
-                )?;
+                row.open_with_dek(&dek)?;
                 let (nonce, wrapped) = crypto::rewrap(new, &row.aad(new.id(), "wrap")?, &dek)?;
                 sqlx::query(
                     "UPDATE credential_versions SET kek_id = ?, dek_nonce = ?, wrapped_dek = ?
@@ -525,6 +530,11 @@ impl Store {
             return Ok(credential);
         }
         let (expires, state, error) = match result {
+            Ok(check) if expired(check.expires_at) => (
+                check.expires_at.map(timestamp),
+                "failed",
+                Some(Error::ProviderExpired),
+            ),
             Ok(check) => (
                 check.expires_at.map(timestamp),
                 status(check.expires_at),
@@ -667,49 +677,104 @@ impl Store {
         if items.is_empty() {
             return Ok(Vec::new());
         }
-        let key = self.reserve(items.len() as i64).await?;
-        let mut tx = self.database.write().await?;
-        self.confirm_reservation(&mut tx, key).await?;
-        let mut results = Vec::new();
-        for (payload, checked) in items {
-            let provider = payload.provider();
-            let account = checked
-                .account
-                .as_deref()
-                .ok_or(Error::ProviderUnavailable)?;
-            let existing: Option<String> = sqlx::query_scalar(
-                "SELECT credential_id FROM credential_env_imports
-                 WHERE provider = ? AND account = ? ORDER BY credential_id LIMIT 1",
-            )
-            .bind(provider.as_str())
-            .bind(account)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let (row, imported) = if let Some(id) = existing {
-                (metadata(&mut tx, &id).await?, false)
-            } else {
-                (
-                    insert_credential(&mut tx, key, &Actor::system(), account, payload, checked)
-                        .await?,
-                    true,
-                )
-            };
-            let env_vars: &[_] = match provider {
-                Provider::Bluesky => &["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"],
-                Provider::GitHub => &["GITHUB_TOKEN"],
-                Provider::Vercel => return Err(Error::Invalid),
-            };
-            results.push(ImportResult {
-                id: row.id,
-                provider: row.provider,
-                status: row.status,
-                imported,
-                env_vars,
-            });
+        loop {
+            let mut tx = self.database.write().await?;
+            let key = self.active(&mut tx).await?;
+            let bindings = existing_imports(&mut tx, items).await?;
+            let reserved = bindings.iter().filter(|id| id.is_none()).count();
+            if reserved == 0 {
+                let results = finish_import(&mut tx, key, items, bindings).await?;
+                tx.commit().await?;
+                return Ok(results);
+            }
+            charge(&mut tx, key.id(), reserved as i64).await?;
+            tx.commit().await?;
+
+            let mut tx = self.database.write().await?;
+            self.confirm_reservation(&mut tx, key).await?;
+            let bindings = existing_imports(&mut tx, items).await?;
+            if bindings.iter().filter(|id| id.is_none()).count() > reserved {
+                tx.rollback().await?;
+                continue;
+            }
+            let results = finish_import(&mut tx, key, items, bindings).await?;
+            tx.commit().await?;
+            return Ok(results);
         }
-        tx.commit().await?;
-        Ok(results)
     }
+}
+
+async fn existing_imports(
+    conn: &mut SqliteConnection,
+    items: &[(Payload, super::providers::Verification)],
+) -> Result<Vec<Option<String>>> {
+    let mut bindings = Vec::new();
+    for (payload, checked) in items {
+        let account = checked
+            .account
+            .as_deref()
+            .ok_or(Error::ProviderUnavailable)?;
+        let existing = sqlx::query_scalar(
+            "SELECT credential_id FROM credential_account_bindings
+             WHERE provider = ? AND account = ? ORDER BY credential_id LIMIT 1",
+        )
+        .bind(payload.provider().as_str())
+        .bind(account)
+        .fetch_optional(&mut *conn)
+        .await?;
+        bindings.push(existing);
+    }
+    Ok(bindings)
+}
+
+async fn finish_import(
+    conn: &mut SqliteConnection,
+    key: &MasterKey,
+    items: &[(Payload, super::providers::Verification)],
+    bindings: Vec<Option<String>>,
+) -> Result<Vec<ImportResult>> {
+    let mut results = Vec::new();
+    for ((payload, checked), existing) in items.iter().zip(bindings) {
+        let provider = payload.provider();
+        let account = checked
+            .account
+            .as_deref()
+            .ok_or(Error::ProviderUnavailable)?;
+        let (row, imported) = if let Some(id) = existing {
+            (metadata(conn, &id).await?, false)
+        } else {
+            if expired(checked.expires_at) {
+                return Err(Error::ProviderExpired);
+            }
+            let label = if account.len() > 128 {
+                "Bluesky account"
+            } else {
+                account
+            };
+            (
+                insert_credential(conn, key, &Actor::system(), label, payload, checked).await?,
+                true,
+            )
+        };
+        let env_vars: &[_] = match provider {
+            Provider::Bluesky => &["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"],
+            Provider::GitHub => &["GITHUB_TOKEN"],
+            Provider::Vercel => return Err(Error::Invalid),
+        };
+        let env_vars = if matches!(row.status.as_str(), "valid" | "expiring") {
+            env_vars
+        } else {
+            &[]
+        };
+        results.push(ImportResult {
+            id: row.id,
+            provider: row.provider,
+            status: row.status,
+            imported,
+            env_vars,
+        });
+    }
+    Ok(results)
 }
 
 pub(super) struct Admission {
@@ -724,6 +789,7 @@ pub(super) struct Admission {
 fn check_error(error: Error) -> Error {
     match error {
         Error::ProviderAuthentication | Error::ProviderExpired => error,
+        Error::Target => Error::ProviderAuthentication,
         _ => Error::ProviderUnavailable,
     }
 }
@@ -743,6 +809,10 @@ fn status(expires: Option<OffsetDateTime>) -> &'static str {
     } else {
         "valid"
     }
+}
+
+fn expired(expires: Option<OffsetDateTime>) -> bool {
+    expires.is_some_and(|expires| expires <= OffsetDateTime::now_utc())
 }
 
 fn check_replace(row: &Credential, version: i32, payload: &Payload) -> Result<()> {
@@ -822,7 +892,7 @@ async fn record_binding(
 ) -> Result<()> {
     if let Some(account) = &verified.account {
         sqlx::query(
-            "INSERT INTO credential_env_imports (provider, account, credential_id) VALUES (?, ?, ?)
+            "INSERT INTO credential_account_bindings (provider, account, credential_id) VALUES (?, ?, ?)
             ON CONFLICT(credential_id) DO UPDATE SET account = excluded.account",
         )
         .bind(provider.as_str())

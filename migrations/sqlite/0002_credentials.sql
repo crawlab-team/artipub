@@ -95,9 +95,9 @@ CREATE TABLE api_tokens (
     last_used_at TEXT
 );
 
-CREATE TABLE credential_env_imports (
+CREATE TABLE credential_account_bindings (
     provider TEXT NOT NULL,
     account TEXT NOT NULL,
     credential_id TEXT NOT NULL PRIMARY KEY REFERENCES credentials (id)
 );
-CREATE INDEX credential_import_binding ON credential_env_imports (provider, account);
+CREATE INDEX credential_import_binding ON credential_account_bindings (provider, account);
