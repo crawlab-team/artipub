@@ -1279,15 +1279,21 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
                 .as_array()
                 .expect("readback_checks must be an array");
             assert!(!readback_checks.is_empty());
-            assert!(readback_checks.iter().all(|value| {
-                value.as_str().is_some_and(|check| !check.is_empty())
+            assert!(
+                readback_checks
+                    .iter()
+                    .all(|value| { value.as_str().is_some_and(|check| !check.is_empty()) })
+            );
+            assert!(readback_checks.iter().any(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|check| check.contains("unverified"))
             }));
-            assert!(readback_checks
-                .iter()
-                .any(|value| value.as_str().is_some_and(|check| check.contains("unverified"))));
             if platform == "wechat_oa" {
                 assert!(readback_checks.iter().any(|value| {
-                    value.as_str().is_some_and(|check| check.contains("Draft Box"))
+                    value
+                        .as_str()
+                        .is_some_and(|check| check.contains("Draft Box"))
                 }));
             }
             let required_steps = [
