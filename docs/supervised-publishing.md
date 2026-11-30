@@ -1,0 +1,119 @@
+# Supervised multi-platform publishing
+
+**Status:** Architecture decision for Phase 1. This extends the existing local
+manual publication handoff; it does not authorize remote publication.
+
+## Decision and safety boundary
+
+Phase 1 prepares and verifies remote drafts under direct operator supervision.
+Kirzner never makes content public, clicks Publish or Schedule, or schedules a
+post. `confirmed_public` is recorded only after the operator manually submits
+the post and supplies its live HTTPS URL, consistent with the existing
+`publish record` contract.
+
+The operator controls their own visible, logged-in browser. The implementation
+must not use Patchright, stealth scripts, automation-suppression flags,
+exported cookies or session state, stored platform credentials, or QR, SMS, or
+CAPTCHA bypass. Login, challenges, draft submission, and final publication
+remain operator actions.
+
+`dreammis/social-auto-upload` is a behavioral and design reference only and is
+never a runtime dependency. Reusing any of its formatting code requires an
+explicit MIT and third-party notice review and an update to
+`THIRD_PARTY_NOTICES.md` before reuse.
+
+CI uses synthetic loopback browser fixtures. A live supervised check against a
+real Zhihu or WeChat Official Account requires prior explicit owner approval
+naming the exact steps and target account. Until then, live editor behavior is
+unverified and must be labeled that way.
+
+## Lifecycle
+
+Each lifecycle record is tied to one `publish_package` attempt, approved
+proposal version, platform, and deterministic package digest.
+
+| State | Meaning |
+| --- | --- |
+| `prepared_in_editor` | Content and assets were prepared in the visible editor for this approved proposal version and package digest. This does not prove that a remote draft persisted. |
+| `verified_draft` | Read-back confirms a persisted remote draft matching the prepared content/digest and a remote draft identifier. This is separate from publication. |
+| `confirmed_public` | The operator records completion of manual browser submission with an explicit live HTTPS URL. It is not inferred from editor state or draft read-back. |
+| `unknown` | An editor or read-back result is ambiguous. Stop and reconcile with the operator; never retry blindly. |
+
+Proposal edits preserve prior decisions, package attempts, and lifecycle
+history, but invalidate prior preparation and verification for the current
+execution. A current transition requires approval of the current proposal
+version, as preparation already does. Every state records its version and
+package digest so historical evidence remains attributable.
+
+If the editor or remote draft contains populated content that does not match
+the package, refuse to overwrite it and require operator action. Kirzner owns
+deterministic normalization, packaging, manifests, state records, and the
+read-back contract. The external operator and visible browser own the login
+session, challenges, and final publish action.
+
+## Storage and interfaces
+
+Keep lifecycle data on the existing `Attempt` with `kind = "publish_package"`
+and its `publish_package` reference (`article_id`, `platform`, `digest`). Add
+an optional, append-only lifecycle history to that record, containing state,
+proposal version, package digest, timestamp, and only the evidence appropriate
+to the state (for example, editor-preparation evidence, remote draft ID and
+read-back match, or operator-supplied public URL). Preserve older serialized
+workspace documents with an absent history default. Do not add a second draft
+or publication table: SQLite currently stores the aggregate in
+`business_workspaces`; the same JSON aggregate and migration-free field
+extension should be used by any PostgreSQL store. Keep the existing action as
+the business record created by `confirmed_public`, linked through
+`publish_attempt_id`.
+
+The current CLI exposes `article import`, `publish package`, and
+`publish record`. Extend it with explicit transitions, for example:
+
+```text
+kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> --evidence <text>
+kirzner publish verify-draft --attempt <id> --version <n> --package-digest <sha256> --draft-id <id> --readback-digest <sha256>
+kirzner publish unknown --attempt <id> --version <n> --package-digest <sha256> --reason <text>
+kirzner publish record --experiment <id> --version <n> --package-digest <sha256> --url <https-url>
+```
+
+Names and evidence flags are an implementation contract to refine in Milestone
+2. Each command validates attempt/version/digest and current approval, appends
+one record, and is idempotent for an identical record. `record` remains
+operator-supplied HTTPS evidence; it must not imply that Kirzner visited or
+verified the URL. An ambiguous transition enters `unknown`; resolution requires
+explicit operator reconciliation before preparation can continue.
+
+The local HTTP/UI should expose the same four transitions on the existing
+experiment/publish-attempt view. Show version, platform, digest, and lifecycle
+history; provide operator controls to record preparation, draft read-back,
+unknown outcome, and public URL. The server enforces the same checks as the CLI.
+Keep the existing manual package/checklist and recording flow available for
+other platforms; no duplicate workspace or publication record is introduced.
+
+## Platform contracts and priority
+
+**Zhihu first.** Upgrade the existing `zhihu` adapter and its
+`https://zhuanlan.zhihu.com/write` handoff. Prepare content, observe autosave,
+refuse populated non-matching content, then read back and verify draft URL/ID,
+title, and content digest. Scheduling is out of scope. Existing topic
+suggestions and manual cover selection remain operator choices.
+
+**WeChat Official Account second.** Add a `wechat_oa` adapter for
+WeChat-compatible HTML and inline styling plus a cover/image asset manifest.
+Specify supervised draft preparation and read-back evidence. Live editor
+autosave persistence is unverified until owner-approved live proof. Admin QR
+login and Publish remain fully operator-controlled.
+
+WeChat Channels video is deferred to Phase 2.
+
+## Verification and scope cut
+
+CI evidence for Milestones 2–4 comprises formatting, clippy, Rust tests,
+SQLite/PostgreSQL parity, frontend build, and synthetic loopback Playwright
+browser fixtures covering preparation, overwrite refusal, read-back, and
+ambiguous outcomes. Synthetic fixtures do not establish live platform
+behavior. Any owner-approved live check is reported separately with its exact
+account and steps; unverified behavior stays labeled unverified.
+
+If the schedule requires a cut, deliver Zhihu end to end first, then WeChat OA.
+This keeps Milestones 2–4 independently shippable by 2026-12-06.
