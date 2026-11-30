@@ -29,6 +29,7 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --evidence-kind <synthetic|operator_live> --reason <text>\n  \
     kirzner publish reconcile-draft --attempt <id> --evidence-kind <synthetic|operator_live> \
     --note <text> --readback-evidence <text>\n  \
+    kirzner publish status [--experiment <id>] [--attempt <id>] [--json]\n  \
     kirzner campaign reconcile <campaign.md> <item> --absent\n  \
     kirzner campaign check-bluesky-health [url]";
 
@@ -41,7 +42,45 @@ enum Cli<'a> {
         digest: &'a str,
         url: &'a str,
     },
+    Status {
+        experiment_id: Option<String>,
+        attempt_id: Option<String>,
+        json: bool,
+    },
     Draft(Command),
+}
+
+fn status_args(args: &[OsString]) -> io::Result<(Option<String>, Option<String>, bool)> {
+    let mut experiment_id = None;
+    let mut attempt_id = None;
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        match text(&args[index])? {
+            "--json" if !json => {
+                json = true;
+                index += 1;
+            }
+            "--experiment" if experiment_id.is_none() && index + 1 < args.len() => {
+                let value = text(&args[index + 1])?;
+                if value.starts_with("--") || value.is_empty() {
+                    return Err(usage());
+                }
+                experiment_id = Some(value.to_owned());
+                index += 2;
+            }
+            "--attempt" if attempt_id.is_none() && index + 1 < args.len() => {
+                let value = text(&args[index + 1])?;
+                if value.starts_with("--") || value.is_empty() {
+                    return Err(usage());
+                }
+                attempt_id = Some(value.to_owned());
+                index += 2;
+            }
+            _ => return Err(usage()),
+        }
+    }
+    Ok((experiment_id, attempt_id, json))
 }
 
 fn evidence_kind(value: &str) -> io::Result<DraftEvidenceKind> {
@@ -132,6 +171,14 @@ fn parse_cli(args: &[OsString]) -> io::Result<Option<Cli<'_>>> {
                 version: text(args["--version"])?.parse().map_err(|_| usage())?,
                 digest: text(args["--package-digest"])?,
                 url: text(args["--url"])?,
+            }))
+        }
+        [noun, verb, args @ ..] if noun == "publish" && verb == "status" => {
+            let (experiment_id, attempt_id, json) = status_args(args)?;
+            Ok(Some(Cli::Status {
+                experiment_id,
+                attempt_id,
+                json,
             }))
         }
         [noun, verb, args @ ..] if noun == "publish" && verb == "prepare" => {
@@ -253,6 +300,7 @@ impl Cli<'_> {
                 println!("{} {}", action.id, action.reference);
             }
             Self::Draft(command) => publish::transition_draft(store, command).await?,
+            Self::Status { .. } => unreachable!("status uses the read-only database connection"),
         }
         Ok(())
     }
@@ -342,6 +390,30 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     let cli = parse_cli(&args)?;
     let data = PathBuf::from(std::env::var("KIRZNER_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    let cli = match cli {
+        Some(Cli::Status {
+            experiment_id,
+            attempt_id,
+            json,
+        }) => {
+            let database = data.join("kirzner.sqlite3");
+            if database.is_file() {
+                let url = format!("sqlite://{}", database.display());
+                let store = BusinessStore::connect_readonly(&url).await?;
+                let workspace = store.read_workspace("local").await?;
+                print_publish_status(
+                    workspace.as_ref(),
+                    experiment_id.as_deref(),
+                    attempt_id.as_deref(),
+                    json,
+                )?;
+            } else {
+                print_publish_status(None, experiment_id.as_deref(), attempt_id.as_deref(), json)?;
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        cli => cli,
+    };
     std::fs::create_dir_all(&data)?;
     let url = format!("sqlite://{}", data.join("kirzner.sqlite3").display());
     let store = BusinessStore::connect(&url).await?;
@@ -364,4 +436,47 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     println!("Kirzner ({}) http://127.0.0.1:{port}", store.backend());
     axum::serve(listener, router(AppState::new(store, data), frontend)).await?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn print_publish_status(
+    workspace: Option<&kirzner::model::Workspace>,
+    experiment_id: Option<&str>,
+    attempt_id: Option<&str>,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let attempts = workspace.map_or_else(Vec::new, |workspace| {
+        publish::status(workspace, experiment_id, attempt_id)
+    });
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "attempts": attempts }))?
+        );
+    } else if attempts.is_empty() {
+        println!("No publish packages found.");
+    } else {
+        for attempt in attempts {
+            println!(
+                "{} experiment={} platform={} article={} proposal_version={} current_proposal_version={} stale={} state={} unresolved_unknown={} event_count={} draft_id={} draft_url={} public_url={}",
+                attempt.attempt_id,
+                attempt.experiment_id.as_deref().unwrap_or("unknown"),
+                attempt.platform.as_deref().unwrap_or("unknown"),
+                attempt.article_id.as_deref().unwrap_or("unknown"),
+                attempt
+                    .proposal_version
+                    .map_or_else(|| "unknown".into(), |version| version.to_string()),
+                attempt
+                    .current_proposal_version
+                    .map_or_else(|| "unknown".into(), |version| version.to_string()),
+                attempt.stale,
+                attempt.state,
+                attempt.unresolved_unknown,
+                attempt.event_count,
+                attempt.draft_id.as_deref().unwrap_or("-"),
+                attempt.draft_url.as_deref().unwrap_or("-"),
+                attempt.public_url.as_deref().unwrap_or("-"),
+            );
+        }
+    }
+    Ok(())
 }

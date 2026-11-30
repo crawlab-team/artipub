@@ -148,7 +148,9 @@ function routeChanges() {
 function localDateTime(seconds) {
   const date = new Date(seconds * 1000)
   const two = value => String(value).padStart(2, '0')
-  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}T${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`
+  const minute = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}T${two(date.getHours())}:${two(date.getMinutes())}`
+  const second = date.getSeconds()
+  return second === 0 ? minute : `${minute}:${two(second)}`
 }
 function proposal(label) {
   return {

@@ -249,6 +249,10 @@ impl Fixture {
             .unwrap()
     }
 
+    fn status(&self, args: &[&str]) -> Output {
+        self.cli(&args.iter().map(OsStr::new).collect::<Vec<_>>())
+    }
+
     fn package(&self, version: &str, article: &OsStr, out: &Path) -> Output {
         self.package_for("generic", version, article, out)
     }
@@ -373,6 +377,130 @@ impl Fixture {
         ];
         self.cli(&args.map(OsStr::new))
     }
+}
+
+async fn assert_cli_status(fixture: &Fixture, expected: &str, attempt_id: &str) -> Value {
+    let before = fixture.store.load_workspace("local").await.unwrap();
+    let output = fixture.status(&["publish", "status", "--json"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["attempts"][0]["state"], expected);
+    assert_eq!(value["attempts"][0]["attempt_id"], attempt_id);
+    let after = fixture.store.load_workspace("local").await.unwrap();
+    assert_eq!(after, before);
+    value
+}
+
+#[tokio::test]
+async fn publish_status_is_read_only_and_tracks_the_handoff_lifecycle() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+
+    let before_empty = fixture.store.load_workspace("local").await.unwrap();
+    let empty = fixture.status(&["publish", "status"]);
+    assert!(empty.status.success());
+    assert_eq!(stdout(empty).trim(), "No publish packages found.");
+    assert_eq!(
+        fixture
+            .store
+            .load_workspace("local")
+            .await
+            .unwrap()
+            .revision,
+        before_empty.revision
+    );
+
+    let article = source(&fixture.dir.0, "---\ntitle: Status fixture\n---\nBody\n");
+    let output = fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out"));
+    let fields = stdout(output)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let (attempt_id, digest) = (&fields[0], &fields[1]);
+
+    let not_prepared = assert_cli_status(&fixture, "not_prepared", attempt_id).await;
+    assert_eq!(not_prepared["attempts"][0]["event_count"], 0);
+    assert_eq!(not_prepared["attempts"][0]["stale"], false);
+    let plain = fixture.status(&[
+        "publish",
+        "status",
+        "--experiment",
+        "experiment-1",
+        "--attempt",
+        attempt_id,
+    ]);
+    assert!(plain.status.success());
+    assert!(String::from_utf8_lossy(&plain.stdout).contains("state=not_prepared"));
+    assert!(
+        fixture
+            .status(&["publish", "status", "--unexpected"])
+            .status
+            .code()
+            .is_some_and(|code| code != 0)
+    );
+    assert!(
+        fixture
+            .status(&["publish", "status", "--attempt", "missing"])
+            .status
+            .success()
+    );
+    let filtered: Value = serde_json::from_slice(
+        &fixture
+            .status(&[
+                "publish",
+                "status",
+                "--experiment",
+                "experiment-1",
+                "--json",
+            ])
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(filtered["attempts"].as_array().unwrap().len(), 1);
+
+    stdout(fixture.prepare_draft(attempt_id, "1", digest));
+    let prepared = assert_cli_status(&fixture, "prepared_in_editor", attempt_id).await;
+    assert_eq!(prepared["attempts"][0]["event_count"], 1);
+    stdout(fixture.unknown_draft(attempt_id, "1", digest));
+    let unknown = assert_cli_status(&fixture, "unknown", attempt_id).await;
+    assert_eq!(unknown["attempts"][0]["unresolved_unknown"], true);
+    stdout(fixture.reconcile_draft(attempt_id));
+    let reconciled = assert_cli_status(&fixture, "reconciled", attempt_id).await;
+    assert_eq!(reconciled["attempts"][0]["unresolved_unknown"], false);
+    stdout(fixture.prepare_draft(attempt_id, "1", digest));
+    assert_cli_status(&fixture, "prepared_in_editor", attempt_id).await;
+    stdout(fixture.verify_draft_with_url(
+        attempt_id,
+        "1",
+        digest,
+        Some("https://example.com/draft"),
+    ));
+    let verified = assert_cli_status(&fixture, "verified_draft", attempt_id).await;
+    assert_eq!(verified["attempts"][0]["draft_id"], "draft-synthetic-1");
+    assert_eq!(
+        verified["attempts"][0]["draft_url"],
+        "https://example.com/draft"
+    );
+    stdout(fixture.record("1", digest, "https://example.com/public"));
+    let confirmed = assert_cli_status(&fixture, "confirmed_public", attempt_id).await;
+    assert_eq!(
+        confirmed["attempts"][0]["public_url"],
+        "https://example.com/public"
+    );
+
+    fixture
+        .apply(Command::ReviseProposal {
+            experiment_id: "experiment-1".into(),
+            proposal: proposal("Revision after package publication"),
+        })
+        .await;
+    let stale = assert_cli_status(&fixture, "confirmed_public", attempt_id).await;
+    assert_eq!(stale["attempts"][0]["current_proposal_version"], 2);
+    assert_eq!(stale["attempts"][0]["stale"], true);
 }
 
 fn proposal(action: &str) -> ProposalInput {

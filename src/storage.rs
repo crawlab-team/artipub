@@ -49,6 +49,19 @@ impl BusinessStore {
         Ok(Self { pool })
     }
 
+    /// Open an existing SQLite workspace without migrations or write access.
+    pub async fn connect_readonly(url: &str) -> Result<Self> {
+        let options = SqliteConnectOptions::from_str(url)?
+            .read_only(true)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(10));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(if url.contains(":memory:") { 1 } else { 4 })
+            .connect_with(options)
+            .await?;
+        Ok(Self { pool })
+    }
+
     pub async fn load_workspace(&self, id: &str) -> Result<Workspace> {
         let initial = serde_json::to_string(&Workspace::empty(id))?;
         sqlx::query("INSERT INTO business_workspaces (workspace_id, revision, document) VALUES (?, 0, ?) ON CONFLICT(workspace_id) DO NOTHING")
@@ -59,6 +72,18 @@ impl BusinessStore {
                 .fetch_one(&self.pool)
                 .await?;
         Ok(serde_json::from_str(&document)?)
+    }
+
+    pub async fn read_workspace(&self, id: &str) -> Result<Option<Workspace>> {
+        let document = sqlx::query_scalar::<_, String>(
+            "SELECT document FROM business_workspaces WHERE workspace_id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        document
+            .map(|document| serde_json::from_str(&document).map_err(StorageError::from))
+            .transpose()
     }
 
     pub async fn commit_workspace(&self, expected: i64, workspace: &Workspace) -> Result<()> {
