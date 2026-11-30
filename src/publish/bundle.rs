@@ -27,7 +27,7 @@ struct Manifest<'a> {
 
 #[derive(Serialize)]
 struct SupervisedDraftContract<'a> {
-    platform: &'static str,
+    platform: &'a str,
     editor_url: &'static str,
     proposal_version: u32,
     package_digest: &'a str,
@@ -115,15 +115,11 @@ impl<'a> Bundle<'a> {
             canonical.extend_from_slice(bytes);
         }
         let digest = sha256(&canonical);
-        if matches!(platform, "zhihu" | "wechat_oa") {
+        if let Some(editor_url) = super::platforms::supervised_draft_editor_url(platform) {
             let wechat = platform == "wechat_oa";
             let contract = SupervisedDraftContract {
-                platform: if wechat { "wechat_oa" } else { "zhihu" },
-                editor_url: if wechat {
-                    "https://mp.weixin.qq.com/"
-                } else {
-                    "https://zhuanlan.zhihu.com/write"
-                },
+                platform,
+                editor_url,
                 proposal_version: proposal_version.unwrap_or_default(),
                 package_digest: &digest,
                 expected_title: manifest.title,
@@ -155,13 +151,21 @@ impl<'a> Bundle<'a> {
                             "article remains a draft and is not published; admin QR ",
                             "verification and Publish remain operator-controlled"
                         ),
+                        "article must remain unpublished as a draft until manual operator submission",
                     ]
                 } else {
                     vec![
+                        concat!(
+                            "saved editor draft and autosave persistence are unverified until an ",
+                            "owner-approved live check"
+                        ),
                         "saved draft URL or ID is present when available",
                         "title matches expected_title",
                         "normalized content digest matches manifest.normalized_body_sha256",
-                        "article is still a draft and is not published",
+                        concat!(
+                            "article must remain unpublished as a draft until manual operator ",
+                            "submission"
+                        ),
                     ]
                 },
             };
@@ -354,6 +358,22 @@ fn checklist(manifest: &Manifest<'_>, adapter: &dyn PublisherAdapter) -> String 
             markdown.push('\n');
         }
     }
-    markdown.push_str("\n- [ ] Record the live public URL with `kirzner publish record`.\n");
+    if super::platforms::supervised_draft_editor_url(adapter.id()).is_some() {
+        markdown.push_str(concat!(
+            "\n- [ ] Use a visible, logged-in browser session. Refuse any existing populated ",
+            "draft that does not match this package; record `unknown` with ",
+            "`populated_conflict` and stop.\n",
+            "- [ ] Prepare the content and assets in the editor, then record ",
+            "`prepared_in_editor` with `kirzner publish prepare ...`.\n",
+            "- [ ] Save the draft and read it back. Live editor draft/autosave persistence ",
+            "is unverified until an owner-approved live check. Confirm title, content, and ",
+            "unpublished draft status, then run `kirzner publish verify-draft ...`; if ",
+            "uncertain, record `unknown` with `kirzner publish unknown ...`.\n",
+            "- [ ] Only after manually publishing as the operator, record the live HTTPS ",
+            "URL with `kirzner publish record ...` as `confirmed_public`.\n"
+        ));
+    } else {
+        markdown.push_str("\n- [ ] Record the live public URL with `kirzner publish record`.\n");
+    }
     markdown
 }

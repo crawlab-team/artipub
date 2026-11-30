@@ -21,6 +21,20 @@ use zhihu::Zhihu;
 
 pub(super) use wechat_oa::render_html as render_wechat_oa_html;
 
+pub(super) fn supervised_draft_editor_url(platform: &str) -> Option<&'static str> {
+    match platform {
+        "zhihu" => Some("https://zhuanlan.zhihu.com/write"),
+        "wechat_oa" => Some("https://mp.weixin.qq.com/"),
+        "juejin" => Some("https://juejin.cn/editor/drafts/new"),
+        "csdn" => Some("https://editor.csdn.net/md/"),
+        "segmentfault" => Some("https://segmentfault.com/write"),
+        "cnblogs" => Some("https://i.cnblogs.com/posts/edit"),
+        "jianshu" => Some("https://www.jianshu.com/writer"),
+        "oschina" => Some("https://my.oschina.net/"),
+        _ => None,
+    }
+}
+
 const MAX_TITLE_CHARS: usize = 100;
 const ADAPTERS: [&(dyn PublisherAdapter + Sync); 10] = [
     &GenericAdapter,

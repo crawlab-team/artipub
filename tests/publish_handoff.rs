@@ -129,6 +129,7 @@ fn orders_images_and_writes_identical_bundles_in_separate_directories() {
     assert_eq!(manifest["article_id"], article.metadata().id);
     assert_eq!(manifest["cover"], "assets/001-cover.jpg");
     assert_eq!(manifest["platform"], "generic");
+    assert!(!a_out.join("supervised-draft.json").exists());
     assert_eq!(manifest["tags"], serde_json::json!(["a", "b"]));
     let checklist = fs::read_to_string(a_out.join("checklist.md")).unwrap();
     assert!(checklist.contains("- [ ] Record the live public URL with `kirzner publish record`."));
@@ -716,6 +717,53 @@ async fn supervised_draft_lifecycle_is_append_only_and_never_records_publication
 }
 
 #[tokio::test]
+async fn every_supervised_platform_completes_the_separate_draft_lifecycle() {
+    for platform in [
+        "zhihu",
+        "wechat_oa",
+        "juejin",
+        "csdn",
+        "segmentfault",
+        "cnblogs",
+        "jianshu",
+        "oschina",
+    ] {
+        let fixture = Fixture::new().await;
+        fixture.decide(1, true).await;
+        let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nSynthetic body\n");
+        let output = fixture.package_for(
+            platform,
+            "1",
+            article.as_os_str(),
+            &fixture.dir.0.join("out"),
+        );
+        let fields = stdout(output);
+        let mut fields = fields.split_whitespace().map(str::to_owned);
+        let attempt_id = fields.next().unwrap();
+        let digest = fields.next().unwrap();
+        stdout(fixture.prepare_draft(&attempt_id, "1", &digest));
+        assert_cli_status(&fixture, "prepared_in_editor", &attempt_id).await;
+        stdout(fixture.verify_draft(&attempt_id, "1", &digest));
+        assert_cli_status(&fixture, "verified_draft", &attempt_id).await;
+        assert!(
+            fixture
+                .store
+                .load_workspace("local")
+                .await
+                .unwrap()
+                .experiments[0]
+                .actions
+                .is_empty()
+        );
+        let live_url = "https://example.com/synthetic-published-article";
+        stdout(fixture.record("1", &digest, live_url));
+        assert_cli_status(&fixture, "confirmed_public", &attempt_id).await;
+        let published = fixture.store.load_workspace("local").await.unwrap();
+        assert_eq!(published.experiments[0].actions[0].reference, live_url);
+    }
+}
+
+#[tokio::test]
 async fn supervised_draft_refusal_version_binding_and_unknown_reconciliation() {
     let fixture = Fixture::new().await;
     fixture.decide(1, true).await;
@@ -1090,7 +1138,17 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
         let second = fixture.dir.0.join("second");
         let repeated = stdout(package(&second));
         assert!(repeated.starts_with(&format!("{attempt_id} {digest} ")));
-        if matches!(platform, "zhihu" | "wechat_oa") {
+        if matches!(
+            platform,
+            "zhihu"
+                | "wechat_oa"
+                | "juejin"
+                | "csdn"
+                | "segmentfault"
+                | "cnblogs"
+                | "jianshu"
+                | "oschina"
+        ) {
             assert_eq!(
                 fs::read(bundle.join("supervised-draft.json")).unwrap(),
                 fs::read(second.join(&relative).join("supervised-draft.json")).unwrap()
@@ -1181,7 +1239,17 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
             );
         }
         assert!(checklist.contains("`kirzner publish record`"));
-        if matches!(platform, "zhihu" | "wechat_oa") {
+        if matches!(
+            platform,
+            "zhihu"
+                | "wechat_oa"
+                | "juejin"
+                | "csdn"
+                | "segmentfault"
+                | "cnblogs"
+                | "jianshu"
+                | "oschina"
+        ) {
             let contract: Value =
                 serde_json::from_slice(&fs::read(bundle.join("supervised-draft.json")).unwrap())
                     .unwrap();
@@ -1212,13 +1280,15 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
                     "explicitly save the draft; WeChat editor autosave persistence is unverified until an owner-approved live check",
                     "confirm the draft appears in Draft Box and record its draft ID when available",
                     "article remains a draft and is not published; admin QR verification and Publish remain operator-controlled",
+                    "article remains a draft and is not published until manual operator submission",
                 ]
             } else {
                 &[
+                    "saved editor draft and autosave persistence are unverified until an owner-approved live check",
                     "saved draft URL or ID is present when available",
                     "title matches expected_title",
                     "normalized content digest matches manifest.normalized_body_sha256",
-                    "article is still a draft and is not published",
+                    "article must remain unpublished as a draft until manual operator submission",
                 ]
             };
             for check in required_checks {
@@ -1261,6 +1331,8 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
                     "Missing {platform} checklist step: {step}"
                 );
             }
+        } else {
+            assert!(!bundle.join("supervised-draft.json").exists());
         }
         for (index, path, bytes) in [
             (0, "assets/001-cover.jpg", b"cover"),
