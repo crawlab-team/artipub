@@ -35,13 +35,14 @@ cargo run --locked
 # Open http://127.0.0.1:4317
 ```
 
-Start with the product, objective, and constraints. Keep unsupported customer,
-capability, budget, time, and channel details unknown. Create research in
-Opportunities and give its brief to your existing agent. Paste or import its
-return, inspect the source evidence and unknowns, then separately approve any
-experiment draft. Copy preparation to your agent, review its returned material,
-and perform actual external actions yourself. Record evidence and choose what
-happens next. Handoffs, Results, file transfers, and manual forms are available.
+Agents submit business briefs, research, experiment drafts, and returns to
+`POST /api/workspace` and create articles with `POST /api/articles`. The operator
+triggers `POST /api/articles/{id}/package`. Agents must wait for the backend
+to separate package preparation from owner approval through distinct owner
+and agent permissions before calling this endpoint autonomously. The Exception queue
+shows drafts, unknown outcomes, and proposals awaiting review. The Article radar
+shows each destination's evidence and links. Review returns in Handoffs and make
+next-step and learning decisions in Results.
 
 Core rules:
 
@@ -78,8 +79,8 @@ also include `supervised-draft.json` with the operator-controlled draft
 verification contract. For local images,
 the checklist gives their upload order and reminds you to replace each relative
 `assets/...` link in `article.md` with the URL returned by the platform's image
-uploader. After publishing, use the package digest printed by `publish package`
-to record the founder-confirmed URL:
+uploader. After publishing, record the live HTTPS URL under Manual override or
+use the package digest printed by `publish package` with the CLI:
 
 ```sh
 cargo run --locked -- publish record --experiment experiment-1 --version 1 \

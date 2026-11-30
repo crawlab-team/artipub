@@ -1,116 +1,112 @@
 import { useState } from 'react'
-import { Link } from '@tanstack/react-router'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Icon, type IconName } from '../components/icons'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { PageHeading } from '../components/forms'
+import { MarkdownPreview } from '../components/markdown-preview'
 import { Button } from '../components/ui/button'
-import { Card } from '../components/ui/card'
-import { deleteArticle, type Article, type PublishState } from '../lib/articles-api'
-import { articleQuery, articlesQuery, platformsQuery, publishStateLabels, publishStatusQuery } from '../lib/publishing-queries'
+import {
+  AgentArticleEmpty, collectorNote, DestinationBadge, DraftDecision, draftShortcuts, ManualOverride, PlatformResult, PostActivity,
+} from '../components/publishing'
+import { canReviewDraft, failed, inFlight, live, usePublishingView, waiting, type Destination } from '../lib/publishing-view'
 
-const updatedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const filters = ['Needs you', 'In flight', 'Published', 'All'] as const
+type RadarFilter = typeof filters[number]
 
-export function ArticlesPage() {
-  const [search, setSearch] = useState('')
-  const client = useQueryClient()
-  const articles = useQuery(articlesQuery)
-  const platforms = useQuery(platformsQuery)
-  const status = useQuery(publishStatusQuery)
-  const remove = useMutation({
-    mutationFn: deleteArticle,
-    onSuccess: async ({ id }) => {
-      client.removeQueries({ queryKey: articleQuery(id).queryKey, exact: true })
-      await client.invalidateQueries({ queryKey: articlesQuery.queryKey })
-    },
-  })
-
-  const platformNames = new Map(platforms.data?.platforms.map(platform => [platform.id, platform.name] as const))
-  const articlePlatforms = new Map<string, Map<string, PublishState>>()
-  for (const item of status.data?.items ?? []) {
-    if (!item.article_id || !item.platform) continue
-    const existing = articlePlatforms.get(item.article_id) ?? new Map<string, PublishState>()
-    existing.set(item.platform, item.state)
-    articlePlatforms.set(item.article_id, existing)
-  }
-
-  const stats: { label: string; icon: IconName; value: number | undefined }[] = [
-    { label: 'Total Articles', icon: 'articles', value: articles.data?.articles.length },
-    { label: 'Supervised Platforms', icon: 'platforms', value: platforms.data?.platforms.filter(platform => platform.supervised_draft).length },
-    { label: 'Packaged / Drafted Attempts', icon: 'package', value: status.data?.items.filter(item =>
-      item.state === 'packaged' || item.state === 'prepared_in_editor' || item.state === 'verified_draft').length },
-    { label: 'Manual-Only Platforms', icon: 'handoffs', value: platforms.data?.platforms.filter(platform => !platform.supervised_draft).length },
-  ]
-  const filter = search.trim().toLowerCase()
-  const visibleArticles = articles.data?.articles.filter(article =>
-    [article.title, article.category ?? '', ...article.tags].some(value => value.toLowerCase().includes(filter))) ?? []
-
-  return <div className="publishing-page">
-    <div className="publishing-heading">
-      <div><h1>Article Library</h1><p>Write in Markdown and prepare drafts for the platforms you publish on.</p></div>
-      <Button asChild><Link to="/articles/new"><Icon name="plus"/>New Article</Link></Button>
-    </div>
-    <div className="article-stats" aria-label="Article library summary">
-      {stats.map(stat => <Card key={stat.label} className="stat-card">
-        <div className="stat-label"><Icon name={stat.icon}/><span>{stat.label}</span></div>
-        <strong>{stat.value ?? '—'}</strong>
-      </Card>)}
-    </div>
-    <label className="article-search">
-      <Icon name="search"/>
-      <input type="search" aria-label="Search articles" placeholder="Search by title, tag, or category…" value={search} onChange={event => setSearch(event.target.value)}/>
-    </label>
-    {articles.isPending && <p role="status">Loading articles…</p>}
-    {(articles.error ?? platforms.error ?? status.error ?? remove.error) &&
-      <p className="error" role="alert">{(articles.error ?? platforms.error ?? status.error ?? remove.error)?.message}</p>}
-    {articles.data && articles.data.articles.length === 0 && <Card className="article-empty">
-      <span className="empty-icon"><Icon name="articles" width="24" height="24"/></span>
-      <h2>No articles yet</h2>
-      <p>Save an article here to prepare platform-specific bundles from one Markdown source.</p>
-      <Button asChild><Link to="/articles/new"><Icon name="plus"/>Create your first article</Link></Button>
-    </Card>}
-    {articles.data && articles.data.articles.length > 0 && visibleArticles.length === 0 &&
-      <Card className="article-empty"><h2>No matching articles</h2><p>Try a different title, tag, or category.</p></Card>}
-    <div className="article-list">
-      {visibleArticles.map(article => <ArticleCard key={article.id} article={article}
-        platforms={articlePlatforms.get(article.id)} platformNames={platformNames} deleting={remove.isPending}
-        onDelete={() => {
-          if (window.confirm(`Delete “${article.title}” from the library? Existing publishing handoffs will be kept.`)) remove.mutate(article.id)
-        }}/>)}
-    </div>
-  </div>
+function matches(destinations: Destination[], filter: RadarFilter) {
+  if (filter === 'Needs you') return destinations.some(destination => waiting(destination) || failed(destination))
+  if (filter === 'In flight') return destinations.some(inFlight)
+  if (filter === 'Published') return destinations.some(live)
+  return true
 }
 
-function ArticleCard({ article, platforms, platformNames, deleting, onDelete }: {
-  article: Article
-  platforms?: Map<string, PublishState>
-  platformNames: Map<string, string>
-  deleting: boolean
-  onDelete: () => void
-}) {
-  const updated = new Date(Number(article.updated_at))
-  const body = article.body_markdown.trim()
-  const words = body ? body.split(/\s+/u).length : 0
-  const characters = Array.from(article.body_markdown).length
-  return <Card aria-label={article.title} className="article-card">
-    <div className="article-card-title">
-      <h2><Link to="/articles/$id" params={{ id: article.id }}>{article.title}</Link></h2>
-      {article.category && <span className="studio-badge">{article.category}</span>}
+export function ArticlesPage({ id }: { id?: string }) {
+  const view = usePublishingView()
+  const [filter, setFilter] = useState<RadarFilter>('All')
+  const navigate = useNavigate()
+  const listed = view.articles.filter(article => matches(view.byArticle.get(article.id) ?? [], filter))
+  const selected = id ? listed.find(article => article.id === id) : listed[0]
+  const unavailable = Boolean(id && !view.articles.some(article => article.id === id))
+
+  return <>
+    <PageHeading title="Article radar">Review drafts, decisions, and live posts by article.</PageHeading>
+    {view.loading && <p role="status">Loading articles…</p>}
+    {view.error && <p className="error" role="alert">{view.error.message}</p>}
+    {!view.loading && !view.error && (unavailable ? <section className="card">
+      <h2>Article not found</h2>
+      <Link to="/articles">Back to Article radar</Link>
+    </section> : view.articles.length === 0 ? <AgentArticleEmpty/> : <div className="radar-layout">
+      <aside aria-label="Article radar">
+        <div className="inline filters" role="group" aria-label="Filter articles">
+          {filters.map(label => <Button type="button" key={label} aria-pressed={filter === label}
+            variant={filter === label ? 'default' : 'outline'} onClick={() => {
+              setFilter(label)
+              if (id && !matches(view.byArticle.get(id) ?? [], label)) void navigate({ to: '/articles', replace: true })
+            }}>{label}</Button>)}
+        </div>
+        <div className="radar-list">
+          {listed.map(article => {
+            const destinations = (view.byArticle.get(article.id) ?? []).filter(destination =>
+              destination.current || live(destination) || failed(destination))
+            return <Link key={article.id} className="card radar-item" to="/articles/$id" params={{ id: article.id }}
+              aria-current={selected?.id === article.id ? 'true' : undefined}>
+              <strong>{article.title}</strong>
+              {article.summary && <p className="muted">{article.summary}</p>}
+              <div className="inline">{destinations.map(destination =>
+                <DestinationBadge key={destination.item.attempt_id} destination={destination} named/>)}</div>
+              {destinations.length === 0 && <p className="muted">Awaiting packages</p>}
+            </Link>
+          })}
+          {listed.length === 0 && <p className="card muted">No articles match this filter.</p>}
+        </div>
+      </aside>
+      {selected && <DecisionCanvas key={selected.id} article={selected} destinations={view.byArticle.get(selected.id) ?? []}/>}
+    </div>)}
+  </>
+}
+
+type SelectedArticle = ReturnType<typeof usePublishingView>['articles'][number]
+
+function DecisionCanvas({ article, destinations }: { article: SelectedArticle; destinations: Destination[] }) {
+  const [selectedDraft, setSelectedDraft] = useState<string>()
+  const reviews = destinations.filter(destination => canReviewDraft(destination) || failed(destination))
+  const active = reviews.find(destination => destination.item.attempt_id === selectedDraft) ??
+    reviews.find(waiting) ?? reviews[0]
+  const posts = destinations.filter(live)
+
+  return <article className="card inspector" aria-label="Decision canvas">
+    <div className="pinned-decision" role="region" aria-label="Draft decisions" tabIndex={0} onKeyDown={draftShortcuts}>
+      <h2>{article.title}</h2>
+      {article.summary && <p className="muted">{article.summary}</p>}
+      {reviews.length > 1 && <label className="field">Draft to review
+        <select value={active?.item.attempt_id ?? ''} onChange={event => setSelectedDraft(event.target.value)}>
+          {reviews.map(destination => <option key={destination.item.attempt_id} value={destination.item.attempt_id}>
+            {destination.name} · proposal v{destination.item.proposal_version}
+          </option>)}
+        </select>
+      </label>}
+      {active && <div className="draft-controls">
+        <div className="inline"><strong>{active.name}</strong><DestinationBadge destination={active}/>
+          <span className="muted">Proposal v{active.item.proposal_version}</span></div>
+        <DraftDecision key={active.item.attempt_id} destination={active}/>
+      </div>}
+      <ManualOverride destinations={destinations}/>
     </div>
-    {(article.summary || body) && <p className="article-excerpt">{article.summary || body}</p>}
-    {article.tags.length > 0 && <ul className="studio-chips" aria-label="Tags">
-      {article.tags.map((tag, index) => <li className="studio-badge" key={index}>{tag}</li>)}
-    </ul>}
-    {platforms && <ul className="studio-chips" aria-label="Packaged platforms">
-      {[...platforms].map(([id, state]) => <li key={id} className="studio-badge" data-state={state}>
-        {platformNames.get(id) ?? id} · {publishStateLabels[state]}
-      </li>)}
-    </ul>}
-    <div className="article-card-footer">
-      <p>{words.toLocaleString()} words · {characters.toLocaleString()} characters · <time dateTime={updated.toISOString()}>Updated {updatedDate.format(updated)}</time></p>
-      <div className="button-group">
-        <Button asChild size="sm" variant="outline"><Link to="/articles/$id" params={{ id: article.id }}><Icon name="edit"/>Edit</Link></Button>
-        <Button asChild size="sm" variant="outline"><Link to="/articles/$id" params={{ id: article.id }} hash="packaging"><Icon name="package"/>Package</Link></Button>
-        <Button type="button" size="sm" variant="ghost" className="delete-article" disabled={deleting} onClick={onDelete}><Icon name="trash"/>Delete</Button>
+    <section className="block" aria-labelledby="platform-results">
+      <h3 id="platform-results">Platform results</h3>
+      {destinations.length === 0 ? <p className="muted">The agent has not packaged this article yet.</p> :
+        destinations.map(destination => <PlatformResult key={destination.item.attempt_id} destination={destination}/>)}
+    </section>
+    <section className="block" aria-labelledby="article-preview">
+      <h3 id="article-preview">Article preview</h3>
+      <div className="paper">
+        {article.body_markdown !== undefined ? <MarkdownPreview markdown={article.body_markdown} label="Article Markdown preview"/> :
+          <p className="muted">The source Markdown is held in the agent’s CLI import. Open the exported package to review the prepared article.</p>}
       </div>
-    </div>
-  </Card>
+    </section>
+    <section className="block" aria-labelledby="post-activity">
+      <h3 id="post-activity">Post activity</h3>
+      <p className="muted">{collectorNote}</p>
+      {posts.length === 0 ? <p className="muted">No published posts recorded yet.</p> :
+        posts.map(destination => <PostActivity key={destination.item.attempt_id} destination={destination}/>)}
+    </section>
+  </article>
 }

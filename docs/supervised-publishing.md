@@ -5,6 +5,13 @@ manual publication handoff; it does not authorize remote publication.
 
 ## Decision and safety boundary
 
+The Exception queue and Article radar record owner draft choices with
+`review_draft` on `POST /api/workspace`. Each choice references the original
+publication attempt and its current evidence event. An approval, hold, or
+change request appends a decision to the verified attempt. A read-back request
+keeps the outcome Unknown until the executor records evidence with
+`reconcile_draft`. Publication still requires a separate live URL receipt.
+
 Phase 1 prepares and verifies remote drafts under direct operator supervision.
 Kirzner never makes content public, clicks Publish or Schedule, or schedules a
 post. `confirmed_public` is recorded only after the operator manually submits

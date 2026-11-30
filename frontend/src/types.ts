@@ -17,10 +17,8 @@ export type DraftEvidenceKind = 'synthetic' | 'operator_live'
 export type OverwriteCheck = 'empty' | 'matching_digest' | 'populated_conflict'
 export type SupervisedDraftEvent = { id: string; state: DraftState; recorded_at: number; proposal_version: number; package_digest: string; draft_id?: string; draft_url?: string; evidence_kind: DraftEvidenceKind; overwrite_check?: OverwriteCheck; note?: string; readback_evidence?: string; reconciliation_of?: string }
 export type PackageReference = { article_id: string; platform: string; digest: string }
-export type SupervisedDraftCommand =
-  | { type: 'prepare_draft'; attempt_id: string; version: number; package_digest: string; evidence_kind: DraftEvidenceKind; overwrite_check: OverwriteCheck; evidence: string }
-  | { type: 'verify_draft'; attempt_id: string; version: number; package_digest: string; draft_id: string; draft_url: string | null; readback_digest: string; evidence_kind: DraftEvidenceKind }
-  | { type: 'unknown_draft'; attempt_id: string; version: number; package_digest: string; evidence_kind: DraftEvidenceKind; reason: string }
-  | { type: 'reconcile_draft'; attempt_id: string; note: string; readback_evidence: string; evidence_kind: DraftEvidenceKind }
+export type DraftReviewChoice = 'approve' | 'hold' | 'request_changes' | 'request_readback'
+export type DraftReview = { attempt_id: string; event_id: string; choice: DraftReviewChoice; note: string; recorded_at: number }
 export type Attempt = { id: string; kind: string; experiment_id: string | null; proposal_version: number | null; snapshot: unknown; brief_markdown: string; execution_refs: ExecutionRef[]; returns: Receipt[]; reviews: { return_id: string; accepted: boolean; note: string }[]; reconciliations: { return_id: string; external_effects: string; evidence: string }[]; publish_package?: PackageReference | null; supervised_draft_history?: SupervisedDraftEvent[] }
-export type Workspace = { id: string; revision: number; brief: Brief | null; brief_history: Brief[]; opportunities: Opportunity[]; experiments: Experiment[]; attempts: Attempt[]; return_conflicts: { attempt_id: string; return_id: string; original: unknown; original_text: string }[]; adopted_learning: { experiment_id: string; observation_id: string; text: string }[] }
+export type Workspace = { draft_reviews?: DraftReview[]; articles?: ImportedArticle[]; id: string; revision: number; brief: Brief | null; brief_history: Brief[]; opportunities: Opportunity[]; experiments: Experiment[]; attempts: Attempt[]; return_conflicts: { attempt_id: string; return_id: string; original: unknown; original_text: string }[]; adopted_learning: { experiment_id: string; observation_id: string; text: string }[] }
+export type ImportedArticle = { id: string; title: string; summary: string | null; tags: string[]; category: string | null; cover: string | null }

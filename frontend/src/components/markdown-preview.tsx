@@ -21,7 +21,7 @@ function inline(text: string): ReactNode[] {
       parts.push(<code key={start}>{code}</code>)
     } else if (label) {
       const href = safeLink(target)
-      parts.push(href ? <a key={start} href={href} target="_blank" rel="noreferrer">{label}</a> : raw)
+      parts.push(href ? <a key={start} href={href} target="_blank" rel="noopener noreferrer">{label}</a> : raw)
     } else if (strong || strongAlt) {
       parts.push(<strong key={start}>{inline(strong || strongAlt)}</strong>)
     } else {
@@ -101,6 +101,6 @@ export function MarkdownPreview({ markdown, label = 'Markdown preview' }: { mark
     }
   }
   return <div className="markdown-preview" role="region" aria-label={label}>
-    {blocks.length > 0 ? blocks : <p className="muted-copy">Markdown will appear here as you write.</p>}
+    {blocks.length > 0 ? blocks : <p className="muted">This article has no Markdown content.</p>}
   </div>
 }
