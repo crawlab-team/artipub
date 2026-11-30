@@ -4,7 +4,7 @@ import {
   AgentArticleEmpty, collectorNote, DestinationBadge, DraftDecision, draftShortcuts, ManualOverride, PostActivity,
 } from '../components/publishing'
 import { proposalChoices } from './experiments'
-import { failed, inFlight, live, pendingProposal, usePublishingView, waiting } from '../lib/publishing-view'
+import { failed, inFlight, isArticlePackageExperiment, live, pendingProposal, usePublishingView, waiting } from '../lib/publishing-view'
 import { useWorkspace } from '../store'
 
 const summaryItems = [
@@ -33,7 +33,10 @@ export function ExceptionQueue() {
   const published = view.destinations.filter(live)
   const proposals = workspace.experiments.flatMap(experiment => {
     const proposal = pendingProposal(experiment)
-    return proposal ? [{ experiment, proposal }] : []
+    if (!proposal) return []
+    const articleId = isArticlePackageExperiment(experiment) ?
+      view.destinations.find(({ current, item }) => current && item.experiment_id === experiment.id)?.item.article_id : null
+    return articleId === undefined ? [] : [{ experiment, proposal, articleId }]
   })
   const titles = new Map(view.articles.map(article => [article.id, article.title]))
   const titleOf = (articleId: string | null, videoId?: string) =>
@@ -68,15 +71,23 @@ export function ExceptionQueue() {
               <ManualOverride destinations={related}/>
             </article>
           })}
-          {proposals.map(({ experiment, proposal }) => <article key={experiment.id} className="card exception"
-            aria-label={proposal.content.action} tabIndex={0} onKeyDown={draftShortcuts}>
-            <div className="row"><Status tone="warning">Business proposal</Status><span className="muted">Proposal v{proposal.version}</span></div>
-            <h3>{proposal.content.action}</h3>
-            <p>{proposal.content.expected_deliverables}</p>
-            <p className="muted">{proposal.content.authorization_scope}</p>
-            <OwnerChoices choices={proposalChoices(experiment.id, proposal.version, true)}/>
-            <Link className="button button-outline" to="/experiments" search={{ experiment: experiment.id }}>View proposal</Link>
-          </article>)}
+          {proposals.map(({ experiment, proposal, articleId }) => {
+            const title = articleId ? titleOf(articleId) : proposal.content.action
+            return <article key={experiment.id} className="card exception"
+              aria-label={title} tabIndex={0} onKeyDown={draftShortcuts}>
+              <div className="row">
+                <Status tone="warning">{articleId ? 'Article package' : 'Business proposal'}</Status>
+                <span className="muted">Proposal v{proposal.version}</span>
+              </div>
+              <h3>{title}</h3>
+              <p>{proposal.content.expected_deliverables}</p>
+              <p className="muted">{proposal.content.authorization_scope}</p>
+              <OwnerChoices choices={proposalChoices(experiment.id, proposal.version, true)}/>
+              {articleId ?
+                <Link className="button button-outline" to="/articles/$id" params={{ id: articleId }}>View packages</Link> :
+                <Link className="button button-outline" to="/experiments" search={{ experiment: experiment.id }}>View proposal</Link>}
+            </article>
+          })}
         </div>
       </section>
       <section id="activity" aria-labelledby="activity-heading">

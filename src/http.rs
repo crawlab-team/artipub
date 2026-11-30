@@ -1,15 +1,18 @@
 use crate::{
-    credentials, handoffs, marketing,
-    model::{BusinessError, Mutation, Workspace},
+    credentials::{self, auth::Scope},
+    handoffs, marketing,
+    model::{BusinessError, Command, Mutation, Workspace},
     monitoring,
     publish::{self, PublishError},
     storage::{BusinessStore, LOCAL_WORKSPACE_ID, StorageError, StoredArticle},
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode, header},
+    extract::{
+        DefaultBodyLimit, MatchedPath, Path, Query, Request, State, rejection::JsonRejection,
+    },
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -189,10 +192,9 @@ pub fn router_with_allowed_origins(
     allowed_origins: Vec<AllowedOrigin>,
 ) -> Router {
     state.frontend_dir = frontend;
-    let credential_routes = credentials::http::environment_router(
-        state.store.credential_database(),
-        credentials::http::live_verifier(),
-    );
+    let database = state.store.credential_database();
+    let credential_routes =
+        credentials::http::environment_router(database.clone(), credentials::http::live_verifier());
     Router::new()
         .route("/api/workspace", get(workspace).post(mutate))
         .route("/api/health", get(health))
@@ -228,12 +230,94 @@ pub fn router_with_allowed_origins(
         .route("/platforms", get(index))
         .route("/credentials", get(index))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
+        .route_layer(middleware::from_fn_with_state(
+            database,
+            business_write_scope,
+        ))
         .with_state(Arc::new(state))
         .merge(credential_routes)
         .layer(middleware::from_fn_with_state(
             allowed_origins,
             local_boundary,
         ))
+}
+
+async fn business_write_scope(
+    State(database): State<credentials::Database>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) {
+        return Ok(next.run(request).await);
+    }
+    let scope = if request.headers().contains_key(header::AUTHORIZATION) {
+        database
+            .authenticate(request.headers())
+            .await
+            .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+            .ok_or_else(|| {
+                ApiError(
+                    StatusCode::UNAUTHORIZED,
+                    "Invalid bearer authorization".into(),
+                )
+            })?
+            .scope()
+    } else {
+        // The outer local boundary has already checked the Host and any Origin.
+        Scope::Owner
+    };
+    let path = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str);
+    match (scope, request.method(), path) {
+        (Scope::Owner, _, _)
+        | (
+            Scope::Agent,
+            &Method::POST,
+            Some("/api/workspace" | "/api/articles" | "/api/articles/{id}/package"),
+        )
+        | (Scope::Agent, &Method::PUT, Some("/api/articles/{id}")) => {
+            request.extensions_mut().insert(scope);
+            Ok(next.run(request).await)
+        }
+        _ => Err(owner_required()),
+    }
+}
+
+fn owner_required() -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, "Owner authorization required".into())
+}
+
+fn agent_workspace_command(command: &Command) -> bool {
+    match command {
+        Command::SaveBrief { .. }
+        | Command::CreateResearch { .. }
+        | Command::CreateExperiment { .. }
+        | Command::CreateDraftExperiment { .. }
+        | Command::ReviseProposal { .. }
+        | Command::PrepareHandoff { .. }
+        | Command::AttachExecution { .. }
+        | Command::ImportTaskReturn { .. }
+        | Command::ImportReturn { .. }
+        | Command::RecordAction { .. }
+        | Command::RecordHistoricalAction { .. }
+        | Command::RecordObservation { .. }
+        | Command::PrepareDraft { .. }
+        | Command::VerifyDraft { .. }
+        | Command::UnknownDraft { .. }
+        | Command::ReconcileDraft { .. } => true,
+        Command::DecideOpportunity { .. }
+        | Command::DecideProposal { .. }
+        | Command::DecideNext { .. }
+        | Command::AdoptLearning { .. }
+        | Command::ReviewReturn { .. }
+        | Command::ReconcileEffects { .. }
+        | Command::ReviewDraft { .. } => false,
+    }
 }
 
 async fn index(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
@@ -662,14 +746,19 @@ async fn workspace(State(state): State<Arc<AppState>>) -> Result<Json<Workspace>
 }
 async fn mutate(
     State(state): State<Arc<AppState>>,
+    Extension(scope): Extension<Scope>,
     input: Result<Json<Mutation>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(input) = input.map_err(|error| ApiError(error.status(), error.body_text()))?;
+    let owner = scope == Scope::Owner;
+    if !owner && !agent_workspace_command(&input.command) {
+        return Err(owner_required());
+    }
     let mut workspace = state.store.load_workspace(&state.workspace_id).await?;
     if workspace.revision != input.expected_revision {
         return Err(StorageError::StaleRevision.into());
     }
-    let result = marketing::apply(&mut workspace, input.command)?;
+    let result = marketing::apply_with_owner_decisions(&mut workspace, input.command, owner)?;
     if result.changed {
         workspace.revision += 1;
         state

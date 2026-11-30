@@ -18,7 +18,7 @@ export const collectorNote = 'Daily metrics and reply triage will start when the
 export function AgentArticleEmpty() {
   return <div className="card empty">
     <h2>No articles or drafts yet</h2>
-    <p>Agents create articles with <code>POST /api/articles</code>. Operators trigger article packaging through the API or use <code>kirzner publish package</code> with an approved experiment. Draft evidence appears here as agents report it.</p>
+    <p>Agents create articles with <code>POST /api/articles</code> and prepare packages for owner review. The <code>kirzner publish package</code> command uses an approved experiment. Draft evidence appears here as agents report it.</p>
   </div>
 }
 
