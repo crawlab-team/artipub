@@ -38,7 +38,7 @@ struct SupervisedDraftContract<'a> {
     scheduling_supported: bool,
     confirmed_public_requires_operator: bool,
     browser_boundary: &'static str,
-    readback_checks: [&'static str; 4],
+    readback_checks: Vec<&'static str>,
 }
 
 pub struct Bundle<'a> {
@@ -63,7 +63,7 @@ impl<'a> Bundle<'a> {
         if platform.is_empty()
             || !platform
                 .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
         {
             return Err(invalid("Invalid platform ID"));
         }
@@ -91,6 +91,8 @@ impl<'a> Bundle<'a> {
             assets: &record.assets,
         };
         let checklist = checklist(&manifest, adapter);
+        let article_html = (platform == "wechat_oa")
+            .then(|| super::platforms::render_wechat_oa_html(&normalized.markdown));
         let mut manifest_json = serde_json::to_vec_pretty(&manifest)?;
         manifest_json.push(b'\n');
         let mut files = BTreeMap::from([
@@ -101,6 +103,9 @@ impl<'a> Bundle<'a> {
         for (asset, bytes) in record.assets.iter().zip(&article.asset_bytes) {
             files.insert(asset.path.as_str(), bytes.clone());
         }
+        if let Some(html) = article_html {
+            files.insert("article.html", html.into_bytes());
+        }
         let mut canonical = Vec::new();
         for (path, bytes) in &files {
             // Sort by path and prefix each value with its length to fix file boundaries.
@@ -110,10 +115,15 @@ impl<'a> Bundle<'a> {
             canonical.extend_from_slice(bytes);
         }
         let digest = sha256(&canonical);
-        if platform == "zhihu" {
+        if matches!(platform, "zhihu" | "wechat_oa") {
+            let wechat = platform == "wechat_oa";
             let contract = SupervisedDraftContract {
-                platform: "zhihu",
-                editor_url: "https://zhuanlan.zhihu.com/write",
+                platform: if wechat { "wechat_oa" } else { "zhihu" },
+                editor_url: if wechat {
+                    "https://mp.weixin.qq.com/"
+                } else {
+                    "https://zhuanlan.zhihu.com/write"
+                },
                 proposal_version: proposal_version.unwrap_or_default(),
                 package_digest: &digest,
                 expected_title: manifest.title,
@@ -128,12 +138,32 @@ impl<'a> Bundle<'a> {
                 scheduling_supported: false,
                 confirmed_public_requires_operator: true,
                 browser_boundary: "operator_visible_session_no_stealth",
-                readback_checks: [
-                    "saved draft URL or ID is present when available",
-                    "title matches expected_title",
-                    "normalized content digest matches manifest.normalized_body_sha256",
-                    "article is still a draft and is not published",
-                ],
+                readback_checks: if wechat {
+                    vec![
+                        concat!(
+                            "explicitly save the draft; WeChat editor autosave persistence ",
+                            "is unverified until an owner-approved live check"
+                        ),
+                        concat!(
+                            "confirm the draft appears in Draft Box and record its draft ID ",
+                            "when available"
+                        ),
+                        "title and summary match the package guidance",
+                        "article content matches article.html after editor image uploads",
+                        "cover and inline images were uploaded and are visible",
+                        concat!(
+                            "article remains a draft and is not published; admin QR ",
+                            "verification and Publish remain operator-controlled"
+                        ),
+                    ]
+                } else {
+                    vec![
+                        "saved draft URL or ID is present when available",
+                        "title matches expected_title",
+                        "normalized content digest matches manifest.normalized_body_sha256",
+                        "article is still a draft and is not published",
+                    ]
+                },
             };
             let mut contract_json = serde_json::to_vec_pretty(&contract)?;
             contract_json.push(b'\n');
@@ -284,10 +314,24 @@ fn checklist(manifest: &Manifest<'_>, adapter: &dyn PublisherAdapter) -> String 
         let category = manifest.category.unwrap_or("None");
         markdown.push_str(&format!("- Category: {category}\n"));
     }
-    markdown.push_str(&format!(
-        "- Cover: {cover}\n\n\
-         Paste `article.md` into the editor and upload the images in this order:\n"
-    ));
+    markdown.push_str(&format!("- Cover: {cover}\n"));
+    if manifest.cover.is_none() && adapter.id() == "wechat_oa" {
+        markdown.push_str(concat!(
+            "- Warning: no cover image is packaged. Choose and upload a suitable ",
+            "cover manually in the WeChat editor.\n"
+        ));
+    }
+    markdown.push('\n');
+    if adapter.id() == "wechat_oa" {
+        markdown.push_str(concat!(
+            "Prepare `article.html` in the WeChat editor. Upload the cover and inline ",
+            "images from `assets/` using the editor; external image URLs need manual ",
+            "upload. The title and summary above guide the editor fields.\n\n"
+        ));
+    } else {
+        markdown
+            .push_str("Paste `article.md` into the editor and upload the images in this order:\n");
+    }
     for asset in manifest.assets {
         markdown.push_str("- [ ] `");
         markdown.push_str(&asset.path);
@@ -295,10 +339,11 @@ fn checklist(manifest: &Manifest<'_>, adapter: &dyn PublisherAdapter) -> String 
     }
     if manifest.assets.is_empty() {
         markdown.push_str("\nNo images to upload.\n");
-    } else {
-        markdown.push_str(
-            "\n- [ ] Replace each relative `assets/...` image link in `article.md` with the URL returned by the platform's image uploader.\n",
-        );
+    } else if adapter.id() != "wechat_oa" {
+        markdown.push_str(concat!(
+            "\n- [ ] Replace each relative `assets/...` image link in `article.md` ",
+            "with the URL returned by the platform's image uploader.\n"
+        ));
     }
     let steps = adapter.checklist_steps();
     if !steps.is_empty() {

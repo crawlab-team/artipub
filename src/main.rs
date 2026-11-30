@@ -13,7 +13,8 @@ use std::{
 
 const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>\n  \
     kirzner publish package --experiment <id> --version <n> --article <id-or-path> \
-    --platform <generic|juejin|zhihu|csdn|segmentfault|cnblogs|v2ex|jianshu|oschina> \
+    --platform <generic|juejin|zhihu|csdn|segmentfault|cnblogs|v2ex|jianshu| \
+    oschina|wechat_oa> \
     --out <dir>\n  \
     kirzner publish record --experiment <id> --version <n> --package-digest <sha256> \
     --url <https-url>\n  kirzner campaign <plan|status|approve|run> <campaign.md>\n  \

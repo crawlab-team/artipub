@@ -931,6 +931,7 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
         ("v2ex", "https://www.v2ex.com/write"),
         ("jianshu", "https://www.jianshu.com/writer"),
         ("oschina", "https://my.oschina.net/"),
+        ("wechat_oa", "https://mp.weixin.qq.com/"),
     ] {
         let fixture = Fixture::new().await;
         let markdown = format!(
@@ -961,10 +962,16 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
         let second = fixture.dir.0.join("second");
         let repeated = stdout(package(&second));
         assert!(repeated.starts_with(&format!("{attempt_id} {digest} ")));
-        if platform == "zhihu" {
+        if matches!(platform, "zhihu" | "wechat_oa") {
             assert_eq!(
                 fs::read(bundle.join("supervised-draft.json")).unwrap(),
                 fs::read(second.join(&relative).join("supervised-draft.json")).unwrap()
+            );
+        }
+        if platform == "wechat_oa" {
+            assert_eq!(
+                fs::read(bundle.join("article.html")).unwrap(),
+                fs::read(second.join(&relative).join("article.html")).unwrap()
             );
         }
         for path in [
@@ -995,6 +1002,12 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
             assert_eq!(manifest["summary"], "Synthetic summary");
         }
         assert_eq!(manifest["cover"], "assets/001-cover.jpg");
+        if platform == "wechat_oa" {
+            let html = fs::read_to_string(bundle.join("article.html")).unwrap();
+            assert!(html.starts_with("<!doctype html>"));
+            assert!(html.contains("src=\"assets/002-z.png\""));
+            assert!(html.contains("src=\"assets/003-a.png\""));
+        }
         let tags = serde_json::json!(["Rust", "图文"]);
         if platform == "zhihu" {
             assert_eq!(manifest["topic_suggestions"], tags);
@@ -1006,7 +1019,10 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
         } else if platform == "jianshu" {
             assert_eq!(manifest["tags"], serde_json::json!([]));
             assert!(manifest["category"].is_null());
-        } else if matches!(platform, "cnblogs" | "juejin" | "csdn" | "oschina") {
+        } else if matches!(
+            platform,
+            "cnblogs" | "juejin" | "csdn" | "oschina" | "wechat_oa"
+        ) {
             assert_eq!(manifest["tags"], tags);
             assert_eq!(manifest["category"], "Engineering");
         } else {
@@ -1024,19 +1040,24 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
             "segmentfault" => "思否",
             "cnblogs" => "博客园",
             "jianshu" => "简书",
+            "wechat_oa" => "Draft Box",
             _ => "开源中国",
         };
         assert!(checklist.contains(step));
-        assert!(checklist.contains("upload the images in this order"));
-        assert!(
-            checklist.contains("Replace each relative `assets/...` image link in `article.md`")
-        );
+        if platform == "wechat_oa" {
+            assert!(checklist.contains("external image URLs need manual upload"));
+        } else {
+            assert!(checklist.contains("upload the images in this order"));
+            assert!(
+                checklist.contains("Replace each relative `assets/...` image link in `article.md`")
+            );
+        }
         assert!(checklist.contains("`kirzner publish record`"));
-        if platform == "zhihu" {
+        if matches!(platform, "zhihu" | "wechat_oa") {
             let contract: Value =
                 serde_json::from_slice(&fs::read(bundle.join("supervised-draft.json")).unwrap())
                     .unwrap();
-            assert_eq!(contract["platform"], "zhihu");
+            assert_eq!(contract["platform"], platform);
             assert_eq!(contract["editor_url"], creator);
             assert_eq!(contract["proposal_version"], 1);
             assert_eq!(contract["expected_title"], "发布示例");
@@ -1058,34 +1079,58 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
                 contract["browser_boundary"],
                 "operator_visible_session_no_stealth"
             );
-            for check in [
-                "saved draft URL or ID is present when available",
-                "title matches expected_title",
-                "normalized content digest matches manifest.normalized_body_sha256",
-                "article is still a draft and is not published",
-            ] {
+            let required_checks: &[&str] = if platform == "wechat_oa" {
+                &[
+                    "explicitly save the draft; WeChat editor autosave persistence is unverified until an owner-approved live check",
+                    "confirm the draft appears in Draft Box and record its draft ID when available",
+                    "article remains a draft and is not published; admin QR verification and Publish remain operator-controlled",
+                ]
+            } else {
+                &[
+                    "saved draft URL or ID is present when available",
+                    "title matches expected_title",
+                    "normalized content digest matches manifest.normalized_body_sha256",
+                    "article is still a draft and is not published",
+                ]
+            };
+            for check in required_checks {
                 assert!(
                     contract["readback_checks"]
                         .as_array()
                         .unwrap()
                         .iter()
-                        .any(|value| value == check)
+                        .any(|value| value == *check)
                 );
             }
-            for step in [
-                "existing populated draft",
-                "populated_conflict",
-                "kirzner publish prepare",
-                "prepared_in_editor",
-                "kirzner publish verify-draft",
-                "verified_draft",
-                "kirzner publish unknown",
-                "confirmed_public",
-                "manually publish",
-            ] {
+            let required_steps: &[&str] = if platform == "wechat_oa" {
+                &[
+                    "visible, logged-in WeChat Official Account browser session",
+                    "populated_conflict",
+                    "article.html",
+                    "autosave persistence is unverified",
+                    "Draft Box",
+                    "kirzner publish verify-draft",
+                    "kirzner publish unknown",
+                    "admin QR verification",
+                    "kirzner publish record",
+                ]
+            } else {
+                &[
+                    "existing populated draft",
+                    "populated_conflict",
+                    "kirzner publish prepare",
+                    "prepared_in_editor",
+                    "kirzner publish verify-draft",
+                    "verified_draft",
+                    "kirzner publish unknown",
+                    "confirmed_public",
+                    "manually publish",
+                ]
+            };
+            for step in required_steps {
                 assert!(
-                    checklist.contains(step),
-                    "Missing Zhihu checklist step: {step}"
+                    checklist.contains(*step),
+                    "Missing {platform} checklist step: {step}"
                 );
             }
         }
@@ -1175,6 +1220,101 @@ async fn zhihu_package_prepares_verifies_then_records_publication_separately() {
 }
 
 #[tokio::test]
+async fn wechat_oa_package_and_supervised_draft_lifecycle_are_separate_from_publication() {
+    let fixture = Fixture::new().await;
+    fixture.decide(1, true).await;
+    fs::write(fixture.dir.0.join("figure.png"), b"synthetic image").unwrap();
+    let article = source(
+        &fixture.dir.0,
+        concat!(
+            "---\ntitle: WeChat draft\nsummary: Short summary\n---\n",
+            "# Heading\n\nBold **text** and [outside](https://example.com).\n",
+            "![Local image](figure.png)\n"
+        ),
+    );
+    let out = fixture.dir.0.join("out");
+    let packaged = stdout(fixture.package_for("wechat_oa", "1", article.as_os_str(), &out));
+    let fields = packaged.split_whitespace().collect::<Vec<_>>();
+    let (attempt_id, digest) = (fields[0], fields[1]);
+    // The article ID is content-addressed and is included in the CLI path.
+    let article_id = fixture
+        .store
+        .load_workspace("local")
+        .await
+        .unwrap()
+        .articles[0]
+        .id
+        .clone();
+    let bundle = out.join(article_id).join("wechat_oa");
+    for name in [
+        "article.html",
+        "article.md",
+        "manifest.json",
+        "checklist.md",
+        "supervised-draft.json",
+        "assets/001-figure.png",
+    ] {
+        assert!(bundle.join(name).is_file(), "missing {name}");
+    }
+    let html = fs::read_to_string(bundle.join("article.html")).unwrap();
+    assert!(html.contains("<h1"));
+    assert!(html.contains("outside (https://example.com)"));
+    assert!(html.contains("src=\"assets/001-figure.png\""));
+    let checklist = fs::read_to_string(bundle.join("checklist.md")).unwrap();
+    assert!(checklist.contains("no cover image is packaged"));
+    assert!(checklist.contains("external image URLs need manual upload"));
+
+    let contract: Value =
+        serde_json::from_slice(&fs::read(bundle.join("supervised-draft.json")).unwrap()).unwrap();
+    assert_eq!(contract["platform"], "wechat_oa");
+    assert_eq!(contract["editor_url"], "https://mp.weixin.qq.com/");
+    assert_eq!(contract["package_digest"], digest);
+    assert_eq!(contract["auto_submit"], false);
+    assert_eq!(contract["scheduling_supported"], false);
+    assert_eq!(contract["confirmed_public_requires_operator"], true);
+    let canonical = fs::read(fixture.dir.0.join("files").join(digest)).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(&canonical)), digest);
+    assert_eq!(
+        stdout(fixture.package_for("wechat_oa", "1", article.as_os_str(), &out)),
+        packaged
+    );
+
+    assert!(
+        fixture
+            .prepare_draft(attempt_id, "1", digest)
+            .status
+            .success()
+    );
+    assert!(
+        fixture
+            .verify_draft(attempt_id, "1", digest)
+            .status
+            .success()
+    );
+    let verified = fixture.store.load_workspace("local").await.unwrap();
+    assert!(verified.experiments[0].actions.is_empty());
+    assert_eq!(verified.attempts[0].supervised_draft_history.len(), 2);
+    assert_eq!(
+        verified.attempts[0].supervised_draft_history[1].state,
+        kirzner::model::SupervisedDraftState::VerifiedDraft
+    );
+    let live_url = "https://mp.weixin.qq.com/s/synthetic-article";
+    assert_eq!(
+        stdout(fixture.record("1", digest, live_url)),
+        format!("action-1 {live_url}\n")
+    );
+    let published = fixture.store.load_workspace("local").await.unwrap();
+    assert_eq!(published.experiments[0].actions.len(), 1);
+    assert_eq!(
+        published.experiments[0].actions[0]
+            .publish_attempt_id
+            .as_deref(),
+        Some(attempt_id)
+    );
+    assert_eq!(published.attempts[0].supervised_draft_history.len(), 2);
+}
+
+#[tokio::test]
 async fn cli_lists_supported_platforms_for_an_unknown_target() {
     let fixture = Fixture::new().await;
     let out = fixture.dir.0.join("out");
@@ -1183,7 +1323,7 @@ async fn cli_lists_supported_platforms_for_an_unknown_target() {
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("Unknown publication platform"));
     assert!(error.contains(
-        "Supported platforms: generic, juejin, zhihu, csdn, segmentfault, cnblogs, v2ex, jianshu, oschina"
+        "Supported platforms: generic, juejin, zhihu, csdn, segmentfault, cnblogs, v2ex, jianshu, oschina, wechat_oa"
     ));
     assert!(!out.exists());
 }
