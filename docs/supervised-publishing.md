@@ -143,13 +143,17 @@ kirzner publish video-package --experiment experiment-1 --version 1 \
   --description "A short demo" --tags "demo, walkthrough" --cover cover.png --out packages
 ```
 
-The command prints the attempt ID, package digest, and output directory. The
-bundle contains the video file name, size, and SHA-256 in `manifest.json`,
-the optional cover (JPEG, PNG, or WebP up to 10 MiB), and the supervised
-draft contract and checklist. Keep the original video for the editor. The
+The command prints the attempt ID, package digest, and output directory.
+Packaging checks the MP4/MOV file-type box and caps video size at 2 GiB.
+The editor validates codec, bitrate, and duration during upload. The bundle
+contains the video file name, size, and SHA-256 in `manifest.json`, the
+optional cover (JPEG, PNG, or WebP signature, up to 10 MiB), and the
+supervised draft contract and checklist. Keep the original video for the editor. The
 video ID is derived from the video SHA-256. Use a separate output root
 when packaging changed metadata or a new proposal version for the same video.
 Image notes and Markdown article packages are outside this target's scope.
+`GET /api/platforms` defaults to article targets. Request
+`?content_kind=video` for WeChat Channels or `?content_kind=all` for the full catalog.
 
 In the visible browser, the operator selects the local video and optional
 cover, checks the editor for conflicting content, and records preparation.
@@ -159,6 +163,7 @@ draft ID, metadata, playable video and supplied cover. Record ambiguity with
 owner-approved check. The package performs no external uploads, uses no
 stealth tooling or exported cookies, and cannot publish or schedule a post.
 Only the operator can click Publish and supply a public URL to `publish record`.
+Recording a WeChat Channels public URL requires `verified_draft` for that package.
 
 ## Verification and scope cut
 

@@ -606,6 +606,19 @@ pub async fn record_with_revision(
     let attempt = package_attempt(&workspace, experiment_id, version, package_digest)
         .ok_or_else(|| BusinessError::NotFound("No package for this proposal version".into()))?;
     marketing::ensure_draft_outcome_resolved(attempt).map_err(conflict)?;
+    if attempt
+        .publish_package
+        .as_ref()
+        .is_some_and(|package| package.platform == platforms::WECHAT_CHANNELS)
+        && attempt
+            .supervised_draft_history
+            .last()
+            .is_none_or(|event| event.state != SupervisedDraftState::VerifiedDraft)
+    {
+        return Err(PublishError::Conflict(
+            "WeChat Channels publication requires a verified_draft for this package".into(),
+        ));
+    }
     let attempt_id = attempt.id.clone();
     let index = workspace
         .experiments

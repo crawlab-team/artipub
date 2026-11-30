@@ -415,15 +415,20 @@ async fn assert_cli_status(fixture: &Fixture, expected: &str, attempt_id: &str) 
     value
 }
 
+const SYNTHETIC_MP4_FTYP: &[u8] = b"\0\0\0\x10ftypisom\0\0\0\0";
+const SYNTHETIC_MOV_FTYP: &[u8] = b"\0\0\0\x10ftypqt  \0\0\0\0";
+const SYNTHETIC_PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
 #[tokio::test]
 async fn wechat_channels_video_package_and_supervised_draft_lifecycle() {
     let fixture = Fixture::new().await;
     fixture.decide(1, true).await;
     let video = fixture.dir.0.join("synthetic.MP4");
-    let video_bytes = vec![0x5a; 65_537];
+    let mut video_bytes = vec![0x5a; 65_537];
+    video_bytes[..SYNTHETIC_MP4_FTYP.len()].copy_from_slice(SYNTHETIC_MP4_FTYP);
     fs::write(&video, &video_bytes).unwrap();
     let cover = fixture.dir.0.join("synthetic.PNG");
-    fs::write(&cover, b"synthetic cover bytes").unwrap();
+    fs::write(&cover, SYNTHETIC_PNG).unwrap();
     let args = [
         OsStr::new("--title"),
         OsStr::new("Synthetic walkthrough"),
@@ -466,7 +471,7 @@ async fn wechat_channels_video_package_and_supervised_draft_lifecycle() {
     );
     assert_eq!(
         fs::read(package.join("assets/001-cover.png")).unwrap(),
-        b"synthetic cover bytes"
+        SYNTHETIC_PNG
     );
     assert_eq!(fs::read_dir(package).unwrap().count(), 4);
     assert_eq!(fs::read_dir(package.join("assets")).unwrap().count(), 1);
@@ -525,13 +530,52 @@ async fn wechat_channels_video_package_and_supervised_draft_lifecycle() {
     }
     assert_eq!(fixture.store.load_workspace("local").await.unwrap(), before);
 
+    let public_url = "https://example.com/synthetic-published-video";
+    assert_video_package_error(
+        fixture.record("1", digest, public_url),
+        "requires a verified_draft",
+    );
     stdout(fixture.prepare_draft(attempt_id, "1", digest));
     assert_cli_status(&fixture, "prepared_in_editor", attempt_id).await;
+
+    let app = kirzner::router(
+        kirzner::AppState::new(fixture.store.clone(), fixture.dir.0.clone()),
+        fixture.dir.0.join("frontend"),
+    );
+    let record_http = || {
+        tower::ServiceExt::oneshot(
+            app.clone(),
+            Request::builder()
+                .method("POST")
+                .uri("/api/publish/record")
+                .header("Host", "127.0.0.1:4317")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "experiment_id": "experiment-1",
+                        "version": 1,
+                        "package_digest": digest,
+                        "url": public_url,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let prepared = fixture.store.load_workspace("local").await.unwrap();
+    let response = record_http().await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    assert_eq!(
+        fixture.store.load_workspace("local").await.unwrap(),
+        prepared
+    );
+
     stdout(fixture.verify_draft(attempt_id, "1", digest));
     assert_cli_status(&fixture, "verified_draft", attempt_id).await;
     let verified = fixture.store.load_workspace("local").await.unwrap();
     assert!(verified.experiments[0].actions.is_empty());
-    let public_url = "https://example.com/synthetic-published-video";
+    let response = record_http().await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
     stdout(fixture.record("1", digest, public_url));
     let status = assert_cli_status(&fixture, "confirmed_public", attempt_id).await;
     let item = &status["attempts"][0];
@@ -542,10 +586,7 @@ async fn wechat_channels_video_package_and_supervised_draft_lifecycle() {
     assert_eq!(item["public_url"], public_url);
 
     let response = tower::ServiceExt::oneshot(
-        kirzner::router(
-            kirzner::AppState::new(fixture.store.clone(), fixture.dir.0.clone()),
-            fixture.dir.0.join("frontend"),
-        ),
+        app,
         Request::builder()
             .uri("/api/publish/status?platform=wechat_channels")
             .header("Host", "127.0.0.1:4317")
@@ -572,7 +613,7 @@ async fn video_packaging_requires_approval_valid_media_and_a_resolved_draft() {
     let video = fixture.dir.0.join("synthetic.MOV");
     let unsupported = fixture.dir.0.join("synthetic.avi");
     let empty = fixture.dir.0.join("empty.mp4");
-    fs::write(&video, b"synthetic video").unwrap();
+    fs::write(&video, SYNTHETIC_MOV_FTYP).unwrap();
     fs::write(&unsupported, b"synthetic video").unwrap();
     fs::write(&empty, []).unwrap();
     let out = fixture.dir.0.join("out");
@@ -583,6 +624,7 @@ async fn video_packaging_requires_approval_valid_media_and_a_resolved_draft() {
     );
 
     fixture.decide(1, true).await;
+    let before_invalid = fixture.store.load_workspace("local").await.unwrap();
     let article = source(&fixture.dir.0, "---\ntitle: Synthetic\n---\nBody\n");
     assert_video_package_error(
         fixture.package_for("wechat_channels", "1", article.as_os_str(), &out),
@@ -595,6 +637,30 @@ async fn video_packaging_requires_approval_valid_media_and_a_resolved_draft() {
     assert_video_package_error(
         fixture.video_package(&empty, &out, &required),
         "Expected a non-empty regular file",
+    );
+    let fake_video = fixture.dir.0.join("fake.mp4");
+    for bytes in [
+        &b"plain text masquerading as video"[..],
+        b"\0\0\0\x20ftypisom\0\0\0\0",
+        b"\0\0\0\0ftypisom\0\0\0\0",
+    ] {
+        fs::write(&fake_video, bytes).unwrap();
+        assert_video_package_error(
+            fixture.video_package(&fake_video, &out, &required),
+            "valid MP4 or MOV ftyp box",
+        );
+    }
+    let oversized_video = fixture.dir.0.join("oversized.mp4");
+    fs::write(&oversized_video, SYNTHETIC_MP4_FTYP).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&oversized_video)
+        .unwrap()
+        .set_len(2 * 1024 * 1024 * 1024 + 1)
+        .unwrap();
+    assert_video_package_error(
+        fixture.video_package(&oversized_video, &out, &required),
+        "Video may be at most 2 GiB",
     );
     assert_video_package_error(
         fixture.video_package(&video, &out, &["--title", " "].map(OsStr::new)),
@@ -626,12 +692,27 @@ async fn video_packaging_requires_approval_valid_media_and_a_resolved_draft() {
         ),
         "Cover image may be at most 10 MiB",
     );
+    let fake_cover = fixture.dir.0.join("fake.png");
+    fs::write(&fake_cover, b"plain text masquerading as a cover").unwrap();
+    assert_video_package_error(
+        fixture.video_package(
+            &video,
+            &out,
+            &[
+                required[0],
+                required[1],
+                OsStr::new("--cover"),
+                fake_cover.as_os_str(),
+            ],
+        ),
+        "Cover image signature does not match .png",
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
 
         let cover = fixture.dir.0.join("synthetic.png");
-        fs::write(&cover, b"synthetic cover").unwrap();
+        fs::write(&cover, SYNTHETIC_PNG).unwrap();
         let video_link = fixture.dir.0.join("link.mp4");
         let cover_link = fixture.dir.0.join("link.png");
         symlink(&video, &video_link).unwrap();
@@ -655,15 +736,11 @@ async fn video_packaging_requires_approval_valid_media_and_a_resolved_draft() {
         );
     }
     assert!(!out.exists());
-    assert!(
-        fixture
-            .store
-            .load_workspace("local")
-            .await
-            .unwrap()
-            .attempts
-            .is_empty()
+    assert_eq!(
+        fixture.store.load_workspace("local").await.unwrap(),
+        before_invalid
     );
+    assert!(!fixture.dir.0.join("files").exists());
 
     let fields = stdout(fixture.video_package(&video, &out, &required));
     let mut fields = fields.trim().splitn(3, ' ');

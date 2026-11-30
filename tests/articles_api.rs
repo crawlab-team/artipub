@@ -170,7 +170,11 @@ async fn article_crud_platform_catalog_and_spa_routes() {
     let (status, catalog) = send(&app, "GET", "/api/platforms", None, None).await;
     assert_eq!(status, StatusCode::OK);
     let list = catalog["platforms"].as_array().unwrap();
-    assert_eq!(list.len(), 11);
+    assert_eq!(list.len(), 10);
+    assert!(
+        list.iter()
+            .all(|platform| platform["content_kind"] == "article")
+    );
     assert_eq!(
         list.iter()
             .filter(|platform| {
@@ -185,16 +189,41 @@ async fn article_crud_platform_catalog_and_spa_routes() {
         assert_eq!(platform["supervised_draft"], false);
         assert_eq!(platform["mode"], "manual_only");
     }
-    let channels = list
-        .iter()
-        .find(|platform| platform["id"] == "wechat_channels")
-        .unwrap();
+    let (status, articles) = send(
+        &app,
+        "GET",
+        "/api/platforms?content_kind=article",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(articles, catalog);
+    let (status, video) = send(&app, "GET", "/api/platforms?content_kind=video", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let video_platforms = video["platforms"].as_array().unwrap();
+    assert_eq!(video_platforms.len(), 1);
+    let channels = &video_platforms[0];
+    assert_eq!(channels["id"], "wechat_channels");
     assert_eq!(channels["content_kind"], "video");
     assert_eq!(channels["supervised_draft"], true);
     assert_eq!(channels["mode"], "supervised_draft");
     assert_eq!(
         channels["editor_url"],
         "https://channels.weixin.qq.com/platform/post/create"
+    );
+    let (status, all) = send(&app, "GET", "/api/platforms?content_kind=all", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let all_platforms = all["platforms"].as_array().unwrap();
+    assert_eq!(all_platforms.len(), 11);
+    assert!(list.iter().all(|platform| all_platforms.contains(platform)));
+    assert!(all_platforms.contains(channels));
+    let (status, invalid) =
+        send(&app, "GET", "/api/platforms?content_kind=image", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        invalid["error"],
+        "content_kind must be article, video, or all"
     );
     let mut routes = vec![
         "/brief",

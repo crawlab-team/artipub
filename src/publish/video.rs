@@ -12,6 +12,7 @@ use std::{
     path::Path,
 };
 
+const MAX_VIDEO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_COVER_BYTES: u64 = 10 * 1024 * 1024;
 
 pub struct VideoPackageInput<'a> {
@@ -176,13 +177,16 @@ fn open_media(path: &Path, extensions: &[&str]) -> Result<(File, u64, String)> {
 
 fn video_metadata(path: &Path) -> Result<VideoFile<'_>> {
     let (file, size_bytes, extension) = open_media(path, &["mp4", "mov"])?;
+    if size_bytes > MAX_VIDEO_BYTES {
+        return Err(invalid("Video may be at most 2 GiB"));
+    }
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| invalid("Video file name must be UTF-8"))?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file).take(size_bytes.saturating_add(1));
+    let mut reader = BufReader::with_capacity(64 * 1024, file).take(size_bytes + 1);
     let mut digest = Sha256::new();
-    let mut bytes_read = 0;
+    let mut bytes_read = hash_video_header(&mut reader, size_bytes, &mut digest)?;
     loop {
         let bytes = reader.fill_buf()?;
         if bytes.is_empty() {
@@ -204,6 +208,40 @@ fn video_metadata(path: &Path) -> Result<VideoFile<'_>> {
     })
 }
 
+fn hash_video_header(reader: &mut impl Read, file_size: u64, digest: &mut Sha256) -> Result<u64> {
+    let invalid_header = || invalid("Video must begin with a valid MP4 or MOV ftyp box");
+    if file_size < 16 {
+        return Err(invalid_header());
+    }
+    let mut header = [0; 24];
+    reader.read_exact(&mut header[..16])?;
+    if &header[4..8] != b"ftyp" {
+        return Err(invalid_header());
+    }
+    // Check the file-type box only. The WeChat Channels editor validates codec,
+    // bitrate and duration on upload.
+    let size = u32::from_be_bytes(header[..4].try_into().expect("four size bytes"));
+    let (box_size, header_len) = if size == 1 {
+        if file_size < 24 {
+            return Err(invalid_header());
+        }
+        reader.read_exact(&mut header[16..])?;
+        (
+            u64::from_be_bytes(header[8..16].try_into().expect("eight size bytes")),
+            24,
+        )
+    } else {
+        (u64::from(size), 16)
+    };
+    // The box must contain a major brand and minor version. Any compatible
+    // brands after those fields occupy four bytes each.
+    if box_size < header_len as u64 || box_size > file_size || !box_size.is_multiple_of(4) {
+        return Err(invalid_header());
+    }
+    digest.update(&header[..header_len]);
+    Ok(header_len as u64)
+}
+
 fn read_cover(path: &Path) -> Result<(String, Vec<u8>)> {
     let (file, size, extension) = open_media(path, &["jpg", "jpeg", "png", "webp"])?;
     if size > MAX_COVER_BYTES {
@@ -214,6 +252,34 @@ fn read_cover(path: &Path) -> Result<(String, Vec<u8>)> {
     if bytes.len() as u64 != size {
         return Err(invalid("Cover image size changed while reading"));
     }
+    let valid = match extension.as_str() {
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+        "webp" => matches!(
+            bytes.as_slice(),
+            [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..
+            ]
+        ),
+        _ => false,
+    };
+    if !valid {
+        return Err(invalid(format!(
+            "Cover image signature does not match .{extension}"
+        )));
+    }
     Ok((format!("assets/001-cover.{extension}"), bytes))
 }
 
@@ -223,6 +289,8 @@ const CHECKLIST: &str = "# WeChat Channels video draft checklist
    Inspect the editor before changing it. If populated content differs from the
    package, stop and report `populated_conflict` to `kirzner publish prepare`.
 2. Match the local video to the name, size and SHA-256 in `manifest.json`.
+   The local size limit is 2 GiB. The WeChat Channels editor validates codec,
+   bitrate and duration during upload.
    Select that file in the editor, enter the title, description and tags, and
    select the bundled cover if supplied. Confirm that the video upload is complete
    and playable and the supplied cover is visible. Run `kirzner publish prepare`
@@ -234,7 +302,7 @@ const CHECKLIST: &str = "# WeChat Channels video draft checklist
    ID and contents match, run `kirzner publish verify-draft` with the draft ID
    and matching read-back digest. If the result is ambiguous, run
    `kirzner publish unknown` and stop for operator reconciliation.
-4. Publish is operator-only. After manually publishing, run `kirzner publish record`
-   with the approved version, package digest and public HTTPS URL to record
-   `confirmed_public`.
+4. Publish is operator-only. Once the package is `verified_draft` and you have
+   manually published, run `kirzner publish record` with the approved version,
+   package digest and public HTTPS URL to record `confirmed_public`.
 ";
