@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query'
-import { getArticle, getPublishStatus, listArticles, listPlatforms, type PlatformMode, type PublishState } from './articles-api'
+import { getArticle, getArticlePackage, getPublishStatus, listArticles, listPlatforms, type PlatformMode, type PublishState } from './articles-api'
 
 export const articlesQuery = queryOptions({ queryKey: ['articles'], queryFn: listArticles })
 export const articleQuery = (id: string) => queryOptions({
@@ -9,6 +9,17 @@ export const articleQuery = (id: string) => queryOptions({
 })
 export const platformsQuery = queryOptions({ queryKey: ['platforms'], queryFn: listPlatforms })
 export const publishStatusQuery = queryOptions({ queryKey: ['publish-status'], queryFn: getPublishStatus })
+export const bundleQuery = (articleId: string, platform: string, attemptId: string, digest: string | null) => queryOptions({
+  queryKey: ['article-package', articleId, platform, attemptId],
+  queryFn: async () => {
+    const bundle = await getArticlePackage(articleId, platform)
+    if (bundle.attempt_id !== attemptId || bundle.package_digest !== digest) {
+      throw new Error('The browser bundle belongs to a newer attempt.')
+    }
+    return bundle
+  },
+  retry: false,
+})
 
 export const platformGroups = [
   { mode: 'supervised_draft', label: 'Supervised Draft Platforms' },

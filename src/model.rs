@@ -458,6 +458,7 @@ pub enum Command {
         draft_url: Option<String>,
         readback_digest: String,
         evidence_kind: DraftEvidenceKind,
+        note: Option<String>,
     },
     UnknownDraft {
         attempt_id: String,

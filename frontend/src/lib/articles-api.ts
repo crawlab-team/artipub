@@ -1,3 +1,5 @@
+import type { Action } from '../types'
+
 export type ArticleInput = {
   title: string
   summary: string | null
@@ -81,7 +83,7 @@ export type ArticleBundle = {
 
 export type PublishState = 'packaged' | 'prepared_in_editor' | 'verified_draft' | 'unknown' | 'reconciled' | 'confirmed_public'
 
-type PublishStatusItem = {
+export type PublishStatusItem = {
   attempt_id: string
   experiment_id: string | null
   platform: string | null
@@ -98,7 +100,14 @@ type PublishStatusItem = {
   public_url: string | null
 }
 
-async function request<T>(path: string, method = 'GET', data?: ArticleInput | { platforms: string[] }): Promise<T> {
+type PublicationInput = {
+  experiment_id: string
+  version: number
+  package_digest: string
+  url: string
+}
+
+async function request<T>(path: string, method = 'GET', data?: ArticleInput | { platforms: string[] } | PublicationInput): Promise<T> {
   const response = await fetch(path, {
     method,
     ...(data !== undefined && {
@@ -125,3 +134,4 @@ export const listPlatforms = () => request<{ platforms: Platform[] }>('/api/plat
 export const packageArticle = (id: string, platforms: string[]) => request<PackageResult>(`${articlePath(id)}/package`, 'POST', { platforms })
 export const getArticlePackage = (id: string, platform: string) => request<ArticleBundle>(`${articlePath(id)}/packages/${encodeURIComponent(platform)}`)
 export const getPublishStatus = () => request<{ workspace_revision: number; items: PublishStatusItem[] }>('/api/publish/status')
+export const recordPublication = (input: PublicationInput) => request<{ action: Action; workspace_revision: number }>('/api/publish/record', 'POST', input)

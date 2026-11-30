@@ -94,6 +94,7 @@ const metrics = {
     supplemental_route_changes: [],
   },
   artipub_article_to_draft: { completed: false, mobile_overflow: null },
+  artipub_publishing: { completed: false, mobile_overflow: { publishing: null, platforms: null } },
   visual_screenshots: [],
   visual_capture_errors: [],
   page_errors: pageErrors,
@@ -1078,8 +1079,135 @@ async function verifyArticleToDraft() {
     await studio.getByRole('button', { name: 'Switch to light mode', exact: true }).waitFor()
     assert.equal(await studio.evaluate(() => document.documentElement.classList.contains('dark')), true)
     evidence.completed = true
+
+    await studio.evaluate(() => localStorage.removeItem('kirzner-theme'))
+    await studio.emulateMedia({ colorScheme: 'light' })
+    await studio.setViewportSize({ width: 1280, height: 900 })
+    await studio.reload()
+    await verifyPublishing(studio, publishingNav, revisedTitle, packages)
   } finally {
     await studio.evaluate(() => localStorage.removeItem('kirzner-theme')).catch(() => {})
     await studio.close()
   }
+}
+
+async function verifyPublishing(studio, publishingNav, title, packages) {
+  const evidence = metrics.artipub_publishing
+  await publishingNav.getByRole('link', { name: 'Publishing', exact: true }).click()
+  await studio.waitForURL('**/publishing')
+  await studio.getByRole('heading', { name: 'Publishing Dashboard', exact: true }).waitFor()
+
+  const zhihuPackage = packages.find(item => item.platform === 'zhihu')
+  const v2exPackage = packages.find(item => item.platform === 'v2ex')
+  const zhihu = studio.getByRole('article', { name: `${title} · Zhihu · ${zhihuPackage.attempt_id}`, exact: true })
+  const v2ex = studio.getByRole('article', { name: `${title} · V2EX · ${v2exPackage.attempt_id}`, exact: true })
+  await zhihu.getByText('Draft-first', { exact: true }).waitFor()
+  await v2ex.getByText('Manual only', { exact: true }).waitFor()
+  await input('Search packages', zhihuPackage.attempt_id, studio)
+  await v2ex.waitFor({ state: 'detached' })
+  await zhihu.waitFor()
+  await input('Search packages', '', studio)
+  await studio.getByLabel('Platform', { exact: true }).selectOption('v2ex')
+  await zhihu.waitFor({ state: 'detached' })
+  await v2ex.getByRole('button', { name: 'Inspect & Actions', exact: true }).click()
+  assert.equal(await v2ex.getByText('Prepare in editor', { exact: true }).count(), 0)
+  assert.equal(await v2ex.getByText('Verify saved draft', { exact: true }).count(), 0)
+  assert.equal(await v2ex.getByRole('region', { name: 'Supervised draft lifecycle' }).count(), 0)
+  await v2ex.getByRole('button', { name: 'Record confirmed public URL', exact: true }).waitFor()
+  await studio.getByLabel('Platform', { exact: true }).selectOption('')
+
+  await zhihu.getByRole('button', { name: 'Inspect & Actions', exact: true }).click()
+  const bundle = zhihu.getByRole('region', { name: 'Bundle preview', exact: true })
+  await bundle.getByRole('button', { name: 'Copy Markdown', exact: true }).click()
+  await bundle.getByRole('status').filter({ hasText: 'Markdown copied.' }).waitFor()
+  await bundle.getByText('checklist.md', { exact: true }).click()
+  await bundle.getByRole('region', { name: 'Publishing checklist', exact: true }).waitFor()
+  await bundle.getByText('supervised-draft.json', { exact: true }).click()
+
+  const draft = zhihu.getByRole('region', { name: 'Supervised draft lifecycle', exact: true })
+  await draft.getByText('Record unknown or conflict', { exact: true }).click()
+  const unknown = draft.locator('details[open]')
+  await unknown.getByLabel('Reason', { exact: true }).selectOption('populated_conflict')
+  await unknown.getByLabel('Evidence kind', { exact: true }).selectOption('synthetic')
+  await input('Unknown outcome note', 'Synthetic editor conflict fixture.', unknown)
+  await submit('Record unknown outcome', unknown)
+  await zhihu.locator('[data-state="unknown"]').waitFor()
+  assert.equal(await draft.getByText('Prepare in editor', { exact: true }).count(), 0)
+  assert.equal(await zhihu.getByRole('button', { name: 'Record confirmed public URL', exact: true }).count(), 0)
+  await draft.getByLabel('Evidence kind', { exact: true }).selectOption('synthetic')
+  await input('Reconciliation note', 'Synthetic conflict reconciled.', draft)
+  await input('Read-back evidence', 'Synthetic read-back confirmed an empty editor.', draft)
+  await submit('Reconcile unknown', draft)
+  await zhihu.locator('[data-state="reconciled"]').waitFor()
+
+  await draft.locator('summary').filter({ hasText: /^Prepare in editor$/ }).click()
+  const prepare = draft.locator('details[open]')
+  await prepare.getByLabel('Overwrite check', { exact: true }).selectOption('empty')
+  await prepare.getByLabel('Evidence kind', { exact: true }).selectOption('synthetic')
+  await input('Preparation note', 'Synthetic editor preparation, with zero external actions.', prepare)
+  await submit('Prepare in editor', prepare)
+  await zhihu.locator('[data-state="prepared_in_editor"]').waitFor()
+
+  await draft.locator('summary').filter({ hasText: /^Verify saved draft$/ }).click()
+  const verify = draft.locator('details[open]').filter({ has: studio.getByLabel('Saved draft ID', { exact: true }) })
+  assert.equal(await verify.getByLabel('Read-back digest', { exact: true }).inputValue(), zhihuPackage.package_digest)
+  await input('Saved draft ID', 'synthetic-zhihu-draft', verify)
+  await input('Saved draft URL', 'https://example.com/synthetic-zhihu-draft', verify)
+  await input('Verification note', 'Synthetic draft read-back, with zero external actions.', verify)
+  await verify.getByLabel('Evidence kind', { exact: true }).selectOption('synthetic')
+  await studio.setViewportSize({ width: 390, height: 844 })
+  evidence.mobile_overflow.publishing = await studio.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+  assert.equal(evidence.mobile_overflow.publishing, false, 'The expanded Publishing Dashboard must fit at 390px')
+  await submit('Verify saved draft', verify)
+  await zhihu.locator('[data-state="verified_draft"]').waitFor()
+  await zhihu.getByText('synthetic-zhihu-draft', { exact: true }).waitFor()
+  assert.equal(await zhihu.getByRole('link', { name: /^Draft URL/ }).getAttribute('href'), 'https://example.com/synthetic-zhihu-draft')
+
+  const record = zhihu.getByRole('region', { name: 'Operator publication record', exact: true })
+  const publicUrl = 'https://example.com/synthetic-zhihu-post'
+  await input('Public HTTPS URL', publicUrl, record)
+  const recording = studio.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/publish/record' && response.request().method() === 'POST')
+  await record.getByRole('button', { name: 'Record confirmed public URL', exact: true }).click()
+  const response = await recording
+  assert.equal(response.status(), 200, await response.text())
+  const recorded = await response.json()
+  assert.equal(recorded.action.publish_attempt_id, zhihuPackage.attempt_id)
+  await zhihu.locator('[data-state="confirmed_public"]').waitFor()
+  assert.equal(await zhihu.getByRole('link', { name: /^Public URL/ }).getAttribute('href'), publicUrl)
+  await studio.getByRole('group', { name: 'Lifecycle state', exact: true })
+    .getByRole('button', { name: 'Confirmed public', exact: true }).click()
+  await v2ex.waitFor({ state: 'detached' })
+  await studio.getByRole('button', { name: 'All', exact: true }).click()
+  await v2ex.waitFor()
+  assert.equal(await studio.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false,
+    'The published URL must wrap at 390px')
+  await captureStage('artipub-publishing', [1280, 390], ['light', 'dark'], false, studio)
+
+  await studio.getByRole('link', { name: 'View Platforms', exact: true }).click()
+  await studio.waitForURL('**/platforms')
+  await studio.getByRole('heading', { name: 'Platforms Overview', exact: true }).waitFor()
+  const supervised = studio.getByRole('region', { name: 'Supervised Draft-First CN Platforms (8)', exact: true })
+  const manual = studio.getByRole('region', { name: 'Manual-Only Targets (2)', exact: true })
+  const catalog = [
+    ['Zhihu', supervised], ['WeChat Official Account', supervised], ['Juejin', supervised], ['CSDN', supervised],
+    ['SegmentFault', supervised], ['CNBlogs', supervised], ['Jianshu', supervised], ['OSCHINA', supervised],
+    ['V2EX', manual], ['Generic Markdown', manual],
+  ]
+  for (const [name, group] of catalog) {
+    const platform = group.getByRole('region', { name, exact: true })
+    await platform.getByRole('heading', { name, exact: true }).waitFor()
+    assert.equal(await platform.getByRole('link', { name: 'Open Editor', exact: true }).count(), group === supervised ? 1 : 0)
+    assert.equal(await platform.getByRole('link', { name: 'Write & Package', exact: true }).getAttribute('href'), '/articles/new')
+    for (const [state, count] of [
+      ['packaged', name === 'V2EX' ? 1 : 0], ['verified_draft', 0], ['confirmed_public', name === 'Zhihu' ? 1 : 0],
+    ]) {
+      assert.equal(await platform.locator(`[data-state="${state}"] dd`).textContent(), String(count))
+    }
+  }
+  await manual.getByText('Manual-only by policy — never automated, even as a draft.', { exact: true }).waitFor()
+  evidence.mobile_overflow.platforms = await studio.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+  assert.equal(evidence.mobile_overflow.platforms, false, 'The Platforms Overview must fit at 390px')
+  await captureStage('artipub-platforms', [1280, 390], ['light', 'dark'], false, studio)
+  evidence.completed = true
 }

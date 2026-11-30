@@ -206,6 +206,7 @@ pub fn router_with_allowed_origins(
             get(article_package),
         )
         .route("/api/publish/status", get(publish_status))
+        .route("/api/publish/record", post(record_publication))
         .route("/files/{id}", get(download))
         .route("/assets/{file}", get(asset))
         .route("/", get(index))
@@ -521,7 +522,7 @@ fn publish_error(error: PublishError) -> ApiError {
         PublishError::Storage(error) => error.into(),
         _ => ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not create publication package".into(),
+            "Publication operation failed".into(),
         ),
     }
 }
@@ -580,6 +581,34 @@ struct PublishStatusQuery {
     experiment: Option<String>,
     attempt: Option<String>,
     platform: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RecordPublicationInput {
+    experiment_id: String,
+    version: u32,
+    package_digest: String,
+    url: String,
+}
+
+async fn record_publication(
+    State(state): State<Arc<AppState>>,
+    input: Result<Json<RecordPublicationInput>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(input) = input.map_err(|error| ApiError(error.status(), error.body_text()))?;
+    let action = publish::record(
+        &state.store,
+        &input.experiment_id,
+        input.version,
+        &input.package_digest,
+        &input.url,
+    )
+    .await
+    .map_err(publish_error)?;
+    let workspace = state.store.load_workspace(LOCAL_WORKSPACE_ID).await?;
+    Ok(Json(
+        json!({"action": action, "workspace_revision": workspace.revision}),
+    ))
 }
 
 async fn publish_status(

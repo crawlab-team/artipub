@@ -855,6 +855,7 @@ async fn supervised_draft_verification_validates_evidence_and_state() {
                 draft_url: draft_url.map(str::to_owned),
                 readback_digest: readback_digest.into(),
                 evidence_kind: kirzner::model::DraftEvidenceKind::Synthetic,
+                note: None,
             },
         )
     };

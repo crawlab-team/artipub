@@ -841,7 +841,9 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
             draft_url,
             readback_digest,
             evidence_kind,
+            note,
         } => {
+            let note = note.filter(|note| !note.trim().is_empty());
             required(&draft_id, "remote draft ID")?;
             if !crate::publish::is_digest(&package_digest) {
                 return Err(BusinessError::Invalid(
@@ -874,6 +876,7 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                         && event.draft_url == draft_url
                         && event.readback_evidence.as_deref() == Some(readback_digest.as_str())
                         && event.evidence_kind == evidence_kind
+                        && event.note == note
                 })
             {
                 return Ok(unchanged());
@@ -903,7 +906,7 @@ pub fn apply(workspace: &mut Workspace, command: Command) -> Result<Applied> {
                     draft_url,
                     evidence_kind,
                     overwrite_check: None,
-                    note: None,
+                    note,
                     readback_evidence: Some(readback_digest),
                     reconciliation_of: None,
                 },

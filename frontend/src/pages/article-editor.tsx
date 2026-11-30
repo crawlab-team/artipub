@@ -5,8 +5,8 @@ import { Icon } from '../components/icons'
 import { MarkdownPreview } from '../components/markdown-preview'
 import { Button } from '../components/ui/button'
 import { Card } from '../components/ui/card'
-import { createArticle, getArticlePackage, packageArticle, updateArticle, type Article, type ArticleInput, type PackagedPlatform, type Platform } from '../lib/articles-api'
-import { articleQuery, articlesQuery, modeLabels, platformGroups, platformsQuery, publishStatusQuery } from '../lib/publishing-queries'
+import { createArticle, packageArticle, updateArticle, type Article, type ArticleInput, type PackagedPlatform, type Platform } from '../lib/articles-api'
+import { articleQuery, articlesQuery, bundleQuery, modeLabels, platformGroups, platformsQuery, publishStatusQuery } from '../lib/publishing-queries'
 
 const emptyArticle: ArticleInput = { title: '', summary: null, body_markdown: '', tags: [], category: null, cover: null }
 const editorViews = ['Write', 'Split', 'Preview'] as const
@@ -215,17 +215,7 @@ function PlatformOption({ platform, checked, onToggle }: { platform: Platform; c
 function BundleInspector({ articleId, item }: { articleId: string; item: PackagedPlatform }) {
   const [view, setView] = useState<'Markdown' | 'Checklist'>('Markdown')
   const [copyNotice, setCopyNotice] = useState('')
-  const bundle = useQuery({
-    queryKey: ['article-package', articleId, item.platform, item.attempt_id],
-    queryFn: async () => {
-      const result = await getArticlePackage(articleId, item.platform)
-      if (result.attempt_id !== item.attempt_id || result.package_digest !== item.package_digest) {
-        throw new Error('A newer bundle exists for this platform. Package again to inspect the current bundle.')
-      }
-      return result
-    },
-    retry: false,
-  })
+  const bundle = useQuery(bundleQuery(articleId, item.platform, item.attempt_id, item.package_digest))
 
   const contents = bundle.data
 
