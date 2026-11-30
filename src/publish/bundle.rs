@@ -194,7 +194,7 @@ impl<'a> Bundle<'a> {
 
     pub(super) fn stage(&self, out: &Path) -> Result<BundleExport<'_>> {
         let parent = out.join(self.article_id);
-        let destination = parent.join(self.platform);
+        let destination = parent.join(self.platform).join(&self.digest);
         let mut export = BundleExport {
             bundle: self,
             destination,
@@ -203,7 +203,30 @@ impl<'a> Bundle<'a> {
         if export.existing_matches()? {
             return Ok(export);
         }
-        fs::create_dir_all(&parent)?;
+        match fs::symlink_metadata(out) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(invalid(
+                    "Package root contains a symlink or non-directory component",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => fs::create_dir(out)?,
+            Err(error) => return Err(error.into()),
+        }
+        let mut check = out.to_path_buf();
+        for component in [self.article_id, self.platform] {
+            check.push(component);
+            match fs::symlink_metadata(&check) {
+                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                    return Err(invalid(
+                        "Package path contains a symlink or non-directory component",
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => fs::create_dir(&check)?,
+                Err(error) => return Err(error.into()),
+            }
+        }
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

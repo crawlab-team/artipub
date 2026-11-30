@@ -306,6 +306,160 @@ async fn packages_are_linked_to_workspace_and_publish_status() {
 }
 
 #[tokio::test]
+async fn package_reads_follow_committed_digest_and_failed_requests_stay_hidden() {
+    let (app, directory, store) = setup().await;
+    let fresh = send(&app, "GET", "/api/publish/status", None, None).await;
+    assert_eq!(fresh.0, StatusCode::OK);
+    assert_eq!(fresh.1["workspace_revision"], 0);
+    assert_eq!(fresh.1["items"], json!([]));
+    assert!(store.read_workspace("local").await.unwrap().is_none());
+    let (_, created) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Digest","body_markdown":"old"})),
+        None,
+    )
+    .await;
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            &format!("/api/articles/{id}/package"),
+            Some(json!({"platforms":["zhihu","nonexistent_platform"]})),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            &format!("/api/articles/{id}/packages/zhihu"),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let first = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["generic"]})),
+        None,
+    )
+    .await;
+    assert_eq!(first.0, StatusCode::OK);
+    let first_digest = first.1["packages"][0]["package_digest"].clone();
+    let (_, updated) = send(
+        &app,
+        "PUT",
+        &format!("/api/articles/{id}"),
+        Some(json!({"title":"Digest","body_markdown":"updated"})),
+        None,
+    )
+    .await;
+    assert_eq!(updated["body_markdown"], "updated");
+    let second = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["generic"]})),
+        None,
+    )
+    .await;
+    assert_eq!(second.0, StatusCode::OK);
+    assert_ne!(first_digest, second.1["packages"][0]["package_digest"]);
+    let fetched = send(
+        &app,
+        "GET",
+        &format!("/api/articles/{id}/packages/generic"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(fetched.0, StatusCode::OK);
+    assert_eq!(fetched.1["article_md"], "updated");
+    assert!(fetched.1["supervised_draft"].is_null());
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn package_reads_reject_symlinked_directories_and_files() {
+    use std::os::unix::fs::symlink;
+    let (app, directory, store) = setup().await;
+    let (_, article) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Links","body_markdown":"safe"})),
+        None,
+    )
+    .await;
+    let id = article["id"].as_str().unwrap();
+    let packaged = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["generic"]})),
+        None,
+    )
+    .await;
+    assert_eq!(packaged.0, StatusCode::OK);
+    let digest = packaged.1["packages"][0]["package_digest"]
+        .as_str()
+        .unwrap();
+    let bundle = directory
+        .join("packages")
+        .join(id)
+        .join("generic")
+        .join(digest);
+    let external = directory.join("outside.md");
+    std::fs::write(&external, "secret").unwrap();
+    let moved = bundle.with_extension("saved");
+    std::fs::rename(&bundle, &moved).unwrap();
+    symlink(&moved, &bundle).unwrap();
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            &format!("/api/articles/{id}/packages/generic"),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    std::fs::remove_file(&bundle).unwrap();
+    std::fs::rename(&moved, &bundle).unwrap();
+    let article_md = bundle.join("article.md");
+    std::fs::remove_file(&article_md).unwrap();
+    symlink(&external, &article_md).unwrap();
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            &format!("/api/articles/{id}/packages/generic"),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
 async fn article_mutations_reject_untrusted_origins() {
     let (app, directory, store) = setup().await;
     for (method, uri, body) in [

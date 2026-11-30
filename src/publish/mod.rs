@@ -10,7 +10,7 @@ pub use platforms::{PlatformInfo, is_valid_platform, platform_catalog};
 use crate::{
     marketing,
     model::{
-        Action, Attempt, BusinessError, Command, Decision, Experiment, Proposal, ProposalInput,
+        Action, Attempt, BusinessError, Command, Experiment, Proposal, ProposalInput,
         SupervisedDraftState, Workspace, next_id, now,
     },
     storage::{
@@ -158,16 +158,20 @@ pub async fn package_stored_article(
             id: experiment_id.clone(),
             opportunity_id: None,
             proposals: vec![proposal],
-            decisions: vec![Decision {
-                version: 1,
-                approved: true,
-                reason: "Approved local article packaging request".into(),
-                recorded_at: now(),
-            }],
+            decisions: vec![],
             actions: vec![],
             observations: vec![],
             next_steps: vec![],
         });
+        marketing::apply(
+            &mut workspace,
+            Command::DecideProposal {
+                experiment_id: experiment_id.clone(),
+                version: 1,
+                approved: true,
+                reason: "Operator approved Package Drafts in the local article editor".into(),
+            },
+        )?;
         changed = true;
     }
     let proposal_version = workspace
@@ -206,12 +210,31 @@ pub async fn package_stored_article(
     let mut packages = Vec::new();
     for platform in platforms {
         let adapter = platforms::lookup(platform)?;
+        marketing::authorized_preparation(&workspace, &experiment_id, proposal_version)?;
+        if workspace
+            .attempts
+            .iter()
+            .filter(|attempt| attempt.experiment_id.as_deref() == Some(experiment_id.as_str()))
+            .any(|attempt| {
+                attempt
+                    .supervised_draft_history
+                    .last()
+                    .is_some_and(|event| {
+                        event.state == SupervisedDraftState::Unknown
+                            && event.reconciliation_of.is_none()
+                    })
+            })
+        {
+            return Err(BusinessError::Conflict(
+                "Reconcile the unknown draft outcome before packaging another attempt".into(),
+            )
+            .into());
+        }
         let bundle = Bundle::build_for_proposal(&article, adapter, Some(proposal_version))?;
-        let path = data_dir.join("packages");
-        bundle.write(&path)?;
         let existing = workspace.attempts.iter().find(|attempt| {
             attempt.kind == "publish_package"
                 && attempt.experiment_id.as_deref() == Some(experiment_id.as_str())
+                && attempt.proposal_version == Some(proposal_version)
                 && attempt.publish_package.as_ref().is_some_and(|item| {
                     item.article_id == record.id
                         && item.platform == *platform
@@ -276,6 +299,11 @@ pub async fn package_stored_article(
         let expected = workspace.revision;
         workspace.revision += 1;
         store.commit_workspace(expected, &workspace).await?;
+    }
+    for platform in platforms {
+        let adapter = platforms::lookup(platform)?;
+        let bundle = Bundle::build_for_proposal(&article, adapter, Some(proposal_version))?;
+        bundle.write(&data_dir.join("packages"))?;
     }
     Ok((experiment_id, workspace.revision, packages))
 }

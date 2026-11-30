@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::get,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -492,6 +492,12 @@ async fn package_article(
     }
     let Json(input) = input.map_err(|error| ApiError(error.status(), error.body_text()))?;
     let mut platforms = input.platforms;
+    if platforms.len() > 32 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Choose at most 32 platforms".into(),
+        ));
+    }
     platforms.sort();
     platforms.dedup();
     if platforms.is_empty()
@@ -530,6 +536,9 @@ fn safe_article_id(id: &str) -> bool {
 
 fn publish_error(error: crate::publish::PublishError) -> ApiError {
     match error {
+        crate::publish::PublishError::Business(crate::model::BusinessError::Conflict(message)) => {
+            ApiError(StatusCode::CONFLICT, message)
+        }
         crate::publish::PublishError::Business(crate::model::BusinessError::Invalid(message)) => {
             ApiError(StatusCode::BAD_REQUEST, message)
         }
@@ -556,8 +565,40 @@ async fn article_package(
     if !crate::publish::is_valid_platform(&platform) {
         return Err(ApiError(StatusCode::NOT_FOUND, "Package not found".into()));
     }
-    let directory = state.data_dir.join("packages").join(&id).join(&platform);
-    let read = |name: &str| std::fs::read_to_string(directory.join(name));
+    let workspace = state
+        .store
+        .read_workspace(&state.workspace_id)
+        .await?
+        .unwrap_or_else(|| Workspace::empty(&state.workspace_id));
+    let experiment_id = format!("exp-article-{id}");
+    let digest = workspace
+        .attempts
+        .iter()
+        .rev()
+        .find(|attempt| {
+            attempt.experiment_id.as_deref() == Some(&experiment_id)
+                && attempt
+                    .publish_package
+                    .as_ref()
+                    .is_some_and(|package| package.article_id == id && package.platform == platform)
+        })
+        .and_then(|attempt| attempt.publish_package.as_ref())
+        .map(|package| package.digest.clone())
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Package not found".into()));
+    }
+    let directory = state
+        .data_dir
+        .join("packages")
+        .join(&id)
+        .join(&platform)
+        .join(digest);
+    let read = |name: &str| read_package_file(&state.data_dir, &directory, name);
     let manifest: Value = serde_json::from_str(
         &read("manifest.json")
             .map_err(|_| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?,
@@ -573,12 +614,50 @@ async fn article_package(
     let checklist_md = read("checklist.md")
         .map_err(|_| ApiError(StatusCode::NOT_FOUND, "Package not found".into()))?;
     let article_html = read("article.html").ok();
-    let supervised_draft = read("supervised-draft.json")
+    let supervised_draft: Option<Value> = read("supervised-draft.json")
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok());
     Ok(Json(
         json!({"article_id": id, "platform": platform, "manifest": manifest, "article_md": article_md, "article_html": article_html, "checklist_md": checklist_md, "supervised_draft": supervised_draft}),
     ))
+}
+
+fn read_package_file(
+    data_dir: &std::path::Path,
+    directory: &std::path::Path,
+    name: &str,
+) -> std::io::Result<String> {
+    const ALLOWED: [&str; 5] = [
+        "manifest.json",
+        "article.md",
+        "article.html",
+        "checklist.md",
+        "supervised-draft.json",
+    ];
+    if !ALLOWED.contains(&name) {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    let path = directory.join(name);
+    let root = data_dir.join("packages");
+    let root_metadata = std::fs::symlink_metadata(&root)?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+    }
+    let relative = path
+        .strip_prefix(&root)
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let mut current = root;
+    for component in relative.components() {
+        current.push(component);
+        let metadata = std::fs::symlink_metadata(&current)?;
+        if metadata.file_type().is_symlink() {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+        }
+        if current == path && !metadata.is_file() {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+        }
+    }
+    std::fs::read_to_string(path)
 }
 
 #[derive(Deserialize)]
@@ -592,7 +671,11 @@ async fn publish_status(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PublishStatusQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let workspace = state.store.load_workspace(&state.workspace_id).await?;
+    let workspace = state
+        .store
+        .read_workspace(&state.workspace_id)
+        .await?
+        .unwrap_or_else(|| Workspace::empty(&state.workspace_id));
     let items = crate::publish::status_filtered(
         &workspace,
         query.experiment.as_deref(),
