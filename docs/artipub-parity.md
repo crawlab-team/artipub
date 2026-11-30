@@ -1,0 +1,158 @@
+Current status: port ~57% (16/28 active parity items done; 31 dropped on purpose)
+
+# ArtiPub parity checklist
+
+Audit baseline (2026-11-30): Kirzner `origin/main` at `4819357`, ArtiPub
+`origin/legacy/artipub` at `c67d6006`, and the distinct TypeScript campaign
+predecessor `origin/next` at `7403fef`. Source paths in the tables are relative
+to the named branch. UI PR 1 is in flight at this baseline. Dates are delivery
+targets.
+
+Each row counts once. Active items are the `done` and `planned` rows. A
+`done` row means the named capability landed or the named operational baseline
+was reported. The Handoffs row credits only the existing panel. A supervised
+platform row credits its Rust bundle and operator contract. Browser publishing
+screens and live screenshot acceptance have their own requirements below.
+The UI table has one of six active items done, and the live side-by-side
+verification remains pending.
+
+## Definition of Done
+
+1. Every checklist row is `done` or `dropped` on purpose, with zero
+   `planned` items remaining.
+2. Every active UI screen is verified side by side against the corresponding
+   `legacy/artipub` screen or workflow, with screenshots of Kirzner on the live
+   tailnet deployment. Include both editor modes and use the Classic task and
+   publish dialogs as the comparison for their dashboard replacements.
+3. Once active parity reaches 100% and the screenshots are verified, retire
+   `legacy/artipub`. Preserve the immutable tag `artipub-legacy-final` and
+   update the branch README to point directly to Kirzner `main` as the sole
+   maintained product.
+
+## 1. UI screens and shell
+
+The v2 Next.js app uses four tabs under `src/app/page.tsx`. Classic uses the
+Umi routes in `frontend/config/routes.ts`. Classic page paths below are under
+`frontend/src/pages/`.
+
+| ID | Capability | Legacy ArtiPub Source | Status | Kirzner Evidence / Planned PR & Date / Drop Reason |
+| --- | --- | --- | --- | --- |
+| UI-01 | Supervised draft verification panel in Handoffs | Classic `ArticleList/ArticleList.tsx` task details and v2 `src/components/publishing-dashboard.tsx` are workflow references. | done | [Handoffs panel](../frontend/src/pages/handoffs.tsx) records preparation, read-back, unknown outcomes and reconciliation. Foundation only. [#220], [#221], [#225]. |
+| UI-02 | ArtiPub v2 shell with a collapsible sidebar, topbar and light/dark theme | `src/app/layout.tsx`, `src/components/layout/`, `src/components/theme-provider.tsx`, `src/components/theme-toggle.tsx`; Classic `frontend/src/layouts/BasicLayout.tsx`, `404.tsx`. | planned | UI PR 2 · 2026-12-01. Tailwind 4, shadcn and Lucide shell, with Brief, Opportunities, Experiments, Handoffs and Results in secondary navigation. |
+| UI-03 | Article Library at `/articles` | Classic `ArticleList/ArticleList.tsx`. | planned | UI PR 2 · 2026-12-01. List, edit, delete and package actions. |
+| UI-04 | Markdown Article Editor with preview, metadata and platform selection | v2 `src/components/article-editor.tsx` (Create Article and platform selector); Classic `ArticleEdit/ArticleEdit.tsx` at `/articles/new` and `/articles/edit/:id` (live preview). | planned | UI PR 2 · 2026-12-01. `/articles/new` and `/articles/:id` with live Markdown preview, metadata and multi-platform draft packaging. |
+| UI-05 | Publishing Dashboard and draft equivalents of Classic task and publish dialogs | v2 `src/components/publishing-dashboard.tsx`; Classic `ArticleList/ArticleList.tsx` (per-platform task modal and publish selection modal). | planned | UI PR 3 · 2026-12-02. `/publishing` shows real per-article and per-platform status, inline `prepare`, `verify-draft`, `unknown` and `record` actions, and bundle preview and copy. |
+| UI-06 | Platforms Overview at `/platforms` | Classic `PlatformList/PlatformList.tsx`; v2 platform selector and `src/lib/types.ts`. | planned | UI PR 3 · 2026-12-02. Capability and policy cards for the eight supervised CN platforms (including WeChat OA), manual-only V2EX and Generic. |
+| UI-07 | Mock AI Features tab and simulated article optimization, scheduling, publishing and task cancellation | `src/components/ai-features-page.tsx`, `src/lib/ai-processor.ts`, `src/lib/ai-publishing-service.ts`, `README.md`. | dropped | The processor and simulated publishing results supply mock evidence. Kirzner uses explicit external-agent research and handoffs. A real ambiguous outcome is recorded and reconciled through the supervised lifecycle. |
+| UI-08 | AI workflow discovery, specifications, code generation, guardian, execution and monitoring | `src/lib/ai-spec-discovery.ts`, `ai-workflow-generator.ts`, `ai-workflow-guardian.ts`, `workflow-engine.ts`, `workflow-management.ts` in `src/lib/`; `WORKFLOW_GUIDE.md`, `docs/automation-workflow/`. | dropped | Executors own tool use, schedules, retries and workflow changes. Kirzner keeps versioned founder decisions, handoffs and recorded outcomes. |
+| UI-09 | Settings tab, platform connection controls, AI keys, profile, notifications and reports | v2 `src/components/settings-page.tsx` and account menu in `src/components/layout/topbar.tsx`. | dropped | The local workspace uses the operator's visible logged-in browser session. Credentials and notifications belong to external executors, and the profile and notification controls were placeholders. |
+| UI-10 | Classic platform account modal, cookie status and refresh, and Chrome extension helper at `/helper` | `PlatformList/PlatformList.tsx`, `Helper/Helper.tsx`, `extensions/source/Popup/Popup.tsx`, `extensions/README.md`. | dropped | No cookie export, scraping, stored platform passwords or stored platform cookies. Operators sign in in their visible browser. |
+| UI-11 | Classic remote article import and progress dialogs | `PlatformList/PlatformList.tsx`. | dropped | Remote scraping is outside the local workspace boundary. The CLI imports local Markdown. |
+| UI-12 | Classic engagement counters and simulated v2 publishing analytics | `ArticleList/ArticleList.tsx`, `PlatformList/PlatformList.tsx`, `src/components/publishing-dashboard.tsx`. | dropped | The dashboard uses real draft status. Founders record business outcomes in Results, without scrape-based stats or simulated metrics. |
+| UI-13 | Classic login and authenticated shell at `/user/login` | `User/login/index.tsx`, `frontend/src/layouts/UserLayout.tsx`, `SecurityLayout.tsx` and `pages/Authorized.tsx` under `frontend/src/`. | dropped | The local workspace uses the loopback and configured-origin boundary instead of multi-user accounts. |
+| UI-14 | Classic environments screen at `/environments` | `Environment/EnvironmentList.tsx`. | dropped | Chrome debug flags and WeChat app secrets belong outside Kirzner. |
+| UI-15 | Classic paste utility at `/paste` | `Paste/Paste.tsx`. | dropped | The separate textarea utility is superseded by article editing and manual bundle copy. |
+| UI-16 | Classic Markdown demo at `/demo` | `Demo/Demo.tsx`. | dropped | The actual editor includes preview. |
+| UI-17 | Classic template screen at `/templates` | `TemplateList/TemplateList.tsx`; route commented out in `frontend/config/routes.ts`. | dropped | The old template manager and configured header/footer injection are outside the deterministic handoff workflow. |
+
+## 2. HTTP API
+
+Classic Express mounts its routers without a shared `/api` prefix. The
+Kirzner paths below describe the Rust API rather than compatibility routes.
+
+| ID | Capability | Legacy ArtiPub Source | Status | Kirzner Evidence / Planned PR & Date / Drop Reason |
+| --- | --- | --- | --- | --- |
+| API-01 | Local health, workspace mutations, handoffs, file transfer and HTTP boundary | `backend/src/server.ts`, `backend/src/routes/`. | done | [Rust HTTP router](../src/http.rs) serves `GET /api/health`, `GET/POST /api/workspace`, handoff and continuation reads, `POST /api/files` and `GET /files/{id}`. The binary binds to loopback, and `KIRZNER_ALLOWED_ORIGINS` adds explicit trusted origins. [#224]. |
+| API-02 | Article CRUD | `backend/src/routes/article.ts` (`/articles` and `/articles/:id`). | planned | UI PR 1 · 2026-11-30. `GET/POST /api/articles` and `GET/PUT/DELETE /api/articles/{id}`. |
+| API-03 | Read-only platform catalog | `backend/src/routes/platform.ts` (list and detail). | planned | UI PR 1 · 2026-11-30. `GET /api/platforms` exposes real adapter capabilities and policy. |
+| API-04 | Multi-platform packaging and bundle preview | `backend/src/routes/article.ts` (article task selection and publish). | planned | UI PR 1 · 2026-11-30. `POST /api/articles/{id}/package` and `GET /api/articles/{id}/packages/{platform}`. |
+| API-05 | Publication status read API | `backend/src/routes/task.ts`, `backend/src/routes/article.ts` (article task list). | planned | UI PR 1 · 2026-11-30. `GET /api/publish/status` exposes supervised status for the dashboard. |
+| API-06 | Cookie ingestion and checks, platform account data, environment mutation and user auth | `backend/src/routes/{cookie,platform,environment,user}.ts`, `backend/src/server.ts` (JWT/Passport). | dropped | The local-only boundary uses no stored platform passwords, cookies or JWT-based user sessions. |
+| API-07 | Platform catalog writes | `backend/src/routes/platform.ts` (create, edit and delete). | dropped | The catalog represents the shipped adapter and policy registry. Ad-hoc targets use Generic. |
+| API-08 | Classic task CRUD and batching, auto-submit and scheduled runner | `backend/src/routes/{article,task}.ts`, `backend/src/exec.ts`, `backend/src/lib/ArticlePublisher.ts`. | dropped | The article workflow is draft-first and operator-controlled. Scheduling and external execution belong to the executor. |
+| API-09 | Remote article listing, scraping and import | `backend/src/routes/platform.ts`, `backend/src/spiders/import/`. | dropped | Local Markdown import replaces scraped remote collection. |
+| API-10 | Scraped views, likes and comments in article and task reads | `backend/src/lib/StatsFetcher.ts`, `backend/src/exec.ts`, `backend/src/models/task.ts`. | dropped | The scheduled scraper is retired. Observed outcomes come from explicit founder evidence. |
+| API-11 | Template listing and header/footer templates | `backend/src/routes/template.ts`, `backend/src/data.ts`, `backend/src/models/template.ts`. | dropped | Deterministic bundles render the approved source and platform format. The legacy template service is outside that contract. |
+
+## 3. CLI
+
+Classic's `backend/cli.js` and `frontend/cli.js` launch its separate servers.
+The backend runner and extension supply Classic automation and cookie sync.
+`origin/next` is the separate TypeScript campaign CLI, MCP server and bundled
+agent skill.
+
+| ID | Capability | Legacy ArtiPub Source | Status | Kirzner Evidence / Planned PR & Date / Drop Reason |
+| --- | --- | --- | --- | --- |
+| CLI-01 | Import an article, build a bundle and inspect or record supervised status | Classic `backend/src/exec.ts`, `backend/src/lib/ArticlePublisher.ts` and `backend/src/spiders/import/` are workflow references. | done | [Rust CLI](../src/main.rs) exposes `kirzner article import` and `kirzner publish` with `package`, `prepare`, `verify-draft`, `unknown`, `reconcile-draft`, `record` and `status`. [#219], [#220], [#221], [#222], [#223], [#225]. |
+| CLI-02 | Hash-approved GitHub Releases and Bluesky campaigns with read-back reconciliation | `next:src/cli.ts`, `src/campaign.ts`, `src/approval.ts`, `src/run.ts`, `src/github.ts`, `src/bluesky.ts`, `README.md`. | done | `kirzner campaign` with `plan`, `status`, `approve` and `run`, backed by the Rust [campaign module](../src/campaign/mod.rs) on `main`. Campaigns are a separate, explicit executor workflow. |
+| CLI-03 | WeChat Channels video-only draft packaging via `wechat_channels` | `next:README.md` (视频号 roadmap). | planned | M3 · 2026-12-04. Video-only draft packaging. |
+| CLI-04 | Separate frontend/backend start commands, PM2 and MongoDB flags | Classic `frontend/cli.js`, `backend/cli.js` and `backend/ecosystem.config.js`. | dropped | The Rust binary serves the local HTTP API and frontend assets, with embedded SQLite. |
+| CLI-05 | Headless Puppeteer auto-publishing and Chrome cookie sync | Classic `backend/src/exec.ts`, `backend/src/spiders/`, `extensions/`. | dropped | The draft-first, no-stealth boundary keeps login, session state and final publication in the operator's visible browser. |
+| CLI-06 | TypeScript stdio MCP wrapper and npm-bundled campaign skill | `next:src/mcp.ts`, `skills/kirzner/SKILL.md`, `package.json`. | dropped | The Rust campaign CLI carries the campaign operations. Agents use external execution, and the local product has no bundled MCP server. |
+
+## 4. Platforms
+
+The Classic catalog has 14 entries in `backend/src/data.ts` and
+`backend/src/constants.ts`, with corresponding spider files under
+`backend/src/spiders/`. The six v2 selector entries in `src/lib/types.ts` are a
+subset. `src/lib/spec-discovery-examples.ts` names Medium, DEV.to and Hashnode
+as examples outside both catalogs. The `next` roadmap also mentions X,
+LinkedIn and Xiaohongshu as future targets.
+
+Supervised adapters ship `supervised-draft.json` and an operator checklist
+through the Rust CLI. App integration is tracked in UI-04 and UI-05.
+Implementation and synthetic evidence do not establish live platform
+behavior. See [validation](validation.md).
+
+| ID | Capability | Legacy ArtiPub Source | Status | Kirzner Evidence / Planned PR & Date / Drop Reason |
+| --- | --- | --- | --- | --- |
+| PLAT-01 | Zhihu (`zhihu`) | Classic `backend/src/spiders/zhihu.ts`; v2 catalog. | done | Supervised [Zhihu adapter](../src/publish/platforms/zhihu.rs), draft read-back contract and checklist. [#220]. |
+| PLAT-02 | WeChat Official Account (`wechat_oa`) | Classic `wechat` in `backend/src/spiders/wechat.ts`. | done | Supervised [WeChat OA adapter](../src/publish/platforms/wechat_oa.rs), HTML and asset manifest, draft read-back contract and checklist. [#221]. |
+| PLAT-03 | Juejin (`juejin`) | Classic `backend/src/spiders/juejin.ts`; v2 catalog and workflow example. | done | Supervised [Juejin adapter](../src/publish/platforms/juejin.rs), draft contract and checklist. [#225]. |
+| PLAT-04 | CSDN (`csdn`) | Classic `backend/src/spiders/csdn.ts`; v2 catalog. | done | Supervised [CSDN adapter](../src/publish/platforms/csdn.rs), draft contract and checklist. [#225]. |
+| PLAT-05 | SegmentFault (`segmentfault`) | Classic `backend/src/spiders/segmentfault.ts`; v2 catalog. | done | Supervised [SegmentFault adapter](../src/publish/platforms/segmentfault.rs), draft contract and checklist. [#225]. |
+| PLAT-06 | CNBlogs (`cnblogs`) | Classic `backend/src/spiders/cnblogs.ts`. | done | Supervised [CNBlogs adapter](../src/publish/platforms/cnblogs.rs), draft contract and checklist. [#225]. |
+| PLAT-07 | Jianshu (`jianshu`) | Classic `backend/src/spiders/jianshu.ts`; v2 catalog. | done | Supervised [Jianshu adapter](../src/publish/platforms/jianshu.rs), draft contract and checklist. [#225]. |
+| PLAT-08 | OSChina (`oschina`) | Classic `backend/src/spiders/oschina.ts`; v2 catalog. | done | Supervised [OSChina adapter](../src/publish/platforms/oschina.rs), draft contract and checklist. [#225]. |
+| PLAT-09 | V2EX automation (`v2ex`) | Classic `backend/src/spiders/v2ex.ts`. | dropped | Owner rule forbids all V2EX automation, including draft-first. The [manual-only adapter](../src/publish/platforms/v2ex.rs) (policy `manual_only`) supplies a Markdown bundle and checklist. |
+| PLAT-10 | Toutiao (`toutiao`) | Classic `backend/src/spiders/toutiao.ts`. | dropped | Classic browser/cookie automation is unmaintained. Use Generic for manual publishing. |
+| PLAT-11 | Aliyun Developer Community (`aliyun`) | Classic `backend/src/spiders/aliyun.ts`. | dropped | Classic browser/cookie automation is unmaintained. Use Generic for manual publishing. |
+| PLAT-12 | Baijiahao (`baijiahao`) | Classic `backend/src/spiders/baijiahao.ts`. | dropped | Classic browser/cookie automation is unmaintained. Use Generic for manual publishing. |
+| PLAT-13 | Developer Toutiao (`devtoutiao`) | Classic `backend/src/spiders/devtoutiao.ts`. | dropped | Classic browser/cookie automation is unmaintained. Use Generic for manual publishing. |
+| PLAT-14 | 51CTO (`51cto`) | Classic `backend/src/spiders/51cto.ts`. | dropped | Classic browser/cookie automation is unmaintained. Use Generic for manual publishing. |
+| PLAT-15 | Medium | v2 `src/lib/spec-discovery-examples.ts`. | dropped | Discovery example without a catalog adapter. Use Generic for manual publishing. |
+| PLAT-16 | DEV.to | v2 `src/lib/spec-discovery-examples.ts`. | dropped | Discovery example without a catalog adapter. Use Generic for manual publishing. |
+| PLAT-17 | Hashnode | v2 `src/lib/spec-discovery-examples.ts`. | dropped | Discovery example without a catalog adapter. Use Generic for manual publishing. |
+| PLAT-18 | WeChat Channels (`wechat_channels`) | `next:README.md` (视频号 roadmap); distinct from Classic `wechat`. | planned | M3 · 2026-12-04. Video-only supervised draft target. |
+| PLAT-19 | Generic manual Markdown bundle | Kirzner replacement for ad-hoc destinations outside Classic and v2 catalogs. | done | `generic` in the Rust [platform registry](../src/publish/platforms/mod.rs) and [bundle builder](../src/publish/bundle.rs). The owner can prioritize new supervised adapters separately. |
+| PLAT-20 | X, LinkedIn and Xiaohongshu | `next:README.md` roadmap only. | dropped | Roadmap ideas without implemented adapters are outside this port. Generic covers ad-hoc manual handoffs. |
+
+## 5. Data, storage and deployment
+
+| ID | Capability | Legacy ArtiPub Source | Status | Kirzner Evidence / Planned PR & Date / Drop Reason |
+| --- | --- | --- | --- | --- |
+| DATA-01 | SQLite workspace and append-only draft history | Classic `backend/src/models/`, `backend/src/exec.ts`; v2 in-memory publishing task map in `src/lib/ai-publishing-service.ts`. | done | [SQLite workspace](architecture.md#storage) stores versioned attempts and [append-only lifecycle evidence](supervised-publishing.md#storage-and-interfaces). A new proposal version leaves prior decisions and evidence intact. |
+| DATA-02 | Deterministic publication bundles | Classic `backend/src/models/article.ts`, `backend/src/lib/ArticlePublisher.ts`, platform spiders. | done | [Bundle builder](../src/publish/bundle.rs) emits `manifest.json`, `article.md`, assets when present and `checklist.md`, with `article.html` for WeChat OA and `supervised-draft.json` for supervised targets. |
+| DATA-03 | Tailnet-only serving process and daily SQLite backup | Classic `Dockerfile`, `docker-compose.yaml`, `nginx/`; v2 Next.js startup in `README.md`. | done | Infra reported the single Rust serving process on `hp-code-2:4317`, with separate static frontend assets, loopback behind Tailscale Serve, and an active daily SQLite backup timer with an integrity-checked initial snapshot. The reported deployment used [CI run 46357340010](https://github.com/onsager-ai/kirzner/actions/runs/46357340010) at `f3ad0d7`, the pre-parity frontend. |
+| DATA-04 | SQLite `articles` table for browser-authored articles | Classic `backend/src/models/article.ts`. | planned | UI PR 1 · 2026-11-30. Persistent browser-authored article CRUD distinct from imported Markdown artifacts. |
+| DATA-05 | Classic MongoDB/Express, Nginx/Compose and extension cookie store, plus the separate v2 Next.js runtime | `backend/src/models/`, `backend/src/server.ts`, `nginx/`, `docker-compose.yaml`, `extensions/`, `next.config.ts`. | dropped | Kirzner keeps one Rust crate with embedded SQLite and one frontend. The operator owns browser session state. |
+
+## Retire `legacy/artipub` after parity
+
+1. Verify the checklist shows 100% active parity and retain the side-by-side
+   live tailnet screenshots for every active UI screen and workflow.
+2. Update the `legacy/artipub` branch README to point directly to
+   [Kirzner `main`](https://github.com/onsager-ai/kirzner/tree/main).
+   Preserve the existing immutable [`artipub-legacy-final` tag][legacy-tag],
+   which resolves to `c67d6006`.
+3. Mark `legacy/artipub` retired and archived. Direct product development,
+   distribution and user documentation to Kirzner.
+
+[#219]: https://github.com/onsager-ai/kirzner/pull/219
+[#220]: https://github.com/onsager-ai/kirzner/pull/220
+[#221]: https://github.com/onsager-ai/kirzner/pull/221
+[#222]: https://github.com/onsager-ai/kirzner/pull/222
+[#223]: https://github.com/onsager-ai/kirzner/pull/223
+[#224]: https://github.com/onsager-ai/kirzner/pull/224
+[#225]: https://github.com/onsager-ai/kirzner/pull/225
+[legacy-tag]: https://github.com/onsager-ai/kirzner/tree/artipub-legacy-final
