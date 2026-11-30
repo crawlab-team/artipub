@@ -137,9 +137,20 @@ function snapshotProposal(attempt: Attempt) {
 function SupervisedDraftPanel({ attempt }: { attempt: Attempt }) {
   const { workspace, save, busy } = useWorkspace()
   const pkg = attempt.publish_package
-  if (!pkg || !['zhihu', 'wechat_oa'].includes(pkg.platform)) return null
+  const platformNames: Record<string, string> = {
+    zhihu: 'Zhihu',
+    wechat_oa: 'WeChat Official Account',
+    juejin: 'Juejin',
+    csdn: 'CSDN',
+    segmentfault: 'SegmentFault',
+    cnblogs: 'CNBlogs',
+    jianshu: 'Jianshu',
+    oschina: 'OSCHINA',
+  }
+  if (!pkg) return null
+  const platformName = platformNames[pkg.platform]
+  if (!platformName) return null
   const isWechat = pkg.platform === 'wechat_oa'
-  const platformName = isWechat ? 'WeChat Official Account' : 'Zhihu'
   const history = attempt.supervised_draft_history || []
   const latest = history.at(-1)
   const unresolved = latest?.state === 'unknown' && !latest.reconciliation_of
@@ -183,7 +194,7 @@ function SupervisedDraftPanel({ attempt }: { attempt: Attempt }) {
           <Field name="evidence" label="Preparation evidence or note"/>
         </Form>
       </details>
-      <details><summary>Verify saved draft by read-back</summary><p className="muted">{isWechat ? 'After explicitly saving, confirm the article appears in Draft Box; check the title, summary, content, and uploaded images, and ensure the article remains unpublished.' : 'Check the title and the normalized content digest against the package manifest, confirm the draft identity, and ensure the article remains unpublished.'}</p>
+      <details><summary>Verify saved draft by read-back</summary><p className="muted">{isWechat ? 'After explicitly saving, confirm the article appears in Draft Box; check the title, summary, content, and uploaded images, and ensure the article remains unpublished.' : 'Live editor draft/autosave persistence is unverified until an owner-approved live check. Check the title and normalized content against the package, confirm the draft identity, and ensure the article remains unpublished until manual operator submission.'}</p>
         <Form key={`draft-verify-${workspace.revision}-${attempt.id}`} submit="Record verified draft" busy={busy} onSubmit={data => save({ ...command(data, 'verify_draft'), draft_id: text(data, 'draft_id'), draft_url: text(data, 'draft_url') || null, readback_digest: text(data, 'readback_digest').trim() })}>
           <Field name="draft_id" label="Saved draft ID" short/>
           <Field name="draft_url" label="Saved draft URL" short required={false}/>
