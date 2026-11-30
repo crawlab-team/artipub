@@ -1,11 +1,11 @@
-Current status: port ~57% (16/28 active parity items done; 31 dropped on purpose)
+Current status: UI 1/6, live at f3ad0d78, backend 20/22 (31 dropped on purpose)
 
 # ArtiPub parity checklist
 
 Audit baseline (2026-11-30): Kirzner `origin/main` at `4819357`, ArtiPub
 `origin/legacy/artipub` at `c67d6006`, and the distinct TypeScript campaign
 predecessor `origin/next` at `7403fef`. Source paths in the tables are relative
-to the named branch. UI PR 1 is in flight at this baseline. Dates are delivery
+to the named branch. UI PR 1 ([#227]) is merged; UI table remains 1/6. Dates are delivery
 targets.
 
 Each row counts once. Active items are the `done` and `planned` rows. A
@@ -63,10 +63,10 @@ Kirzner paths below describe the Rust API rather than compatibility routes.
 | ID | Capability | Legacy ArtiPub Source | Status | Kirzner Evidence / Planned PR & Date / Drop Reason |
 | --- | --- | --- | --- | --- |
 | API-01 | Local health, workspace mutations, handoffs, file transfer and HTTP boundary | `backend/src/server.ts`, `backend/src/routes/`. | done | [Rust HTTP router](../src/http.rs) serves `GET /api/health`, `GET/POST /api/workspace`, handoff and continuation reads, `POST /api/files` and `GET /files/{id}`. The binary binds to loopback, and `KIRZNER_ALLOWED_ORIGINS` adds explicit trusted origins. [#224]. |
-| API-02 | Article CRUD | `backend/src/routes/article.ts` (`/articles` and `/articles/:id`). | planned | UI PR 1 · 2026-11-30. `GET/POST /api/articles` and `GET/PUT/DELETE /api/articles/{id}`. |
-| API-03 | Read-only platform catalog | `backend/src/routes/platform.ts` (list and detail). | planned | UI PR 1 · 2026-11-30. `GET /api/platforms` exposes real adapter capabilities and policy. |
-| API-04 | Multi-platform packaging and bundle preview | `backend/src/routes/article.ts` (article task selection and publish). | planned | UI PR 1 · 2026-11-30. `POST /api/articles/{id}/package` and `GET /api/articles/{id}/packages/{platform}`. |
-| API-05 | Publication status read API | `backend/src/routes/task.ts`, `backend/src/routes/article.ts` (article task list). | planned | UI PR 1 · 2026-11-30. `GET /api/publish/status` exposes supervised status for the dashboard. |
+| API-02 | Article CRUD | `backend/src/routes/article.ts` (`/articles` and `/articles/:id`). | done | [#227]. `GET/POST /api/articles` and `GET/PUT/DELETE /api/articles/{id}`. |
+| API-03 | Read-only platform catalog | `backend/src/routes/platform.ts` (list and detail). | done | [#227]. `GET /api/platforms` exposes real adapter capabilities and policy. |
+| API-04 | Multi-platform packaging and bundle preview | `backend/src/routes/article.ts` (article task selection and publish). | done | [#227]. `POST /api/articles/{id}/package` and `GET /api/articles/{id}/packages/{platform}`. |
+| API-05 | Publication status read API | `backend/src/routes/task.ts`, `backend/src/routes/article.ts` (article task list). | done | [#227]. `GET /api/publish/status` exposes supervised status for the dashboard. |
 | API-06 | Cookie ingestion and checks, platform account data, environment mutation and user auth | `backend/src/routes/{cookie,platform,environment,user}.ts`, `backend/src/server.ts` (JWT/Passport). | dropped | The local-only boundary uses no stored platform passwords, cookies or JWT-based user sessions. |
 | API-07 | Platform catalog writes | `backend/src/routes/platform.ts` (create, edit and delete). | dropped | The catalog represents the shipped adapter and policy registry. Ad-hoc targets use Generic. |
 | API-08 | Classic task CRUD and batching, auto-submit and scheduled runner | `backend/src/routes/{article,task}.ts`, `backend/src/exec.ts`, `backend/src/lib/ArticlePublisher.ts`. | dropped | The article workflow is draft-first and operator-controlled. Scheduling and external execution belong to the executor. |
@@ -134,7 +134,7 @@ behavior. See [validation](validation.md).
 | DATA-01 | SQLite workspace and append-only draft history | Classic `backend/src/models/`, `backend/src/exec.ts`; v2 in-memory publishing task map in `src/lib/ai-publishing-service.ts`. | done | [SQLite workspace](architecture.md#storage) stores versioned attempts and [append-only lifecycle evidence](supervised-publishing.md#storage-and-interfaces). A new proposal version leaves prior decisions and evidence intact. |
 | DATA-02 | Deterministic publication bundles | Classic `backend/src/models/article.ts`, `backend/src/lib/ArticlePublisher.ts`, platform spiders. | done | [Bundle builder](../src/publish/bundle.rs) emits `manifest.json`, `article.md`, assets when present and `checklist.md`, with `article.html` for WeChat OA and `supervised-draft.json` for supervised targets. |
 | DATA-03 | Tailnet-only serving process and daily SQLite backup | Classic `Dockerfile`, `docker-compose.yaml`, `nginx/`; v2 Next.js startup in `README.md`. | done | Infra reported the single Rust serving process on `hp-code-2:4317`, with separate static frontend assets, loopback behind Tailscale Serve, and an active daily SQLite backup timer with an integrity-checked initial snapshot. The reported deployment used [CI run 46357340010](https://github.com/onsager-ai/kirzner/actions/runs/46357340010) at `f3ad0d7`, the pre-parity frontend. |
-| DATA-04 | SQLite `articles` table for browser-authored articles | Classic `backend/src/models/article.ts`. | planned | UI PR 1 · 2026-11-30. Persistent browser-authored article CRUD distinct from imported Markdown artifacts. |
+| DATA-04 | SQLite `articles` table for browser-authored articles | Classic `backend/src/models/article.ts`. | done | [#227]. Persistent browser-authored article CRUD distinct from imported Markdown artifacts. |
 | DATA-05 | Classic MongoDB/Express, Nginx/Compose and extension cookie store, plus the separate v2 Next.js runtime | `backend/src/models/`, `backend/src/server.ts`, `nginx/`, `docker-compose.yaml`, `extensions/`, `next.config.ts`. | dropped | Kirzner keeps one Rust crate with embedded SQLite and one frontend. The operator owns browser session state. |
 
 ## Retire `legacy/artipub` after parity
@@ -155,4 +155,5 @@ behavior. See [validation](validation.md).
 [#223]: https://github.com/onsager-ai/kirzner/pull/223
 [#224]: https://github.com/onsager-ai/kirzner/pull/224
 [#225]: https://github.com/onsager-ai/kirzner/pull/225
+[#227]: https://github.com/onsager-ai/kirzner/pull/227
 [legacy-tag]: https://github.com/onsager-ai/kirzner/tree/artipub-legacy-final

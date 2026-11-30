@@ -416,7 +416,12 @@ async fn publish_status_is_read_only_and_tracks_the_handoff_lifecycle() {
     );
 
     let article = source(&fixture.dir.0, "---\ntitle: Status fixture\n---\nBody\n");
-    let output = fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out"));
+    let output = fixture.package_for(
+        "zhihu",
+        "1",
+        article.as_os_str(),
+        &fixture.dir.0.join("out"),
+    );
     let fields = stdout(output)
         .split_whitespace()
         .map(str::to_owned)
@@ -647,7 +652,7 @@ async fn supervised_draft_lifecycle_is_append_only_and_never_records_publication
     let fixture = Fixture::new().await;
     fixture.decide(1, true).await;
     let source = source(&fixture.dir.0, "---\ntitle: Draft\n---\nSynthetic body\n");
-    let output = fixture.package("1", source.as_os_str(), &fixture.dir.0.join("out"));
+    let output = fixture.package_for("zhihu", "1", source.as_os_str(), &fixture.dir.0.join("out"));
     let mut fields = stdout(output)
         .split_whitespace()
         .map(str::to_owned)
@@ -768,7 +773,7 @@ async fn supervised_draft_refusal_version_binding_and_unknown_reconciliation() {
     let fixture = Fixture::new().await;
     fixture.decide(1, true).await;
     let source = source(&fixture.dir.0, "---\ntitle: Draft\n---\nSynthetic body\n");
-    let output = fixture.package("1", source.as_os_str(), &fixture.dir.0.join("out"));
+    let output = fixture.package_for("zhihu", "1", source.as_os_str(), &fixture.dir.0.join("out"));
     let fields = stdout(output)
         .split_whitespace()
         .map(str::to_owned)
@@ -826,10 +831,15 @@ async fn supervised_draft_verification_validates_evidence_and_state() {
     let fixture = Fixture::new().await;
     fixture.decide(1, true).await;
     let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nBody\n");
-    let fields = stdout(fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out")))
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let fields = stdout(fixture.package_for(
+        "zhihu",
+        "1",
+        article.as_os_str(),
+        &fixture.dir.0.join("out"),
+    ))
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
     let (attempt, digest) = (&fields[0], &fields[1]);
     let before = fixture.store.load_workspace("local").await.unwrap();
 
@@ -882,10 +892,11 @@ async fn supervised_draft_verification_validates_evidence_and_state() {
     let other = Fixture::new().await;
     other.decide(1, true).await;
     let article = source(&other.dir.0, "---\ntitle: Draft\n---\nBody\n");
-    let fields = stdout(other.package("1", article.as_os_str(), &other.dir.0.join("out")))
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let fields =
+        stdout(other.package_for("zhihu", "1", article.as_os_str(), &other.dir.0.join("out")))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
     let (attempt, digest) = (&fields[0], &fields[1]);
     stdout(other.prepare_draft(attempt, "1", digest));
     stdout(other.unknown_draft(attempt, "1", digest));
@@ -897,10 +908,15 @@ async fn unknown_draft_can_start_empty_or_follow_reconciliation() {
     let fixture = Fixture::new().await;
     fixture.decide(1, true).await;
     let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nBody\n");
-    let fields = stdout(fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out")))
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let fields = stdout(fixture.package_for(
+        "zhihu",
+        "1",
+        article.as_os_str(),
+        &fixture.dir.0.join("out"),
+    ))
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
     let (attempt, digest) = (&fields[0], &fields[1]);
     let before_unknown = fixture.store.load_workspace("local").await.unwrap();
     let mut no_unknown = before_unknown.clone();
@@ -956,10 +972,15 @@ async fn identical_unknown_draft_replay_still_requires_current_authorization() {
     let fixture = Fixture::new().await;
     fixture.decide(1, true).await;
     let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nBody\n");
-    let fields = stdout(fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out")))
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let fields = stdout(fixture.package_for(
+        "zhihu",
+        "1",
+        article.as_os_str(),
+        &fixture.dir.0.join("out"),
+    ))
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
     let (attempt_id, digest) = (&fields[0], &fields[1]);
     let reason = "Synthetic ambiguous save result";
     assert!(
@@ -997,10 +1018,15 @@ async fn supervised_draft_mutations_round_trip_through_http() {
     let fixture = Fixture::new().await;
     fixture.decide(1, true).await;
     let article = source(&fixture.dir.0, "---\ntitle: Draft\n---\nBody\n");
-    let fields = stdout(fixture.package("1", article.as_os_str(), &fixture.dir.0.join("out")))
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let fields = stdout(fixture.package_for(
+        "zhihu",
+        "1",
+        article.as_os_str(),
+        &fixture.dir.0.join("out"),
+    ))
+    .split_whitespace()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
     let (attempt, digest) = (&fields[0], &fields[1]);
     let app = kirzner::router(
         kirzner::AppState::new(fixture.store.clone(), fixture.dir.0.clone()),

@@ -36,6 +36,10 @@ pub(super) fn supervised_draft_editor_url(platform: &str) -> Option<&'static str
     }
 }
 
+pub(crate) fn supports_supervised_draft(platform: &str) -> bool {
+    supervised_draft_editor_url(platform).is_some()
+}
+
 const MAX_TITLE_CHARS: usize = 100;
 const ADAPTERS: [&(dyn PublisherAdapter + Sync); 10] = [
     &GenericAdapter,

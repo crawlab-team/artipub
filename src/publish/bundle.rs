@@ -364,7 +364,7 @@ fn checklist(manifest: &Manifest<'_>, adapter: &dyn PublisherAdapter) -> String 
             markdown.push('\n');
         }
     }
-    if super::platforms::supervised_draft_editor_url(adapter.id()).is_some() {
+    if super::platforms::supports_supervised_draft(adapter.id()) {
         markdown.push_str(concat!(
             "\n- [ ] Use a visible, logged-in browser session. Refuse any existing populated ",
             "draft that does not match this package; record `unknown` with ",

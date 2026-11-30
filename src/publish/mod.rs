@@ -5,6 +5,7 @@ mod platforms;
 
 pub use article::{Article, ArticleRecord, Asset};
 pub use bundle::Bundle;
+pub(crate) use platforms::supports_supervised_draft;
 pub use platforms::{PlatformInfo, is_valid_platform, platform_catalog};
 
 use crate::{
@@ -312,9 +313,8 @@ pub(crate) fn latest_article_attempt<'a>(
     article_id: &str,
     platform: &str,
 ) -> Option<&'a Attempt> {
-    workspace.attempts.iter().rev().find(|attempt| {
-        attempt.kind == "publish_package"
-            && attempt.experiment_id.as_deref() == Some(experiment_id)
+    latest_package_attempt(workspace, |attempt| {
+        attempt.experiment_id.as_deref() == Some(experiment_id)
             && attempt.publish_package.as_ref().is_some_and(|package| {
                 package.article_id == article_id && package.platform == platform
             })
@@ -608,15 +608,25 @@ fn package_attempt<'a>(
     version: u32,
     digest: &str,
 ) -> Option<&'a Attempt> {
-    workspace.attempts.iter().find(|attempt| {
-        attempt.kind == "publish_package"
-            && attempt.experiment_id.as_deref() == Some(experiment_id)
+    latest_package_attempt(workspace, |attempt| {
+        attempt.experiment_id.as_deref() == Some(experiment_id)
             && attempt.proposal_version == Some(version)
             && attempt
                 .publish_package
                 .as_ref()
                 .is_some_and(|package| package.digest == digest)
     })
+}
+
+fn latest_package_attempt(
+    workspace: &Workspace,
+    mut matches: impl FnMut(&Attempt) -> bool,
+) -> Option<&Attempt> {
+    workspace
+        .attempts
+        .iter()
+        .rev()
+        .find(|attempt| attempt.kind == "publish_package" && matches(attempt))
 }
 
 fn save_article(workspace: &mut Workspace, data_dir: &Path, article: &Article) -> Result<bool> {
