@@ -155,8 +155,9 @@ before removing the empty lock directory and running again.
 
 The default database is `data/kirzner.sqlite3`; uploaded files are in
 `data/files`. Migrations run at startup. `KIRZNER_DATA_DIR`, `KIRZNER_PORT`, and
-`KIRZNER_FRONTEND_DIR` customize local paths and port. The app binds IPv4
-loopback and serves one local workspace.
+`KIRZNER_FRONTEND_DIR` customize local paths and port; set
+`KIRZNER_ALLOWED_ORIGINS` to allow exact origins when a tailnet reverse proxy serves the UI. The app binds
+IPv4 loopback and serves one local workspace.
 
 ## Backup
 

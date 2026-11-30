@@ -64,6 +64,12 @@ jobs:
             target/release/THIRD_PARTY_NOTICES.md
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kirzner-frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 7
       - name: Collect bounded logs
         if: always()
         run: |

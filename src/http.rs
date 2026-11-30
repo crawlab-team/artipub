@@ -15,6 +15,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
+use url::Url;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -64,7 +65,47 @@ impl From<StorageError> for ApiError {
     }
 }
 
-pub fn router(mut state: AppState, frontend: PathBuf) -> Router {
+pub fn router(state: AppState, frontend: PathBuf) -> Router {
+    router_with_allowed_origins(state, frontend, Vec::new())
+}
+
+pub fn parse_allowed_origins(value: &str) -> Result<Vec<String>, String> {
+    if value.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    value
+        .split(',')
+        .map(str::trim)
+        .map(|origin| {
+            let parsed = Url::parse(origin)
+                .map_err(|_| format!("Invalid KIRZNER_ALLOWED_ORIGINS entry: {origin}"))?;
+            let (scheme, authority) = origin
+                .split_once("://")
+                .ok_or_else(|| format!("Invalid KIRZNER_ALLOWED_ORIGINS entry: {origin}"))?;
+            if !matches!(scheme, "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.path() != "/"
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || authority.is_empty()
+                || authority
+                    .chars()
+                    .any(|character| matches!(character, '/' | '?' | '#' | '@'))
+            {
+                return Err(format!("Invalid KIRZNER_ALLOWED_ORIGINS entry: {origin}"));
+            }
+            Ok(origin.to_owned())
+        })
+        .collect()
+}
+
+pub fn router_with_allowed_origins(
+    mut state: AppState,
+    frontend: PathBuf,
+    allowed_origins: Vec<String>,
+) -> Router {
     state.frontend_dir = frontend;
     Router::new()
         .route("/api/workspace", get(workspace).post(mutate))
@@ -80,7 +121,10 @@ pub fn router(mut state: AppState, frontend: PathBuf) -> Router {
         .route("/handoffs", get(index))
         .route("/results", get(index))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
-        .layer(middleware::from_fn(local_boundary))
+        .layer(middleware::from_fn_with_state(
+            allowed_origins,
+            local_boundary,
+        ))
         .with_state(Arc::new(state))
 }
 
@@ -116,17 +160,21 @@ async fn asset(
     Ok(([(header::CONTENT_TYPE, media_type)], bytes).into_response())
 }
 
-async fn local_boundary(request: Request, next: Next) -> Response {
+async fn local_boundary(
+    State(allowed_origins): State<Vec<String>>,
+    request: Request,
+    next: Next,
+) -> Response {
     let host = request
         .headers()
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let local = host
-        .split(':')
-        .next()
-        .is_some_and(|h| h == "127.0.0.1" || h == "localhost");
-    if !local {
+    let local = is_loopback_host(host);
+    let configured_host = allowed_origins.iter().any(|origin| {
+        origin_authority(origin).is_some_and(|authority| authority_matches(host, authority))
+    });
+    if !local && !configured_host {
         return ApiError(
             StatusCode::FORBIDDEN,
             "Use the loopback address shown by the local application".into(),
@@ -134,7 +182,18 @@ async fn local_boundary(request: Request, next: Next) -> Response {
         .into_response();
     }
     if let Some(origin) = request.headers().get(header::ORIGIN) {
-        let allowed = origin.to_str().is_ok_and(|o| o == format!("http://{host}"));
+        let allowed = origin.to_str().is_ok_and(|origin| {
+            if local {
+                origin == format!("http://{host}")
+                    || allowed_origins.iter().any(|allowed| origin == allowed)
+            } else {
+                allowed_origins.iter().any(|allowed| {
+                    origin == allowed
+                        && origin_authority(allowed)
+                            .is_some_and(|authority| authority_matches(host, authority))
+                })
+            }
+        });
         if !allowed {
             return ApiError(
                 StatusCode::FORBIDDEN,
@@ -150,6 +209,20 @@ async fn local_boundary(request: Request, next: Next) -> Response {
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'".parse().unwrap());
     response
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.split(':')
+        .next()
+        .is_some_and(|name| name == "127.0.0.1" || name == "localhost")
+}
+
+fn origin_authority(origin: &str) -> Option<&str> {
+    origin.split_once("://").map(|(_, authority)| authority)
+}
+
+fn authority_matches(host: &str, authority: &str) -> bool {
+    host.eq_ignore_ascii_case(authority)
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
