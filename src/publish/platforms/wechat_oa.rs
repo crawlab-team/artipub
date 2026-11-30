@@ -43,7 +43,7 @@ impl PublisherAdapter for WechatOa {
                 "`kirzner publish unknown ...` and stop."
             ),
             concat!(
-                "Admin QR verification and the final Publish action remain fully ",
+                "The operator completes admin QR verification and the final Publish action remains fully ",
                 "operator-controlled. Only after manually publishing, run ",
                 "`kirzner publish record ...` to record `confirmed_public`."
             ),
