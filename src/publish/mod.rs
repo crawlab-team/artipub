@@ -8,7 +8,9 @@ pub use bundle::Bundle;
 
 use crate::{
     marketing,
-    model::{Action, Attempt, BusinessError, Command, Workspace, next_id, now},
+    model::{
+        Action, Attempt, BusinessError, Command, SupervisedDraftState, Workspace, next_id, now,
+    },
     storage::{BusinessStore, LOCAL_WORKSPACE_ID, StorageError, put_content, sha256},
 };
 use serde::{Deserialize, Serialize};
@@ -106,6 +108,89 @@ pub struct Packaged {
     pub attempt_id: String,
     pub digest: String,
     pub path: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PublishStatus {
+    pub attempt_id: String,
+    pub experiment_id: Option<String>,
+    pub platform: Option<String>,
+    pub article_id: Option<String>,
+    pub proposal_version: Option<u32>,
+    pub current_proposal_version: Option<u32>,
+    pub stale: bool,
+    pub package_digest: Option<String>,
+    pub state: &'static str,
+    pub unresolved_unknown: bool,
+    pub event_count: usize,
+    pub draft_id: Option<String>,
+    pub draft_url: Option<String>,
+    pub public_url: Option<String>,
+}
+
+/// Summarize publication handoffs without changing the workspace.
+pub fn status(
+    workspace: &Workspace,
+    experiment_filter: Option<&str>,
+    attempt_filter: Option<&str>,
+) -> Vec<PublishStatus> {
+    workspace
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.kind == "publish_package")
+        .filter(|attempt| {
+            experiment_filter.is_none_or(|id| attempt.experiment_id.as_deref() == Some(id))
+        })
+        .filter(|attempt| attempt_filter.is_none_or(|id| attempt.id == id))
+        .map(|attempt| {
+            let package = attempt.publish_package.as_ref();
+            let current_proposal_version = attempt
+                .experiment_id
+                .as_deref()
+                .and_then(|id| workspace.experiments.iter().find(|item| item.id == id))
+                .and_then(|experiment| experiment.proposals.last())
+                .map(|proposal| proposal.version);
+            let action = workspace
+                .experiments
+                .iter()
+                .flat_map(|experiment| &experiment.actions)
+                .find(|action| action.publish_attempt_id.as_deref() == Some(attempt.id.as_str()));
+            let latest = attempt.supervised_draft_history.last();
+            let unresolved_unknown = latest.is_some_and(|event| {
+                event.state == SupervisedDraftState::Unknown && event.reconciliation_of.is_none()
+            });
+            let state = if action.is_some() {
+                "confirmed_public"
+            } else if latest.is_some_and(|event| {
+                event.state == SupervisedDraftState::Unknown && event.reconciliation_of.is_some()
+            }) {
+                "reconciled"
+            } else {
+                match latest.map(|event| &event.state) {
+                    Some(SupervisedDraftState::PreparedInEditor) => "prepared_in_editor",
+                    Some(SupervisedDraftState::VerifiedDraft) => "verified_draft",
+                    Some(SupervisedDraftState::Unknown) => "unknown",
+                    None => "not_prepared",
+                }
+            };
+            PublishStatus {
+                attempt_id: attempt.id.clone(),
+                experiment_id: attempt.experiment_id.clone(),
+                platform: package.map(|item| item.platform.clone()),
+                article_id: package.map(|item| item.article_id.clone()),
+                proposal_version: attempt.proposal_version,
+                current_proposal_version,
+                stale: attempt.proposal_version != current_proposal_version,
+                package_digest: package.map(|item| item.digest.clone()),
+                state,
+                unresolved_unknown,
+                event_count: attempt.supervised_draft_history.len(),
+                draft_id: latest.and_then(|event| event.draft_id.clone()),
+                draft_url: latest.and_then(|event| event.draft_url.clone()),
+                public_url: action.map(|item| item.reference.clone()),
+            }
+        })
+        .collect()
 }
 
 pub async fn import_article(
