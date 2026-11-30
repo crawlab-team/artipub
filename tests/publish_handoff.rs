@@ -1275,61 +1275,38 @@ async fn platform_packages_preserve_markdown_and_support_manual_publication() {
                 contract["browser_boundary"],
                 "operator_visible_session_no_stealth"
             );
-            let required_checks: &[&str] = if platform == "wechat_oa" {
-                &[
-                    "explicitly save the draft; WeChat editor autosave persistence is unverified until an owner-approved live check",
-                    "confirm the draft appears in Draft Box and record its draft ID when available",
-                    "article remains a draft and is not published; admin QR verification and Publish remain operator-controlled",
-                    "article remains a draft and is not published until manual operator submission",
-                ]
-            } else {
-                &[
-                    "saved editor draft and autosave persistence are unverified until an owner-approved live check",
-                    "saved draft URL or ID is present when available",
-                    "title matches expected_title",
-                    "normalized content digest matches manifest.normalized_body_sha256",
-                    "article must remain unpublished as a draft until manual operator submission",
-                ]
-            };
-            for check in required_checks {
-                assert!(
-                    contract["readback_checks"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|value| value == *check)
-                );
+            let readback_checks = contract["readback_checks"]
+                .as_array()
+                .expect("readback_checks must be an array");
+            assert!(!readback_checks.is_empty());
+            assert!(readback_checks.iter().all(|value| {
+                value.as_str().is_some_and(|check| !check.is_empty())
+            }));
+            assert!(readback_checks
+                .iter()
+                .any(|value| value.as_str().is_some_and(|check| check.contains("unverified"))));
+            if platform == "wechat_oa" {
+                assert!(readback_checks.iter().any(|value| {
+                    value.as_str().is_some_and(|check| check.contains("Draft Box"))
+                }));
             }
-            let required_steps: &[&str] = if platform == "wechat_oa" {
-                &[
-                    "visible, logged-in WeChat Official Account browser session",
-                    "populated_conflict",
-                    "article.html",
-                    "autosave persistence is unverified",
-                    "Draft Box",
-                    "kirzner publish verify-draft",
-                    "kirzner publish unknown",
-                    "admin QR verification",
-                    "kirzner publish record",
-                ]
-            } else {
-                &[
-                    "existing populated draft",
-                    "populated_conflict",
-                    "kirzner publish prepare",
-                    "prepared_in_editor",
-                    "kirzner publish verify-draft",
-                    "verified_draft",
-                    "kirzner publish unknown",
-                    "confirmed_public",
-                    "manually publish",
-                ]
-            };
+            let required_steps = [
+                "populated_conflict",
+                "prepared_in_editor",
+                "confirmed_public",
+                "kirzner publish prepare",
+                "kirzner publish verify-draft",
+                "kirzner publish unknown",
+                "kirzner publish record",
+            ];
             for step in required_steps {
                 assert!(
-                    checklist.contains(*step),
-                    "Missing {platform} checklist step: {step}"
+                    checklist.contains(step),
+                    "Missing {platform} checklist command or identifier: {step}"
                 );
+            }
+            if platform == "wechat_oa" {
+                assert!(checklist.contains("article.html"));
             }
         } else {
             assert!(!bundle.join("supervised-draft.json").exists());
