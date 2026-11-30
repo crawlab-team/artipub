@@ -174,8 +174,11 @@ changes. `operation_id` is the only cross-row reference within the audit log.
 `detail_code` are nullable server-owned allowlists of ASCII codes, each 1–64
 characters using lowercase letters, digits, dots and underscores. Never use
 raw secrets, bearer tokens, bearer-token prefixes or token hashes as actor IDs
-or detail codes. `account_label` is a single-line display label of 1–128
-characters and must contain neither secrets nor personal email addresses.
+or detail codes. The server derives `account_label`, a single-line display
+label of 1–128 characters, from verified non-secret provider identity. It
+uses the normalized Bluesky handle, the GitHub login, or the verified Vercel
+project name and `project_id` in the form `project_name (project_id)`. Every
+product rejects caller-supplied labels and stores only the derived value.
 Error summaries come from a fixed server mapping of codes to safe messages.
 
 ### Encrypted payload
@@ -317,13 +320,17 @@ separate from the encrypted outbound credential store.
 | Endpoint | Authorized behavior |
 | --- | --- |
 | `GET /api/credentials` | Owner lists ID, provider, account label, kind, current version, status, timestamps and safe error fields. |
-| `POST /api/credentials` | Owner submits a write-only manual payload. Verify upstream and return metadata only. Capture completion invokes the same server-side create operation. |
-| `POST /api/credentials/{id}/rotate` | Owner submits a write-only replacement with the expected version. Verify, then replace atomically. A stale version yields `409`. Return metadata only. Capture completion invokes the same rotate operation. |
+| `POST /api/credentials` | Owner submits a write-only manual payload. Verify upstream, derive the account label from the verified provider identity and return metadata only. Capture completion invokes the same server-side create operation. |
+| `POST /api/credentials/{id}/rotate` | Owner submits a write-only replacement with the expected version. Verify, then replace the credential and refresh its derived account label atomically. A stale version yields `409`. Return metadata only. Capture completion invokes the same rotate operation. |
 | `POST /api/credentials/{id}/revoke` | Owner confirms revocation. Retire the wrap atomically and return revoked metadata. Repeated calls return that state. |
 | `POST /api/credentials/{id}/verify` | Owner asks for a lightweight authenticated provider check without a publishing write. Return updated metadata. Discard results for an obsolete or revoked version. |
 | `POST /api/credentials/capture/start` | Owner starts capture for a provider and create/rotate intent, with ID and expected version for rotation. Return a capture ID and safe next step. |
 | `GET /api/credentials/capture/callback`, `POST /api/credentials/capture/complete` | Complete OAuth or an approved supervised capture and store it directly in the intended operation. Return a safe redirect or metadata only. |
 | `GET /api/credentials/audit` | Owner reads cursor-paginated events, optionally filtered by `credential_id`, `actor_id` or `action`. Order by `created_at DESC, id DESC`. |
+
+`account_label` is response metadata. Create, rotate, capture and import
+derive it server-side from the verified non-secret provider identity in §2.
+Create and rotate requests that supply `account_label` receive `400`.
 
 Bind capture to the exact authenticated owner session that started it.
 Expire captures after 10 minutes and consume each once. For OAuth, generate
@@ -360,12 +367,15 @@ fields to the caller.
 ## 5. Agent-first Credentials page
 
 Show connection status and issues first. Each row or card shows the provider,
-account label, `valid`/`expiring`/`failed`/`revoked` badge, last use and expiry
-when known. A drawer shows recent audited activity. Use at least 15 px text,
+the server-derived account label, the `valid`/`expiring`/`failed`/`revoked`
+badge, and last use and expiry when known. A drawer shows recent audited
+activity. Use at least 15 px text,
 one column at 390 px and at most two cards per row at 1280 px.
 
 Add and Rotate offer OAuth or supervised browser sign-in where the platform
-and product permit capture. Keep manual paste collapsed as a secondary option
+and product permit capture. Display the verified Bluesky handle, GitHub login
+or Vercel project name and ID returned by the server. The forms have no
+account-label input. Keep manual paste collapsed as a secondary option
 for app passwords and API tokens such as Bluesky and Vercel. Clear sensitive
 input when submission starts, including on errors. Never persist it in
 browser storage or offer a reveal action. Expose one-click Rotate and Test
@@ -382,6 +392,7 @@ until browser capture is approved separately for each adapter.
 | Database attacker swaps ciphertext, edits binding fields, or downgrades an envelope | GCM authenticates schema version, product, credential ID, version, KEK ID, purpose, provider and kind. Reject unknown formats. | A consistent old snapshot or restored historical wrap can defeat freshness or local revocation. |
 | Compromised or prompt-injected agent seeks credentials | Capability-only broker, server-verified identity and audit for each attempt | A permitted agent can misuse a permitted capability. Narrow scopes and supervised publishing approval limit impact. |
 | UI, API or log leakage | Write-only submission, allowlisted responses, fixed error codes, redacted logs and no reveal action | Input can be observed by a compromised client or live process. |
+| A secret pasted into account display metadata | Derive labels only from verified non-secret provider identity and reject caller-supplied labels | Verified provider display identities are visible in metadata. |
 | Scheduled rotation or KEK compromise | Per-version DEK, transactional re-wrap and separate key retention | Re-wrap cannot undo prior disclosure. Replace upstream credentials after exposure. |
 | Individual credential compromise | Replace or revoke its wrap and revoke the old credential upstream | In-flight calls, backups and SQLite/WAL copies may retain old data after local revoke. |
 | Root/OS compromise or live-process memory dump | Outside scope | An attacker with live server control can read keys or invoke authorized use. |

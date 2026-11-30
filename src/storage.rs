@@ -27,6 +27,8 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
     #[error("Workspace changed. Refresh before submitting again.")]
     StaleRevision,
+    #[error("Credential store configuration is invalid")]
+    CredentialConfiguration,
 }
 pub type Result<T> = std::result::Result<T, StorageError>;
 
@@ -65,10 +67,15 @@ pub struct BusinessStore {
 }
 
 impl BusinessStore {
+    pub fn credential_database(&self) -> crate::credentials::Database {
+        crate::credentials::Database::new(self.pool.clone())
+    }
+
     pub async fn connect(url: &str) -> Result<Self> {
         let options = SqliteConnectOptions::from_str(url)?
             .create_if_missing(true)
             .foreign_keys(true)
+            .pragma("recursive_triggers", "ON")
             .journal_mode(SqliteJournalMode::Wal)
             .busy_timeout(Duration::from_secs(10));
         let pool = SqlitePoolOptions::new()
@@ -76,6 +83,10 @@ impl BusinessStore {
             .connect_with(options)
             .await?;
         sqlx::migrate!("./migrations/sqlite").run(&pool).await?;
+        crate::credentials::Database::new(pool.clone())
+            .validate_product()
+            .await
+            .map_err(|_| StorageError::CredentialConfiguration)?;
         sqlx::query("CREATE TABLE IF NOT EXISTS articles (id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT, body_markdown TEXT NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]', category TEXT, cover TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
             .execute(&pool).await?;
         sqlx::query(
@@ -109,6 +120,7 @@ impl BusinessStore {
         let options = SqliteConnectOptions::from_str(url)?
             .read_only(true)
             .foreign_keys(true)
+            .pragma("recursive_triggers", "ON")
             .busy_timeout(Duration::from_secs(10));
         let pool = SqlitePoolOptions::new()
             .max_connections(if url.contains(":memory:") { 1 } else { 4 })

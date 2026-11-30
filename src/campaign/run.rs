@@ -7,6 +7,7 @@ use super::{
     format::{ABSENCE_SOURCE, parse_timestamp},
     github, in_window, timestamp,
 };
+use crate::credentials::{Actor, Error as CredentialError, Store as CredentialStore};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -344,6 +345,9 @@ async fn execute_bluesky(
                 "The saved Bluesky intent differs from the approved post",
             ));
         }
+        if let Err(reason) = bluesky.confirm_destination(intent).await {
+            return Ok(blocked(&action.item, reason));
+        }
         intent.clone()
     } else {
         match bluesky.resolve(account, text, &action.request_key).await {
@@ -421,6 +425,32 @@ pub async fn run_campaign(
     file: &str,
     github: &GitHubReleases,
     bluesky: &Bluesky,
+) -> Result<Vec<CampaignResult>, String> {
+    run(root, file, github, bluesky, None).await
+}
+
+pub struct CampaignCredentials<'a> {
+    pub store: &'a CredentialStore,
+    pub github_id: Option<&'a str>,
+    pub bluesky_id: Option<&'a str>,
+}
+
+pub async fn run_campaign_with_credentials(
+    root: &Path,
+    file: &str,
+    credentials: CampaignCredentials<'_>,
+) -> Result<Vec<CampaignResult>, String> {
+    let github = GitHubReleases::new(reqwest::Client::builder(), None)?;
+    let bluesky = Bluesky::new(reqwest::Client::builder(), None, None, None)?;
+    run(root, file, &github, &bluesky, Some(credentials)).await
+}
+
+async fn run(
+    root: &Path,
+    file: &str,
+    github: &GitHubReleases,
+    bluesky: &Bluesky,
+    credentials: Option<CampaignCredentials<'_>>,
 ) -> Result<Vec<CampaignResult>, String> {
     let mut store = CampaignStore::open(root, file)?;
     let (actions, _, expires) = approval_batch(store.campaign())?;
@@ -510,7 +540,27 @@ pub async fn run_campaign(
                     })
             });
             if action.kind == "github" {
-                execute_release(&mut store, github, action, previously_public).await?
+                if let Some(credentials) = &credentials {
+                    let mut execution = None;
+                    let result = credentials
+                        .store
+                        .use_github(
+                            &Actor::system(),
+                            credentials.github_id.unwrap_or(""),
+                            action.account.as_deref().expect("approved GitHub account"),
+                            async |client| {
+                                execution = Some(
+                                    execute_release(&mut store, &client, action, previously_public)
+                                        .await,
+                                );
+                                audit_execution(execution.as_ref().expect("campaign result"))
+                            },
+                        )
+                        .await;
+                    credential_execution(action, result, execution)?
+                } else {
+                    execute_release(&mut store, github, action, previously_public).await?
+                }
             } else {
                 let absence = prior
                     .and_then(|record| match record.status {
@@ -524,7 +574,33 @@ pub async fn run_campaign(
                         _ => None,
                     })
                     .cloned();
-                execute_bluesky(&mut store, bluesky, action, previously_public, absence).await?
+                if let Some(credentials) = &credentials {
+                    let mut execution = None;
+                    let result = credentials
+                        .store
+                        .use_bluesky(
+                            &Actor::system(),
+                            credentials.bluesky_id.unwrap_or(""),
+                            action.account.as_deref().expect("approved Bluesky handle"),
+                            async |client| {
+                                execution = Some(
+                                    execute_bluesky(
+                                        &mut store,
+                                        &client,
+                                        action,
+                                        previously_public,
+                                        absence,
+                                    )
+                                    .await,
+                                );
+                                audit_execution(execution.as_ref().expect("campaign result"))
+                            },
+                        )
+                        .await;
+                    credential_execution(action, result, execution)?
+                } else {
+                    execute_bluesky(&mut store, bluesky, action, previously_public, absence).await?
+                }
             }
         };
         results.push(result);
@@ -535,6 +611,32 @@ pub async fn run_campaign(
         }
     }
     Ok(results)
+}
+
+fn audit_execution(result: &Result<CampaignResult, String>) -> Result<(), CredentialError> {
+    if result
+        .as_ref()
+        .is_ok_and(|result| result.status == "public")
+    {
+        Ok(())
+    } else {
+        Err(CredentialError::ProviderUnavailable)
+    }
+}
+
+fn credential_execution(
+    action: &CampaignAction,
+    audit: Result<(), CredentialError>,
+    execution: Option<Result<CampaignResult, String>>,
+) -> Result<CampaignResult, String> {
+    match (audit, execution) {
+        (Err(CredentialError::Database | CredentialError::Random), _) => {
+            Err("Could not record credential use".into())
+        }
+        (_, Some(execution)) => execution,
+        (Err(error), None) => Ok(blocked(&action.item, error.to_string())),
+        (Ok(()), None) => unreachable!("credential operation must execute"),
+    }
 }
 
 fn dependency_public(actions: &[CampaignAction], records: &[&ActionRecord], after: &str) -> bool {

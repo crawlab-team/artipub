@@ -43,6 +43,7 @@ use tokio_rustls::{
 const FILE: &str = "campaign.md";
 const HANDLE: &str = "test.example";
 const DID: &str = "did:plc:abcdefghijklmnopqrstuvwx";
+const OTHER_DID: &str = "did:plc:zyxwvutsrqponmlkjihgfedc";
 const PASSWORD: &str = "fake-app-pass-word";
 const JWT: &str = "mock-secret-jwt";
 const TOKEN: &str = "mock-github-token";
@@ -296,6 +297,7 @@ fn post(text: &str, key: &str) -> Value {
 struct Bsky {
     public: bool,
     different_author: bool,
+    wrong_session_did: bool,
     record: Option<Value>,
     lookup_error: Option<(u16, &'static str)>,
     create_error: Option<(u16, Value)>,
@@ -328,12 +330,18 @@ impl Bsky {
             }
             "/xrpc/com.atproto.server.createSession" => {
                 assert_eq!(call.method, Method::POST);
+                assert_eq!(call.host, "pds.test");
                 assert_eq!(call.auth(), None);
                 assert_eq!(
                     call.json(),
                     json!({"identifier": HANDLE, "password": PASSWORD})
                 );
-                response(200, json!({"did": DID, "handle": HANDLE, "accessJwt": JWT}))
+                let did = if self.wrong_session_did {
+                    OTHER_DID
+                } else {
+                    DID
+                };
+                response(200, json!({"did": did, "handle": HANDLE, "accessJwt": JWT}))
             }
             "/xrpc/com.atproto.repo.getRecord" => {
                 assert_eq!(call.method, Method::GET);
@@ -446,6 +454,32 @@ async fn bsky_mock(state: Bsky) -> (Mock, Arc<Mutex<Bsky>>) {
         Mock::new(move |call| server_state.lock().unwrap().handle(call)).await,
         state,
     )
+}
+
+#[tokio::test]
+async fn bluesky_live_credential_verification_resolves_account_and_checks_session_did() {
+    let (mock, state) = bsky_mock(Bsky::default()).await;
+    let bluesky = mock.bluesky();
+    assert_eq!(bluesky.verify_credential().await.unwrap(), HANDLE);
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .map(|call| call.host.as_str())
+            .collect::<Vec<_>>(),
+        ["public.api.bsky.app", "plc.directory", "pds.test"]
+    );
+    state.lock().unwrap().wrong_session_did = true;
+    assert_eq!(
+        bluesky.verify_credential().await,
+        Err(kirzner::credentials::Error::ProviderAuthentication)
+    );
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .filter(|call| call.path.ends_with(".createSession"))
+            .count(),
+        2
+    );
 }
 
 fn assert_awk_fences(workspace: &Workspace) {
@@ -667,7 +701,7 @@ fn unknown(workspace: &Workspace, key: &str, pds: &str) -> ActionRecord {
 async fn verified_absence_reuses_the_saved_key_for_adoption_and_create() {
     for late in [true, false] {
         let workspace = Workspace::approved(&bluesky_plan("example post"));
-        let original = unknown(&workspace, SAVED_KEY, "https://saved.test");
+        let original = unknown(&workspace, SAVED_KEY, "https://pds.test");
         workspace.append(original.clone());
         let before = workspace.text();
         let (mock, state) = bsky_mock(Bsky {
@@ -690,7 +724,7 @@ async fn verified_absence_reuses_the_saved_key_for_adoption_and_create() {
             panic!("Missing saved identity")
         };
         assert_eq!(intent.collection.as_deref(), Some(COLLECTION));
-        assert_eq!(intent.pds, "https://saved.test");
+        assert_eq!(intent.pds, "https://pds.test");
         assert_eq!(intent.rkey, SAVED_KEY);
         let untouched = workspace.text();
         assert!(
@@ -704,7 +738,7 @@ async fn verified_absence_reuses_the_saved_key_for_adoption_and_create() {
         }
         assert_eq!(mock.run(&workspace).await[0].status, "public");
         let calls = mock.calls();
-        assert!(!calls.iter().any(|call| call.path.ends_with(".getProfile")));
+        assert!(calls.iter().any(|call| call.path.ends_with(".getProfile")));
         let create = calls
             .iter()
             .find(|call| call.path.ends_with(".createRecord"));
@@ -712,14 +746,14 @@ async fn verified_absence_reuses_the_saved_key_for_adoption_and_create() {
             assert!(create.is_none());
         } else {
             let create = create.unwrap();
-            assert_eq!(create.host, "saved.test");
+            assert_eq!(create.host, "pds.test");
             assert_eq!(create.json()["rkey"], SAVED_KEY);
         }
         assert!(
             calls
                 .iter()
                 .filter(|call| call.path.ends_with(".getRecord"))
-                .all(|call| call.host == "saved.test" && call.param("rkey") == SAVED_KEY)
+                .all(|call| call.host == "pds.test" && call.param("rkey") == SAVED_KEY)
         );
         assert_eq!(workspace.records()[0].status, Some(RecordStatus::Unknown));
         assert_awk_fences(&workspace);
@@ -730,7 +764,7 @@ async fn verified_absence_reuses_the_saved_key_for_adoption_and_create() {
 async fn verified_absence_accepts_saved_tid_starting_with_a() {
     let workspace = Workspace::approved(&bluesky_plan("example post"));
     let tid = "a222222222222";
-    workspace.append(unknown(&workspace, tid, "https://saved.test"));
+    workspace.append(unknown(&workspace, tid, "https://pds.test"));
     let (mock, _) = bsky_mock(Bsky {
         public: true,
         ..Bsky::default()
@@ -747,6 +781,42 @@ async fn verified_absence_accepts_saved_tid_starting_with_a() {
         .find(|call| call.path.ends_with(".createRecord"))
         .expect("saved TID should be published");
     assert_eq!(create.json()["rkey"], tid);
+}
+
+#[tokio::test]
+async fn verified_absence_blocks_a_changed_did_or_pds_before_login() {
+    for (pds, did) in [("https://saved.test", DID), ("https://pds.test", OTHER_DID)] {
+        let workspace = Workspace::approved(&bluesky_plan("example post"));
+        let mut absent = unknown(&workspace, SAVED_KEY, pds);
+        let Some(Intent::Bluesky(intent)) = &mut absent.intent else {
+            panic!("expected a Bluesky intent");
+        };
+        intent.did = did.into();
+        intent.collection = Some(COLLECTION.into());
+        absent.status = Some(RecordStatus::Absent);
+        absent.source = Some("bluesky_pds_get_record".into());
+        absent.observed_at = Some("2026-11-28T12:01:00Z".into());
+        workspace.append(absent);
+        let (mock, _) = bsky_mock(Bsky::default()).await;
+        let before = workspace.text();
+        let result = mock.run(&workspace).await;
+        assert_eq!(result[0].status, "blocked");
+        assert!(
+            result[0]
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("saved Bluesky DID or PDS")
+        );
+        assert_eq!(workspace.text(), before);
+        assert_eq!(
+            mock.calls()
+                .iter()
+                .map(|call| call.host.as_str())
+                .collect::<Vec<_>>(),
+            ["public.api.bsky.app", "plc.directory"]
+        );
+    }
 }
 
 #[tokio::test]
@@ -798,7 +868,7 @@ async fn reconcile_refusals_preserve_the_file_and_legacy_keys_are_readable() {
     assert_eq!(mock.run(&workspace).await[0].status, "public");
 
     let retry = Workspace::approved(&bluesky_plan("example post"));
-    retry.append(unknown(&retry, &legacy, "https://saved.test"));
+    retry.append(unknown(&retry, &legacy, "https://pds.test"));
     state.lock().unwrap().record = None;
     reconcile_absent(&retry.0, FILE, "d1", &mock.bluesky())
         .await
@@ -833,7 +903,7 @@ async fn assert_refuses(mock: &Mock, workspace: &Workspace) {
 #[tokio::test]
 async fn a_late_conflict_holds_an_absent_key_and_an_amended_item() {
     let workspace = Workspace::approved(&bluesky_plan("example post"));
-    workspace.append(unknown(&workspace, SAVED_KEY, "https://saved.test"));
+    workspace.append(unknown(&workspace, SAVED_KEY, "https://pds.test"));
     let (mock, state) = bsky_mock(Bsky::default()).await;
     reconcile_absent(&workspace.0, FILE, "d1", &mock.bluesky())
         .await

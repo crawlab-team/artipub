@@ -1,4 +1,5 @@
 pub mod campaign;
+pub mod credentials;
 pub mod handoffs;
 pub mod http;
 pub mod marketing;

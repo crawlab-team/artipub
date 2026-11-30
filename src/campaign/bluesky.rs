@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
+use zeroize::{Zeroize, Zeroizing};
 
 const PUBLIC_API: &str = "https://public.api.bsky.app";
 const HEALTH: &str = "https://brittlegill.us-west.host.bsky.network/xrpc/_health";
@@ -181,6 +182,12 @@ pub struct Bluesky {
     password: Option<String>,
 }
 
+impl Drop for Bluesky {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
 impl Bluesky {
     pub fn new(
         builder: ClientBuilder,
@@ -205,14 +212,7 @@ impl Bluesky {
     }
 
     pub fn from_env() -> Result<Self, String> {
-        let proxy = std::env::var("HTTPS_PROXY")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                std::env::var("https_proxy")
-                    .ok()
-                    .filter(|value| !value.is_empty())
-            });
+        let proxy = Self::proxy_env();
         let handle = std::env::var("BLUESKY_HANDLE").ok();
         Self::new(
             Client::builder(),
@@ -220,6 +220,69 @@ impl Bluesky {
             handle.as_deref(),
             std::env::var("BLUESKY_APP_PASSWORD").ok(),
         )
+    }
+
+    fn proxy_env() -> Option<String> {
+        std::env::var("HTTPS_PROXY")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                std::env::var("https_proxy")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+            })
+    }
+
+    pub(crate) fn stored(handle: &str, password: &str) -> Result<Self, crate::credentials::Error> {
+        use crate::credentials::Error;
+        let proxy = Self::proxy_env();
+        if let Some(proxy) = &proxy {
+            let url = Url::parse(proxy).map_err(|_| Error::ProviderUnavailable)?;
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err(Error::ProviderUnavailable);
+            }
+        }
+        Self::new(
+            Client::builder(),
+            proxy.as_deref(),
+            Some(handle),
+            Some(password.to_owned()),
+        )
+        .map_err(|_| Error::ProviderUnavailable)
+    }
+
+    /// Authenticate the configured account and return its verified handle.
+    pub async fn verify_credential(&self) -> Result<String, crate::credentials::Error> {
+        use crate::credentials::Error;
+        let handle = self
+            .handle
+            .as_deref()
+            .ok_or(Error::ProviderAuthentication)?;
+        let password = self
+            .password
+            .as_deref()
+            .filter(|password| !password.is_empty())
+            .ok_or(Error::ProviderAuthentication)?;
+        let (identity, pds) = self
+            .resolve_account(handle)
+            .await
+            .map_err(|_| Error::ProviderUnavailable)?;
+        self.login(&identity.handle, &identity.did, &pds, password)
+            .await
+            .map(Zeroizing::new)
+            .map(|_| identity.handle)
+            .map_err(|error| match error {
+                ApiError::Status(_, name) if name == "ExpiredToken" => Error::ProviderExpired,
+                ApiError::Status(status, _)
+                | ApiError::Json(status)
+                | ApiError::Body(status, _)
+                    if matches!(status.as_u16(), 400 | 401 | 403) =>
+                {
+                    Error::ProviderAuthentication
+                }
+                ApiError::Invalid(_) => Error::ProviderAuthentication,
+                _ => Error::ProviderUnavailable,
+            })
     }
 
     pub async fn health(&self, url: Option<&str>) -> Result<u16, String> {
@@ -267,6 +330,28 @@ impl Bluesky {
         text: &str,
         request_key: &str,
     ) -> Result<BlueskyIntent, String> {
+        let (identity, pds) = self.resolve_account(account).await?;
+        Ok(BlueskyIntent {
+            account: identity.handle,
+            did: identity.did,
+            pds,
+            rkey: record_key(request_key),
+            text: text.into(),
+            collection: Some(BlueskyIntent::COLLECTION.into()),
+        })
+    }
+
+    pub(super) async fn confirm_destination(&self, intent: &BlueskyIntent) -> Result<(), String> {
+        let (identity, pds) = self.resolve_account(&intent.account).await?;
+        if identity.did != intent.did || pds != intent.pds {
+            return Err(
+                "The saved Bluesky DID or PDS differs from the freshly resolved account".into(),
+            );
+        }
+        Ok(())
+    }
+
+    async fn resolve_account(&self, account: &str) -> Result<(Identity, String), String> {
         let (_, profile): (_, Identity) = self
             .read(self.query(
                 PUBLIC_API,
@@ -278,7 +363,7 @@ impl Bluesky {
         if profile.handle != account || !BlueskyIntent::valid_did(&profile.did) {
             return Err("Bluesky profile did not confirm the approved handle and DID".into());
         }
-        let did = profile.did;
+        let did = profile.did.as_str();
         let document_url = match did.strip_prefix("did:web:") {
             Some(host) => format!("https://{host}/.well-known/did.json"),
             None => format!("https://plc.directory/{did}"),
@@ -312,14 +397,7 @@ impl Bluesky {
             Some(_) => return Err("Bluesky DID document advertises an invalid PDS".into()),
             None => "https://bsky.social".into(),
         };
-        Ok(BlueskyIntent {
-            account: account.into(),
-            did,
-            pds,
-            rkey: record_key(request_key),
-            text: text.into(),
-            collection: Some(BlueskyIntent::COLLECTION.into()),
-        })
+        Ok((profile, pds))
     }
 
     pub(super) async fn session(&self, intent: &BlueskyIntent) -> Result<String, String> {
@@ -333,19 +411,30 @@ impl Bluesky {
                 "Set BLUESKY_HANDLE and BLUESKY_APP_PASSWORD for the approved handle".into(),
             );
         };
+        self.login(&intent.account, &intent.did, &intent.pds, password)
+            .await
+            .map_err(|error| self.diagnostic(&error, "session"))
+    }
+
+    async fn login(
+        &self,
+        account: &str,
+        did: &str,
+        pds: &str,
+        password: &str,
+    ) -> Result<String, ApiError> {
         let (status, session): (_, Session) = self
             .read(
                 self.client
-                    .post(self.xrpc(&intent.pds, "com.atproto.server.createSession"))
-                    .json(&json!({ "identifier": intent.account, "password": password })),
+                    .post(self.xrpc(pds, "com.atproto.server.createSession"))
+                    .json(&json!({ "identifier": account, "password": password })),
             )
-            .await
-            .map_err(|error| self.diagnostic(&error, "session"))?;
-        if session.identity.did != intent.did
-            || session.identity.handle != intent.account
+            .await?;
+        if session.identity.did != did
+            || session.identity.handle != account
             || session.access_jwt.is_empty()
         {
-            return Err(self.diagnostic(&ApiError::Invalid(status), "session"));
+            return Err(ApiError::Invalid(status));
         }
         Ok(session.access_jwt)
     }

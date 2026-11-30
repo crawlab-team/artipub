@@ -16,12 +16,17 @@ pub use format::{
     parse_campaign,
 };
 pub use github::GitHubReleases;
-pub use run::{CampaignResult, reconcile_absent, run_campaign};
+pub use run::{
+    CampaignCredentials, CampaignResult, reconcile_absent, run_campaign,
+    run_campaign_with_credentials,
+};
 pub use workspace::{
     CampaignStore, campaign_approve, campaign_plan, campaign_status, read_campaign, with_campaign,
 };
 
-fn provider_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+pub(crate) use approval::bluesky_handle as valid_bluesky_handle;
+
+pub(crate) fn provider_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     builder
         .no_proxy()
         .https_only(true)
@@ -31,12 +36,15 @@ fn provider_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
 }
 
 #[derive(Debug)]
-enum BodyError {
+pub(crate) enum BodyError {
     Request(reqwest::Error),
     TooLarge,
 }
 
-async fn bounded_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, BodyError> {
+pub(crate) async fn bounded_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, BodyError> {
     if response
         .content_length()
         .is_some_and(|size| size > limit as u64)
