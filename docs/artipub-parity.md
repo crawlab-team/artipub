@@ -1,4 +1,4 @@
-Current status: UI 6/6 on main (live redeploy & side-by-side screenshots pending), live at f3ad0d78, backend 20/22 (31 dropped on purpose)
+Current status: UI 6/6 live at 39fde05b (CI run 46376357014), backend 20/22 (31 dropped on purpose); pending owner screenshot acceptance and legacy/artipub retirement
 
 # ArtiPub parity checklist
 
@@ -13,7 +13,7 @@ Each row counts once. Active items are the `done` and `planned` rows. A
 was reported. The Handoffs row credits only the existing panel. A supervised
 platform row credits its Rust bundle and operator contract. Browser publishing
 screens and live screenshot acceptance have their own requirements below.
-Live side-by-side verification remains pending after the UI PR 3 redeploy.
+The screenshots below record the live deployment and synthetic populated CI walkthroughs. Owner screenshot acceptance and legacy retirement remain pending.
 
 ## Definition of Done
 
@@ -132,9 +132,20 @@ behavior. See [validation](validation.md).
 | --- | --- | --- | --- | --- |
 | DATA-01 | SQLite workspace and append-only draft history | Classic `backend/src/models/`, `backend/src/exec.ts`; v2 in-memory publishing task map in `src/lib/ai-publishing-service.ts`. | done | [SQLite workspace](architecture.md#storage) stores versioned attempts and [append-only lifecycle evidence](supervised-publishing.md#storage-and-interfaces). A new proposal version leaves prior decisions and evidence intact. |
 | DATA-02 | Deterministic publication bundles | Classic `backend/src/models/article.ts`, `backend/src/lib/ArticlePublisher.ts`, platform spiders. | done | [Bundle builder](../src/publish/bundle.rs) emits `manifest.json`, `article.md`, assets when present and `checklist.md`, with `article.html` for WeChat OA and `supervised-draft.json` for supervised targets. |
-| DATA-03 | Tailnet-only serving process and daily SQLite backup | Classic `Dockerfile`, `docker-compose.yaml`, `nginx/`; v2 Next.js startup in `README.md`. | done | Infra reported the single Rust serving process on `hp-code-2:4317`, with separate static frontend assets, loopback behind Tailscale Serve, and an active daily SQLite backup timer with an integrity-checked initial snapshot. The reported deployment used [CI run 46357340010](https://github.com/onsager-ai/kirzner/actions/runs/46357340010) at `f3ad0d7`, the pre-parity frontend. |
+| DATA-03 | Tailnet-only serving process and daily SQLite backup | Classic `Dockerfile`, `docker-compose.yaml`, `nginx/`; v2 Next.js startup in `README.md`. | done | Infra reported the single Rust serving process on `hp-code-2:4317`, with separate static frontend assets, loopback behind Tailscale Serve, and an active daily SQLite backup timer with an integrity-checked initial snapshot. The verified deployment used [CI run 46376357014](https://github.com/onsager-ai/kirzner/actions/runs/46376357014) at `39fde05b`; all six post-deploy checks passed. |
 | DATA-04 | SQLite `articles` table for browser-authored articles | Classic `backend/src/models/article.ts`. | done | [#227]. Persistent browser-authored article CRUD distinct from imported Markdown artifacts. |
 | DATA-05 | Classic MongoDB/Express, Nginx/Compose and extension cookie store, plus the separate v2 Next.js runtime | `backend/src/models/`, `backend/src/server.ts`, `nginx/`, `docker-compose.yaml`, `extensions/`, `next.config.ts`. | dropped | Kirzner keeps one Rust crate with embedded SQLite and one frontend. The operator owns browser session state. |
+
+## Live verification screenshots (39fde05b)
+
+- [Live articles view](verification/live-hp-code-2-articles-39fde05b.png): captured directly from the live tailnet deployment at `hp-code-2:4317`, using an empty SQLite database; 0 console errors.
+- Synthetic populated article-to-draft walkthrough screenshots from exact deployed commit `39fde05b` ([CI run 46376357014](https://github.com/onsager-ai/kirzner/actions/runs/46376357014)):
+  - [Editor, 1280px light](verification/ci-39fde05b-editor-1280-light.png)
+  - [Publishing, 1280px light](verification/ci-39fde05b-publishing-1280-light.png)
+  - [Platforms, 1280px light](verification/ci-39fde05b-platforms-1280-light.png)
+  - [Editor, 1280px dark](verification/ci-39fde05b-editor-1280-dark.png)
+
+The two historical screenshot URLs embedded in `origin/legacy/artipub:README.md` (`8708b705-...` and `f50d7f25-...`) returned HTTP 404 after repository transfer. Therefore, no archived screenshot comparison is claimed. Parity was checked directly against `origin/legacy/artipub` at `c67d6006`, including `src/components/article-editor.tsx`, `publishing-dashboard.tsx`, `layout/*`, `frontend/src/pages/ArticleList`, and `PlatformList`. Owner acceptance of the screenshots remains pending.
 
 ## Retire `legacy/artipub` after parity
 
