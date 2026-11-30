@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 function safeLink(target: string) {
   try {
     const url = new URL(target, window.location.href)
-    return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? url.href : undefined
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : undefined
   } catch {
     return undefined
   }
