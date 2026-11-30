@@ -146,6 +146,13 @@ fn authorized_draft_attempt(
             "Attempt, proposal version, and package digest do not match".into(),
         ));
     }
+    let package = attempt.publish_package.as_ref().expect("validated package");
+    if !crate::publish::platforms::supports_supervised_draft(&package.platform) {
+        return Err(BusinessError::Invalid(format!(
+            "Platform {:?} does not support supervised drafts",
+            package.platform
+        )));
+    }
     let experiment_id = attempt
         .experiment_id
         .as_deref()

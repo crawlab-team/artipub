@@ -418,6 +418,7 @@ async fn package_reads_follow_committed_digest_and_failed_requests_stay_hidden()
     )
     .await;
     assert_eq!(first.0, StatusCode::OK);
+    let experiment_id = first.1["experiment_id"].as_str().unwrap().to_owned();
     let first_package = &first.1["packages"][0];
     let (_, updated) = send(
         &app,
@@ -490,6 +491,93 @@ async fn package_reads_follow_committed_digest_and_failed_requests_stay_hidden()
         repackaged["packages"][0]["attempt_id"]
     );
     assert_eq!(fetched["package_digest"], first_package["package_digest"]);
+    assert_ne!(fetched["attempt_id"], first_package["attempt_id"]);
+    let action = kirzner::publish::record(
+        &store,
+        &experiment_id,
+        1,
+        first_package["package_digest"].as_str().unwrap(),
+        "https://example.com/article",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        action.publish_attempt_id.as_deref(),
+        fetched["attempt_id"].as_str()
+    );
+    let publication_status = send(
+        &app,
+        "GET",
+        &format!(
+            "/api/publish/status?attempt={}",
+            fetched["attempt_id"].as_str().unwrap()
+        ),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        publication_status.1["items"][0]["state"],
+        "confirmed_public"
+    );
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn manual_only_platforms_reject_supervised_draft_history() {
+    let (app, directory, store) = setup().await;
+    let (_, article) = send(
+        &app,
+        "POST",
+        "/api/articles",
+        Some(json!({"title":"Manual","body_markdown":"Body"})),
+        None,
+    )
+    .await;
+    let id = article["id"].as_str().unwrap();
+    let (status, packaged) = send(
+        &app,
+        "POST",
+        &format!("/api/articles/{id}/package"),
+        Some(json!({"platforms":["v2ex","generic"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for package in packaged["packages"].as_array().unwrap() {
+        let attempt_id = package["attempt_id"].as_str().unwrap();
+        let digest = package["package_digest"].as_str().unwrap();
+        let revision = packaged["workspace_revision"].as_i64().unwrap();
+        for command in ["prepare_draft", "unknown_draft"] {
+            let (status, _) = send(
+                &app,
+                "POST",
+                "/api/workspace",
+                Some(json!({
+                    "expected_revision": revision,
+                    "command": {"type":command, "attempt_id":attempt_id, "version":1,
+                        "package_digest":digest, "evidence_kind":"synthetic",
+                        "overwrite_check":"empty", "evidence":"Synthetic evidence",
+                        "reason":"Synthetic unknown outcome"}
+                })),
+                None,
+            )
+            .await;
+            assert!(status.is_client_error(), "{command} unexpectedly succeeded");
+        }
+        let status = send(
+            &app,
+            "GET",
+            &format!("/api/publish/status?attempt={attempt_id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status.0, StatusCode::OK);
+        assert_eq!(status.1["items"][0]["event_count"], 0);
+        assert_eq!(status.1["items"][0]["state"], "packaged");
+    }
     store.close().await;
     std::fs::remove_dir_all(directory).unwrap();
 }
