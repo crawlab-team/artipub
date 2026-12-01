@@ -1,5 +1,19 @@
 import { readFile } from 'node:fs/promises'
-import { chromium } from '../frontend/node_modules/playwright-core/index.mjs'
+
+let chromium
+try {
+  if (process.env.KIRZNER_PLAYWRIGHT_CORE_PATH) {
+    ;({ chromium } = await import(process.env.KIRZNER_PLAYWRIGHT_CORE_PATH))
+  } else {
+    try {
+      ;({ chromium } = await import('playwright-core'))
+    } catch {
+      ;({ chromium } = await import('../frontend/node_modules/playwright-core/index.mjs'))
+    }
+  }
+} catch (error) {
+  throw new Error('Could not load playwright-core. Install frontend dependencies with `npm --prefix frontend ci`, or set KIRZNER_PLAYWRIGHT_CORE_PATH to its entry module.', { cause: error })
+}
 
 const adapters = {
   juejin: {

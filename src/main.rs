@@ -48,6 +48,8 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --account <id> [--file <storage-state.json>]\n  \
     kirzner browser prefill --platform <juejin|zhihu|xiaohongshu|wechat_oa> \
     --credential <id> --post <draft.json> [--approval-hash <sha256>]\n  \
+    kirzner browser prefill --campaign <slug> --post <post-slug> \
+    --channel <platform> --credential <id> [--allow-draft] [--allow-held] \\n+    [--approval-hash <sha256>]\n  \
     kirzner publish x --credential <id> --post <publication.json> [--approval-hash <sha256>]\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
@@ -751,14 +753,101 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
 async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     use io::Write;
 
+    let allow_draft = args.iter().any(|arg| arg == "--allow-draft");
+    let allow_held = args.iter().any(|arg| arg == "--allow-held");
+    let args: Vec<_> = args
+        .iter()
+        .filter(|arg| arg != "--allow-draft" && arg != "--allow-held")
+        .cloned()
+        .collect();
     let flags = flags_optional(
-        args,
-        &["--platform", "--credential", "--post"],
-        &["--approval-hash"],
+        &args,
+        &["--credential"],
+        &[
+            "--platform",
+            "--channel",
+            "--campaign",
+            "--post",
+            "--approval-hash",
+            "--title",
+            "--body",
+            "--image",
+        ],
     )?;
-    let provider = browser_runner::platform(text(flags["--platform"])?)?;
+    let staged = flags.contains_key("--campaign");
+    if staged != flags.contains_key("--channel")
+        || staged && flags.contains_key("--platform")
+        || !staged && !flags.contains_key("--platform")
+    {
+        return Err(usage().into());
+    }
+    let provider = browser_runner::platform(text(if staged {
+        flags["--channel"]
+    } else {
+        flags["--platform"]
+    })?)?;
     let credential_id = text(flags["--credential"])?;
-    let post_path = Path::new(flags["--post"]);
+    let mut temp = TempDraft::empty();
+    let post_path = if staged {
+        if !flags.contains_key("--post") {
+            return Err(usage().into());
+        }
+        let business = open_business_store(data).await?;
+        let item = business
+            .campaign_store()
+            .browser_prefill_item(
+                text(flags["--campaign"])?,
+                text(flags["--post"])?,
+                text(flags["--channel"])?,
+                data,
+            )
+            .await?;
+        kirzner::campaigns_track::validate_browser_prefill(
+            &item.status,
+            &item.notes,
+            allow_draft,
+            allow_held,
+        )?;
+        for asset in &item.assets {
+            if !Path::new(asset).is_file() {
+                return Err(format!("Campaign asset is missing: {asset}").into());
+            }
+        }
+        temp = TempDraft::write(
+            &serde_json::json!({"title":item.title,"body":item.body,"tags":item.tags,"images":item.assets}),
+        )?;
+        temp.path.as_path()
+    } else {
+        if flags.contains_key("--title")
+            || flags.contains_key("--body")
+            || flags.contains_key("--image")
+        {
+            if flags.contains_key("--post")
+                || !flags.contains_key("--title")
+                || !flags.contains_key("--body")
+            {
+                return Err(usage().into());
+            }
+            let images: Vec<_> = if let Some(value) = flags.get("--image") {
+                text(value)?
+                    .split(',')
+                    .map(|path| {
+                        Path::new(path)
+                            .canonicalize()
+                            .map(|path| path.display().to_string())
+                    })
+                    .collect::<io::Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
+            temp = TempDraft::write(
+                &serde_json::json!({"title":text(flags["--title"])?,"body":text(flags["--body"])?,"images":images}),
+            )?;
+            temp.path.as_path()
+        } else {
+            Path::new(flags.get("--post").ok_or_else(usage)?)
+        }
+    };
     let Some(approved) = flags.get("--approval-hash") else {
         let draft = browser_runner::Draft::read(post_path)?;
         let base = post_path
@@ -783,7 +872,7 @@ async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::
         post_path,
         approval_hash: text(approved)?,
     };
-    browser_runner::Runner::default()
+    browser_runner::Runner::configured()?
         .run(&store, &credentials::Actor::system(), request, |receipt| {
             let mut out = io::stdout().lock();
             serde_json::to_writer(&mut out, receipt)?;
@@ -792,6 +881,45 @@ async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::
         })
         .await?;
     Ok(())
+}
+
+struct TempDraft {
+    path: PathBuf,
+}
+impl TempDraft {
+    fn empty() -> Self {
+        Self {
+            path: PathBuf::new(),
+        }
+    }
+    fn write(value: &serde_json::Value) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "kirzner-prefill-{}-{nonce}.json",
+            std::process::id()
+        ));
+        let bytes = serde_json::to_vec(value)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?
+            .write_all(&bytes)?;
+        Ok(Self { path })
+    }
+}
+impl Drop for TempDraft {
+    fn drop(&mut self) {
+        if !self.path.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 async fn linkedin_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {

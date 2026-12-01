@@ -167,6 +167,58 @@ pub struct CampaignStore {
     pool: SqlitePool,
 }
 
+#[derive(Debug)]
+pub struct BrowserPrefillItem {
+    pub title: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub assets: Vec<String>,
+    pub status: String,
+    pub notes: String,
+}
+
+pub fn validate_browser_prefill(
+    status: &str,
+    notes: &str,
+    allow_draft: bool,
+    allow_held: bool,
+) -> Result<()> {
+    if status == "posted" {
+        return Err(Error::invalid("Refusing to prefill a posted campaign item"));
+    }
+    if status == "draft" && !allow_draft {
+        return Err(Error::invalid(
+            "Campaign item is draft; pass --allow-draft to prefill it",
+        ));
+    }
+    let held = notes
+        .to_ascii_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "hold" | "held"));
+    if held && !allow_held {
+        return Err(Error::invalid(
+            "Campaign item notes indicate a hold; pass --allow-held to prefill it",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod browser_prefill_tests {
+    use super::*;
+    #[test]
+    fn refuses_posted_draft_and_held_items_unless_allowed() {
+        assert!(validate_browser_prefill("posted", "", true, true).is_err());
+        assert!(validate_browser_prefill("draft", "", false, false).is_err());
+        assert!(
+            validate_browser_prefill("approved", "operator hold: legal review", false, false)
+                .is_err()
+        );
+        assert!(validate_browser_prefill("draft", "", true, false).is_ok());
+        assert!(validate_browser_prefill("approved", "on hold", false, true).is_ok());
+    }
+}
+
 impl CampaignStore {
     pub(crate) fn new(pool: SqlitePool) -> Self {
         Self { pool }
@@ -369,6 +421,40 @@ impl CampaignStore {
         let detail = Self::read_detail(&mut tx, id).await?;
         tx.commit().await?;
         Ok(detail)
+    }
+
+    pub async fn browser_prefill_item(
+        &self,
+        campaign_slug: &str,
+        post_slug: &str,
+        channel: &str,
+        data_dir: &Path,
+    ) -> Result<BrowserPrefillItem> {
+        let campaign_id =
+            sqlx::query_scalar::<_, String>("SELECT id FROM campaigns WHERE slug = ?")
+                .bind(campaign_slug)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(Error::NotFound)?;
+        let row = sqlx::query_as::<_, (String, String, String, String, String, String)>(
+            "SELECT post.title, item.copy_text, item.tags_json, item.assets_json, item.status, item.notes
+             FROM campaign_channel_items item
+             JOIN campaign_posts post ON post.campaign_id = item.campaign_id AND post.id = item.post_id
+             WHERE item.campaign_id = ? AND post.slug = ? AND item.channel = ?")
+            .bind(campaign_id).bind(post_slug).bind(channel).fetch_optional(&self.pool).await?.ok_or(Error::NotFound)?;
+        let (title, body, tags, assets, status, notes) = row;
+        let assets: Vec<Asset> = serde_json::from_str(&assets)?;
+        Ok(BrowserPrefillItem {
+            title,
+            body,
+            tags: serde_json::from_str(&tags)?,
+            assets: assets
+                .into_iter()
+                .map(|asset| data_dir.join(asset.stored_path).display().to_string())
+                .collect(),
+            status,
+            notes,
+        })
     }
 
     async fn read_detail(tx: &mut Transaction<'_, Sqlite>, id: &str) -> Result<CampaignDetail> {

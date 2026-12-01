@@ -117,6 +117,7 @@ function CampaignView({ id }: { id: string }) {
             <span className="badge" data-tone={tones[item.status]}>{statuses[item.status]}</span>
             <div className="inline">
               {item.mode !== 'auto' && <Button variant="outline" onClick={() => { change.reset(); setPackChannel(item.channel) }}>Handoff Pack</Button>}
+              {(['zhihu', 'juejin', 'xiaohongshu', 'wechat_oa'] as string[]).includes(item.channel) && <PrefillCommand campaign={campaign.slug} post={post.slug} channel={item.channel}/>}
               {postedUrl && <a href={postedUrl} target="_blank" rel="noopener noreferrer">Open live</a>}
               {publicationAction(item)}
             </div>
@@ -126,6 +127,19 @@ function CampaignView({ id }: { id: string }) {
     </section>
     {pack && <HandoffPack campaign={id} item={pack} close={() => setPackChannel(undefined)}
       action={publicationAction(pack)} error={change.error?.message}/>}
+  </>
+}
+
+function PrefillCommand({ campaign, post, channel }: { campaign: string; post: string; channel: string }) {
+  const [feedback, setFeedback] = useState('')
+  const command = `kirzner browser prefill --campaign ${campaign} --post ${post} --channel ${channel}`
+  return <>
+    <Button variant="outline" onClick={async () => {
+      try { await navigator.clipboard.writeText(command); setFeedback('Prefill command copied.') }
+      catch { setFeedback('Clipboard unavailable. Select and copy the command.') }
+    }}>Copy Prefill Command</Button>
+    {feedback && <span className="muted" role="status">{feedback}</span>}
+    <code>{command}</code>
   </>
 }
 

@@ -34,15 +34,94 @@ pub enum Error {
     RuntimeFiles,
     #[error("Visible browser runner failed")]
     RunnerFailed,
+    #[error(
+        "Browser prefill script was not found. Set KIRZNER_BROWSER_PREFILL_SCRIPT or place scripts/browser-prefill.mjs beside the executable or in the current directory. Checked: {0}"
+    )]
+    ScriptMissing(String),
     #[error("Browser run interrupted")]
     Interrupted,
     #[error(transparent)]
     Credential(#[from] credentials::Error),
 }
 
+pub fn script_path() -> Result<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    resolve_script_path(
+        std::env::var_os("KIRZNER_BROWSER_PREFILL_SCRIPT").map(Into::into),
+        exe.as_deref(),
+        &cwd,
+    )
+}
+
+fn resolve_script_path(
+    env: Option<std::path::PathBuf>,
+    exe: Option<&std::path::Path>,
+    cwd: &std::path::Path,
+) -> Result<std::path::PathBuf> {
+    let mut checked = Vec::new();
+    if let Some(path) = env {
+        checked.push(path);
+    }
+    if let Some(parent) = exe.and_then(std::path::Path::parent) {
+        checked.push(parent.join("scripts/browser-prefill.mjs"));
+        if parent.file_name().is_some_and(|name| name == "bin") {
+            if let Some(grandparent) = parent.parent() {
+                checked.push(grandparent.join("scripts/browser-prefill.mjs"));
+            }
+        }
+    }
+    checked.push(cwd.join("scripts/browser-prefill.mjs"));
+    checked
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .ok_or_else(|| {
+            Error::ScriptMissing(
+                checked
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        })
+}
+
+#[cfg(test)]
+mod script_path_tests {
+    use super::*;
+    #[test]
+    fn script_resolution_prefers_env_then_executable_then_cwd() {
+        let root = std::env::temp_dir().join(format!("kirzner-script-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let env = root.join("env.mjs");
+        let exe_dir = root.join("bin");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let exe_script = exe_dir.join("scripts/browser-prefill.mjs");
+        std::fs::create_dir_all(exe_script.parent().unwrap()).unwrap();
+        std::fs::write(&exe_script, "").unwrap();
+        let cwd_script = cwd.join("scripts/browser-prefill.mjs");
+        std::fs::create_dir_all(cwd_script.parent().unwrap()).unwrap();
+        std::fs::write(&cwd_script, "").unwrap();
+        std::fs::write(&env, "").unwrap();
+        assert_eq!(
+            resolve_script_path(Some(env.clone()), Some(&exe_dir.join("kirzner")), &cwd).unwrap(),
+            env
+        );
+        assert_eq!(
+            resolve_script_path(None, Some(&exe_dir.join("kirzner")), &cwd).unwrap(),
+            exe_script
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
 pub fn platform(name: &str) -> Result<Provider> {
     match name {
         "v2ex" => Err(Error::ManualOnly),
+        "wechat" => Ok(Provider::WechatOa),
         name => Provider::parse(name)
             .ok()
             .filter(|provider| provider.is_browser_session())
