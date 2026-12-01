@@ -648,6 +648,9 @@ async fn campaign_preflight(
     options: &[OsString],
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let slug = text(slug)?;
+    if slug.starts_with('-') {
+        return Err(usage().into());
+    }
     let mut post = None;
     let mut json = false;
     let mut remaining = options;

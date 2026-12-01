@@ -63,12 +63,20 @@ impl CampaignStore {
 async fn active_credentials(tx: &mut Transaction<'_, Sqlite>) -> Result<Vec<(String, String)>> {
     // X and LinkedIn OAuth app registrations cannot publish as a member.
     Ok(sqlx::query_as(
-        "SELECT DISTINCT c.provider, c.kind FROM credentials c
-         WHERE c.status IN ('valid', 'expiring') AND c.current_version IS NOT NULL
-           AND (c.expires_at IS NULL OR julianday(c.expires_at) > julianday('now'))
-           AND (c.provider NOT IN ('x', 'linkedin') OR NOT EXISTS (
-               SELECT 1 FROM credential_account_bindings b
-               WHERE b.credential_id = c.id AND b.account = 'oauth:app'
+        "WITH current_credentials AS (
+             SELECT c.provider, c.kind, c.expires_at, b.account
+             FROM credentials c LEFT JOIN credential_account_bindings b
+               ON b.credential_id = c.id AND b.provider = c.provider
+             WHERE c.status IN ('valid', 'expiring') AND c.current_version IS NOT NULL
+         )
+         SELECT DISTINCT c.provider, c.kind FROM current_credentials c
+         WHERE (c.provider NOT IN ('x', 'linkedin') OR c.account IS NOT 'oauth:app')
+           AND (c.expires_at IS NULL OR julianday(c.expires_at) > julianday('now') OR (
+               c.provider = 'x' AND julianday(c.expires_at) <= julianday('now') AND EXISTS (
+                   SELECT 1 FROM current_credentials app
+                   WHERE app.provider = 'x' AND app.kind = 'oauth_token' AND app.account = 'oauth:app'
+                     AND (app.expires_at IS NULL OR julianday(app.expires_at) > julianday('now'))
+               )
            ))",
     )
     .fetch_all(&mut **tx)
@@ -257,9 +265,29 @@ impl PreflightItem {
         if self.status != "draft" && self.copy_text.trim().is_empty() {
             findings.push(Finding::error("empty_body", "Post body is empty"));
         }
+        if self.channel == "bluesky" && self.copy_text.len() > 3000 {
+            findings.push(Finding::error(
+                "body_too_many_bytes",
+                format!(
+                    "Post body has {} UTF-8 bytes, exceeding the limit of 3000",
+                    self.copy_text.len()
+                ),
+            ));
+        }
         let (length, limit, unit) = match self.channel.as_str() {
             "bluesky" => (self.copy_text.graphemes(true).count(), 300, "graphemes"),
-            "x" => (self.copy_text.chars().count(), 280, "characters"),
+            "x" => {
+                // Use the same Unicode weights as x::publish::within_text_limit.
+                let weight = self
+                    .copy_text
+                    .chars()
+                    .map(|ch| match ch as u32 {
+                        0..=0x10ff | 0x2000..=0x200d | 0x2010..=0x201f | 0x2032..=0x2037 => 1,
+                        _ => 2,
+                    })
+                    .sum::<usize>();
+                (weight, 280, "weighted characters")
+            }
             _ => return,
         };
         if length > limit {
@@ -292,6 +320,16 @@ impl PreflightItem {
                     code: "blank_alt_text",
                     message: format!("Image {:?} has blank alt text", asset.relative_path),
                 });
+            }
+            if asset.sha256 != asset.id {
+                findings.push(Finding::error(
+                    "invalid_asset",
+                    format!(
+                        "Image {:?} has a stored SHA-256 that differs from its ID",
+                        asset.relative_path
+                    ),
+                ));
+                continue;
             }
             let stored = StoredAsset {
                 filename: asset.filename,
@@ -448,6 +486,47 @@ mod tests {
     }
 
     #[test]
+    fn bluesky_checks_utf8_bytes_independently_of_graphemes() {
+        let mut item = item("bluesky", "approved");
+        item.copy_text = format!("aa{}", "\u{301}".repeat(1499));
+        let mut findings = Vec::new();
+        item.check_copy(&mut findings);
+        assert!(findings.is_empty());
+
+        item.copy_text.push('\u{301}');
+        item.check_copy(&mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].code, "body_too_many_bytes");
+        assert_eq!(findings[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn x_checks_weighted_characters_and_image_count_at_the_limit() {
+        let data = Scratch::new();
+        let image = data.image(26, "Synthetic image description");
+        let mut item = item("x", "approved");
+        item.copy_text = format!("{}🙂", "a".repeat(278));
+        item.assets_json = serde_json::to_string(&[&image; 4]).unwrap();
+        let mut findings = Vec::new();
+        item.check_copy(&mut findings);
+        item.check_assets(&data.0, &mut findings);
+        assert!(findings.is_empty());
+
+        item.copy_text.insert(0, 'a');
+        item.assets_json = serde_json::to_string(&[&image; 5]).unwrap();
+        item.check_copy(&mut findings);
+        item.check_assets(&data.0, &mut findings);
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0].code, "body_too_long");
+        assert_eq!(findings[1].code, "too_many_images");
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.severity == Severity::Error)
+        );
+    }
+
+    #[test]
     fn bluesky_checks_image_count_and_size_at_the_limit() {
         let data = Scratch::new();
         let mut item = item("bluesky", "approved");
@@ -494,6 +573,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_mismatched_asset_digest_even_when_the_file_is_valid() {
+        let data = Scratch::new();
+        let mut image = data.image(26, "Synthetic image description");
+        image.sha256 = "0".repeat(64);
+        let mut item = item("bluesky", "approved");
+        item.assets_json = serde_json::to_string(&[image]).unwrap();
+        let mut findings = Vec::new();
+        item.check_assets(&data.0, &mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].code, "invalid_asset");
+        assert_eq!(findings[0].severity, Severity::Error);
+    }
+
+    #[test]
     fn only_approved_items_without_a_hold_can_fail_readiness() {
         let mut report = PreflightReport {
             campaign: "synthetic".into(),
@@ -532,6 +625,66 @@ mod tests {
         report.push(approved);
         assert_eq!(report.summary.blocking_errors, 1);
         assert!(report.has_blocking_errors());
+    }
+
+    #[tokio::test]
+    async fn expired_x_member_requires_an_active_oauth_app() {
+        let business = BusinessStore::connect("sqlite::memory:").await.unwrap();
+        let campaigns = business.campaign_store();
+        // Synthetic member metadata and a placeholder envelope. Preflight only reads metadata.
+        let mut tx = campaigns.pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO credentials (id, provider, account_label, kind, status, expires_at,
+                                      current_version, created_at, updated_at)
+             VALUES ('synthetic-member', 'x', 'Synthetic member', 'oauth_token', 'expiring',
+                     '2000-01-01T00:00:00Z', 1, '', '');
+             INSERT INTO credential_versions (credential_id, version, kek_id, payload_kek_id,
+                                              cipher_alg, dek_nonce, wrapped_dek, payload_nonce,
+                                              ciphertext, created_at)
+             VALUES ('synthetic-member', 1, 'synthetic', 'synthetic', 'aes-256-gcm',
+                     zeroblob(12), zeroblob(48), zeroblob(12), zeroblob(17), '');
+             INSERT INTO credential_account_bindings (credential_id, provider, account)
+             VALUES ('synthetic-member', 'x', '1234');",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let check = || async {
+            let mut tx = campaigns.pool.begin().await.unwrap();
+            let credentials = active_credentials(&mut tx).await.unwrap();
+            tx.commit().await.unwrap();
+            item("x", "approved").check(Path::new("."), &credentials)
+        };
+        let missing = check().await;
+        assert_eq!(missing.classification, Classification::Blocked);
+        assert_eq!(missing.findings[0].code, "missing_credential");
+
+        let key = MasterKey::parse(&"01".repeat(32)).unwrap();
+        let store = business
+            .credential_database()
+            .open(Keys::new(key, None).unwrap())
+            .await
+            .unwrap();
+        let app = store
+            .import_x_app(
+                &Actor::system(),
+                br#"{"client_id":"fixture","client_secret":"synthetic"}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(check().await.classification, Classification::Ready);
+
+        sqlx::query("UPDATE credentials SET expires_at = ? WHERE id = ?")
+            .bind("2000-01-01T00:00:00Z")
+            .bind(app.id)
+            .execute(&campaigns.pool)
+            .await
+            .unwrap();
+        let expired = check().await;
+        assert_eq!(expired.classification, Classification::Blocked);
+        assert_eq!(expired.findings[0].code, "missing_credential");
     }
 
     #[tokio::test]
