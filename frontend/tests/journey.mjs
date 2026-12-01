@@ -139,7 +139,7 @@ async function seedPublishing(page) {
   const { packages, experiment_id } = await api(`/api/articles/${article.id}/package`, {
     platforms: [...variants.map(item => item.draft), 'juejin', 'csdn', ...variants.map(item => item.manual)],
   })
-  await visit(page, '/', 'Exception queue')
+  await visit(page, '/', 'Publishing queue')
   const pending = page.getByRole('article', { name: title, exact: true })
   await pending.getByRole('link', { name: 'View packages', exact: true }).click()
   await page.waitForURL(`${base}/articles/${article.id}`)
@@ -148,7 +148,7 @@ async function seedPublishing(page) {
   await zhihu.getByText('Publishing checklist and evidence', { exact: true }).click()
   await zhihu.getByText('Preview exact packaged content', { exact: true }).click()
   await zhihu.getByRole('region', { name: 'Zhihu packaged preview', exact: true }).getByText('Read-back evidence', { exact: true }).waitFor()
-  await visit(page, '/', 'Exception queue')
+  await visit(page, '/', 'Publishing queue')
   const approved = await workspaceClick(pending.getByRole('button', { name: 'Approve A', exact: true }), 'decide_proposal')
   assert.equal(approved.workspace.experiments.find(item => item.id === experiment_id).decisions.at(-1).approved, true)
   const byPlatform = Object.fromEntries(packages.map(entry => [entry.platform, entry]))
@@ -289,7 +289,7 @@ async function verifyBusiness(page, variant, fixture, index) {
 }
 
 async function verifyRadar(page, variant, fixture) {
-  await visit(page, `/articles/${fixture.article.id}`, 'Article radar')
+  await visit(page, `/articles/${fixture.article.id}`, 'Article Radar')
   const main = page.getByRole('main')
   const rail = main.getByRole('complementary', { name: 'Article radar', exact: true })
   const radarArticle = rail.locator(`a[href="/articles/${fixture.article.id}"]`)
@@ -301,7 +301,7 @@ async function verifyRadar(page, variant, fixture) {
   await decision.getByRole('button', { name: 'Approve A', exact: true }).waitFor()
   await decision.getByRole('button', { name: 'Hold H', exact: true }).waitFor()
   const platformResults = canvas.getByRole('region', { name: 'Platform results', exact: true })
-  if (variant.width === 1280) {
+  {
     const assertNoOverlap = async () => {
       const [header, results] = await Promise.all([decision.boundingBox(), platformResults.boundingBox()])
       assert.ok(header && results && header.y + header.height < results.y, 'Decision header sits above Platform results')
@@ -309,7 +309,7 @@ async function verifyRadar(page, variant, fixture) {
     await page.evaluate(() => window.scrollTo(0, 0))
     await assertNoOverlap()
     await platformResults.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }))
-    assert.ok(await page.evaluate(() => window.scrollY > 0), 'Desktop layout scrolled')
+    assert.ok(await page.evaluate(() => window.scrollY > 0), 'Article Radar scrolled')
     await assertNoOverlap()
     await page.evaluate(() => window.scrollTo(0, 0))
   }
@@ -374,22 +374,29 @@ async function verifyDirectory(page, variant) {
 }
 
 async function verifyQueue(page, variant, fixture, index) {
-  await visit(page, '/', 'Exception queue')
+  await visit(page, '/', 'Publishing queue')
   const main = page.getByRole('main')
-  const queue = main.getByRole('region', { name: 'Needs your decision', exact: true })
-  const decision = queue.getByRole('article', { name: `${title} · ${variant.name}`, exact: true })
-  const unknown = queue.getByRole('article', { name: `${title} · Juejin`, exact: true })
+  const queue = main.getByRole('region', { name: 'Exceptions', exact: true })
+  const decision = queue.getByRole('article', { name: title + ' · ' + variant.name, exact: true })
+  const unknown = queue.getByRole('article', { name: title + ' · Juejin', exact: true })
   const target = fixture.byPlatform[variant.manual]
-  const summary = main.getByRole('navigation', { name: 'Decision summary', exact: true })
-  const perf = main.getByRole('region', { name: 'Platform performance', exact: true })
-  const csdnPost = perf.getByRole('article').filter({ has: page.locator('a[href="https://example.com/posts/csdn"]') })
+  const summary = main.locator('dl[aria-label="Decision summary"]')
+  const filters = queue.getByRole('group', { name: 'Filter exceptions', exact: true })
+  const selectFilter = name => filters.getByRole('button', { name, exact: true }).click()
   await decision.getByText('Needs approval', { exact: true }).waitFor()
   await unknown.getByText('Conflict', { exact: true }).waitFor()
-  await summary.getByText('— Replies to review', { exact: true }).waitFor()
-  await summary.getByText(/^\d+ Waiting on you$/).waitFor()
-  await perf.getByRole('link', { name: 'Unlock monitoring', exact: true }).waitFor()
-  await csdnPost.getByText('Views —', { exact: true }).waitFor()
-  assert.equal(await decision.getByRole('link', { name: 'View detail', exact: true }).getAttribute('href'), `/articles/${fixture.article.id}`)
+  assert.deepEqual(await summary.locator('dt').allTextContents(), ['Pending Approval', 'Verify Live', 'Blocked', 'Published 7d'])
+  for (const name of ['Platform performance', 'Unreplied comments', 'Attention & Replies']) {
+    assert.equal(await main.getByRole('region', { name, exact: true }).count(), 0)
+  }
+  await selectFilter('Blocked')
+  await unknown.waitFor()
+  assert.equal(await decision.count(), 0)
+  await selectFilter('Pending Approval')
+  await decision.waitFor()
+  assert.equal(await unknown.count(), 0)
+  await selectFilter('All')
+  assert.equal(await decision.getByRole('link', { name: 'Inspect →', exact: true }).getAttribute('href'), '/articles/' + fixture.article.id)
   await assertLayout(page, variant.width, variant.theme)
   await capture(page, 'exception-queue', variant)
 
@@ -449,7 +456,6 @@ async function verifyQueue(page, variant, fixture, index) {
   ])
   assert.equal(recording.status(), 200, await recording.text())
   assert.equal((await recording.json()).action.publish_attempt_id, target.attempt_id)
-  await perf.locator(`a[href="${publicUrl}"]`).waitFor()
   await decision.getByText('Manual override', { exact: true }).click()
   if (index === 0) {
     await staleCard.getByText(/The previous target is unavailable/).waitFor()
@@ -467,10 +473,13 @@ async function verifyQueue(page, variant, fixture, index) {
   const approved = await workspaceClick(index === 0 ? decision : decision.getByRole('button', { name: 'Approve A', exact: true }), 'review_draft', index === 0 ? 'a' : undefined)
   const reviews = approved.workspace.draft_reviews.filter(review => review.attempt_id === fixture.byPlatform[variant.draft].attempt_id)
   assert.equal(reviews.at(-1).choice, 'approve')
+  await selectFilter('Pending Approval')
   await decision.waitFor({ state: 'detached' })
+  await selectFilter('Verify Live')
+  await decision.getByText('Draft approved', { exact: true }).waitFor()
+  await selectFilter('All')
   await page.reload()
-  await perf.locator(`a[href="${publicUrl}"]`).waitFor()
-  assert.equal(await decision.count(), 0)
+  await decision.getByText('Draft approved', { exact: true }).waitFor()
   await unknown.getByText('Read-back requested', { exact: true }).waitFor()
   const status = await api(`/api/publish/status?attempt=${target.attempt_id}`)
   assert.equal(status.items[0].state, 'confirmed_public')
@@ -480,7 +489,7 @@ async function verifyQueue(page, variant, fixture, index) {
 async function verifyOwnerJourney(browser) {
   await withOwnerFixture(async ({ origin, token, credentialId, seedMonitoring }) => {
     // Keep bearer-header and password input activity out of the exported Playwright trace.
-    const context = await browser.newContext()
+    const context = await browser.newContext({ hasTouch: true })
     try {
       const page = await context.newPage()
       page.setDefaultTimeout(12_000)
@@ -488,15 +497,18 @@ async function verifyOwnerJourney(browser) {
       await page.setViewportSize({ width: 1280, height: 900 })
       await page.emulateMedia({ colorScheme: 'light' })
       const main = page.getByRole('main')
-      const summary = main.getByRole('navigation', { name: 'Decision summary', exact: true })
-      const performance = main.getByRole('region', { name: 'Platform performance', exact: true })
       const unlock = main.getByRole('region', { name: 'Unlock credentials and monitoring', exact: true })
       const ownerInput = unlock.getByLabel('Owner token', { exact: true })
       const unlockButton = unlock.getByRole('button', { name: 'Unlock session', exact: true })
       const status = main.getByRole('region', { name: 'Connection status', exact: true })
-      const lockButton = status.getByRole('button', { name: 'Lock session', exact: true })
+      const lockButton = page.getByRole('button', { name: 'Lock owner session', exact: true })
       const nav = page.getByRole('navigation', { name: 'Publishing', exact: true })
-      const queueLink = nav.getByRole('link', { name: 'Exception queue', exact: true })
+      const queueLink = nav.getByRole('link', { name: 'Queue', exact: true })
+      const campaignsLink = nav.getByRole('link', { name: 'Campaigns', exact: true })
+      const monitoringLink = nav.getByRole('link', { name: 'Monitoring', exact: true })
+      const monitoringUrl = origin + '/api/monitoring/summary'
+      const followers = main.locator('.kpi').filter({ hasText: 'Bluesky Followers' }).getByText('42', { exact: true })
+      const chart = main.getByRole('img', { name: /^Daily activity/ })
       const credentialsLink = nav.getByRole('link', { name: 'Credentials', exact: true })
 
       for (const path of ['/api/credentials', '/api/credentials/audit', '/api/monitoring/summary']) {
@@ -518,11 +530,14 @@ async function verifyOwnerJourney(browser) {
       page.on('request', request => {
         if (new URL(request.url()).pathname === '/api/monitoring/summary') monitoringReads++
       })
-      await visit(page, '/', 'Exception queue', origin)
-      await summary.getByText('— Replies to review', { exact: true }).waitFor()
-      await performance.getByRole('link', { name: 'Unlock monitoring', exact: true }).click()
+      await visit(page, '/', 'Publishing queue', origin)
+      await main.getByRole('region', { name: 'Exceptions', exact: true }).waitFor()
+      assert.equal(monitoringReads, 0)
+      await page.getByRole('link', { name: 'Unlock owner session', exact: true }).click()
+      await main.getByRole('heading', { name: 'Monitoring', exact: true }).waitFor()
       await unlock.waitFor()
       assert.equal(monitoringReads, 0)
+      assert.equal(await chart.count(), 0)
       assert.equal(await ownerInput.getAttribute('type'), 'password')
       await ownerInput.fill('kz_owner_synthetic_invalid')
       await unlockButton.click()
@@ -532,12 +547,110 @@ async function verifyOwnerJourney(browser) {
       async function unlockOwner() {
         await ownerInput.fill(token)
         await unlockButton.click()
-        await status.waitFor()
+        await lockButton.waitFor()
         assert.equal(await ownerInput.count(), 0)
       }
 
+      // Hold a successful verification after reading its body so it can finish even after abort.
+      const heldVerification = await page.evaluateHandle(() => {
+        let started, release, finished, signal
+        const waiting = new Promise(resolve => { started = resolve })
+        const held = new Promise(resolve => { release = resolve })
+        const returned = new Promise(resolve => { finished = resolve })
+        const original = window.fetch
+        window.fetch = async (input, options) => {
+          if (input !== '/api/credentials') return original.call(window, input, options)
+          window.fetch = original
+          signal = options.signal
+          const response = await original.call(window, input, options)
+          const read = response.json.bind(response)
+          response.json = async () => {
+            const data = await read()
+            started()
+            await held
+            finished()
+            return data.map(credential => ({ ...credential, account_label: 'stale-race-account' }))
+          }
+          return response
+        }
+        return {
+          waiting,
+          async finish() {
+            release()
+            await returned
+            await new Promise(resolve => setTimeout(resolve, 0))
+            return signal.aborted
+          },
+        }
+      })
+      await ownerInput.fill(token)
+      await unlockButton.click()
+      await heldVerification.evaluate(state => state.waiting)
+      await credentialsLink.click()
+      await main.getByRole('heading', { name: 'Credentials', exact: true, level: 1 }).waitFor()
+      await unlock.getByRole('status').filter({ hasText: 'Verifying owner token…' }).waitFor()
       await unlockOwner()
+      await status.waitFor()
+
+      // The unlock form hides the cache until verification succeeds and replaces it.
+      // Get the live QueryClient from its React provider without exposing it in the app.
+      const queryClient = await page.evaluateHandle(() => {
+        const container = document.getElementById('root')
+        const rootKey = Object.keys(container).find(key => key.startsWith('__reactContainer$'))
+        for (let fiber = container[rootKey]?.stateNode?.current; fiber; fiber = fiber.child) {
+          const client = fiber.memoizedProps?.client
+          if (typeof client?.getQueryCache === 'function') return client
+        }
+        throw new Error('Could not find the workspace QueryClient')
+      })
+      const ownerQueries = () => queryClient.evaluate(client =>
+        client.getQueryCache().findAll({ queryKey: ['owner'] }).length)
+      assert.ok(await ownerQueries() > 0, 'Successful verification populates the Owner cache')
+      await lockButton.click()
+      await unlock.waitFor()
+      assert.equal(await heldVerification.evaluate(state => state.finish()), true, 'The first verification was aborted')
+      await heldVerification.dispose()
+      assert.equal(await ownerQueries(), 0, 'The released verification did not restore any Owner query')
+      assert.equal(await unlock.isVisible(), true)
+      assert.equal(await status.count(), 0)
+      assert.equal(await main.getByRole('article').count(), 0)
+      assert.equal(await lockButton.count(), 0)
+      await monitoringLink.click()
+      await main.getByRole('heading', { name: 'Monitoring', exact: true, level: 1 }).waitFor()
+      await unlock.waitFor()
+      assert.equal(await main.locator('.kpis').count(), 0)
+      assert.equal(monitoringReads, 0)
+
+      await credentialsLink.click()
+      await main.getByRole('heading', { name: 'Credentials', exact: true, level: 1 }).waitFor()
+      const credentialsUrl = origin + '/api/credentials'
+      let releaseVerification
+      const verificationGate = new Promise(resolve => { releaseVerification = resolve })
+      await page.route(credentialsUrl, async route => {
+        await verificationGate
+        await route.continue()
+      }, { times: 1 })
       const credential = status.getByRole('article', { name: 'GitHub · synthetic-reviewer', exact: true })
+      try {
+        const freshVerification = page.waitForRequest(credentialsUrl)
+        await ownerInput.fill(token)
+        await unlockButton.click()
+        await freshVerification
+        assert.equal(await main.getByText('stale-race-account', { exact: true }).count(), 0)
+        assert.equal(await ownerQueries(), 0, 'The Owner cache is empty while fresh verification is pending')
+        releaseVerification()
+        await credential.waitFor()
+      } finally {
+        releaseVerification()
+        await page.unroute(credentialsUrl)
+        await queryClient.dispose()
+      }
+
+      await monitoringLink.click()
+      await main.getByText('No daily snapshots in this range.', { exact: true }).waitFor()
+      assert.equal(await chart.count(), 0)
+      assert.ok(monitoringReads > 0)
+      await credentialsLink.click()
       await credential.getByText('failed', { exact: true }).waitFor()
       await credential.getByText('Provider rejected credential authentication', { exact: true }).waitFor()
       await credential.getByText('2026-11-30T11:00:00.000Z', { exact: true }).waitFor()
@@ -612,52 +725,84 @@ async function verifyOwnerJourney(browser) {
       await credential.getByText('revoked', { exact: true }).waitFor()
       await activity.getByText('revoke · ok', { exact: true }).waitFor()
 
-      await queueLink.click()
-      await performance.getByText('— No monitoring snapshots collected yet.', { exact: true }).waitFor()
-      await summary.getByText('— Replies to review', { exact: true }).waitFor()
-      assert.ok(monitoringReads > 0)
-      await credentialsLink.click()
       await lockButton.click()
+      await unlock.waitFor()
+      await monitoringLink.click()
       await unlock.waitFor()
       seedMonitoring()
       await unlockOwner()
-      await queueLink.click()
-      await summary.getByText('2 Replies to review', { exact: true }).waitFor()
-      const post = performance.getByRole('article').filter({
-        has: page.getByRole('heading', { name: 'Synthetic monitored post', exact: true }),
-      })
-      await post.getByText('Views —', { exact: true }).waitFor()
-      for (const metric of ['Likes 9', 'Comments / replies 3', 'Reposts 2', 'Quotes 1']) {
-        await post.getByText(metric, { exact: true }).waitFor()
-      }
-      assert.equal(await post.getByRole('link', { name: 'Open live', exact: true }).getAttribute('href'), articlePostUrl)
-      await performance.getByText('Followers 42', { exact: true }).waitFor()
-      await performance.getByText('Followers 7d WoW +11', { exact: true }).waitFor()
-      await performance.getByText('/blog/synthetic', { exact: true }).waitFor()
-      for (const metric of ['1d views 7 (WoW +2)', '1d visitors 5 (WoW +1)', '7d views 52 (WoW +8)', '7d visitors 39 (WoW +6)']) {
-        await performance.getByText(metric, { exact: true }).waitFor()
-      }
-      const replies = main.getByRole('region', { name: 'Unreplied comments', exact: true })
-      assert.equal(await replies.getByText('A comment is awaiting a reply.', { exact: true }).count(), 2)
-      assert.equal(await replies.getByRole('link', { name: 'Open thread', exact: true }).getAttribute('href'), articlePostUrl)
-      assert.equal(await main.locator('[href^="javascript:"], [href^="mailto:"]').count(), 0)
-      assert.equal((await replies.textContent()).includes('Synthetic raw comment'), false)
-      await assertLayout(page, 1280, 'light')
+      await chart.waitFor()
+      await followers.waitFor()
+      assert.equal(await monitoringLink.getAttribute('aria-current'), 'page')
 
-      // Client-side navigation preserves the owner session and scopes activity to the selected article.
-      await main.getByRole('region', { name: 'In flight & published', exact: true })
-        .getByRole('link', { name: article.title, exact: true }).click()
+      const range = main.getByRole('group', { name: 'Chart date range', exact: true })
+      const seven = range.getByRole('button', { name: '7d', exact: true })
+      const fourteen = range.getByRole('button', { name: '14d', exact: true })
+      assert.equal(await fourteen.getAttribute('aria-pressed'), 'true')
+      assert.equal(await chart.locator('rect.chart-bar').count(), 2)
+      await seven.click()
+      assert.equal(await seven.getAttribute('aria-pressed'), 'true')
+      await chart.waitFor()
+      assert.equal(await chart.locator('rect.chart-bar').count(), 1)
+      await fourteen.click()
+      await chart.waitFor()
+      assert.equal(await chart.locator('rect.chart-bar').count(), 2)
+      const legend = main.getByRole('group', { name: 'Chart series', exact: true })
+      const interactions = legend.getByRole('button', { name: 'Bluesky Interactions', exact: true })
+      assert.equal(await chart.locator('line.chart-line').count(), 1)
+      await interactions.click()
+      assert.equal(await interactions.getAttribute('aria-pressed'), 'false')
+      assert.equal(await chart.locator('line.chart-line').count(), 0)
+      await interactions.click()
+      await chart.hover()
+      const dayBreakdown = main.locator('.chart-tooltip')
+      await dayBreakdown.getByText('Blog Views', { exact: true }).waitFor()
+      assert.equal(await chart.locator('.chart-crosshair').count(), 1)
+      await chart.press('ArrowRight')
+      await dayBreakdown.getByText('Tracked Posts', { exact: true }).waitFor()
+      await chart.press('Escape')
+      await dayBreakdown.waitFor({ state: 'hidden' })
+
+      const paths = main.getByRole('region', { name: 'Top Blog Paths', exact: true })
+      await paths.getByText('/blog/synthetic', { exact: true }).waitFor()
+      await paths.getByText('52', { exact: true }).waitFor()
+      const attention = main.getByRole('region', { name: 'Attention & Replies', exact: true })
+      await attention.getByText('2 unreplied', { exact: true }).waitFor()
+      assert.equal(await attention.getByText('Awaiting reply', { exact: true }).count(), 2)
+      assert.equal(await attention.getByRole('link', { name: 'Open thread', exact: true }).getAttribute('href'), articlePostUrl)
+      assert.equal(await main.locator('[href^="javascript:"], [href^="mailto:"]').count(), 0)
+      assert.equal((await attention.textContent()).includes('Synthetic raw comment'), false)
+      await assertLayout(page, 1280, 'light')
+      await capture(page, 'monitoring', { width: 1280, theme: 'light' })
+
+      await queueLink.click()
+      await main.getByRole('region', { name: 'Exceptions', exact: true }).waitFor()
+      assert.equal(await chart.count(), 0)
+      const readsBeforeCampaign = monitoringReads
+      await campaignsLink.click()
+      const published = main.getByRole('region', { name: 'Publishing status', exact: true })
+      assert.equal(await published.getByRole('link', { name: 'Open live', exact: true }).getAttribute('href'), articlePostUrl)
+      assert.equal(monitoringReads, readsBeforeCampaign)
+      await published.getByRole('link', { name: article.title, exact: true }).click()
       const postActivity = main.getByRole('region', { name: 'Post activity', exact: true })
       await postActivity.getByText('Likes 9', { exact: true }).waitFor()
       assert.equal(await postActivity.getByText('Likes 77', { exact: true }).count(), 0)
+      const replies = main.getByRole('region', { name: 'Unreplied comments', exact: true })
       await replies.getByRole('link', { name: 'Open thread', exact: true }).waitFor()
       await page.setViewportSize({ width: 390, height: 844 })
       await page.emulateMedia({ colorScheme: 'dark' })
       await page.waitForFunction(() => document.documentElement.classList.contains('dark'))
       await assertLayout(page, 390, 'dark')
-      await queueLink.click()
-      await summary.getByText('2 Replies to review', { exact: true }).waitFor()
+      await monitoringLink.click()
+      await chart.tap()
+      await dayBreakdown.getByText('Blog Views', { exact: true }).waitFor()
+      const panelSwitch = main.getByRole('group', { name: 'Monitoring detail', exact: true })
+      assert.equal(await attention.count(), 0)
+      await panelSwitch.getByRole('button', { name: 'Attention & Replies', exact: true }).click()
+      await attention.getByText('2 unreplied', { exact: true }).waitFor()
+      assert.equal(await paths.count(), 0)
       await assertLayout(page, 390, 'dark')
+      await capture(page, 'monitoring', { width: 390, theme: 'dark' })
       await credentialsLink.click()
       await status.waitFor()
       await assertLayout(page, 390, 'dark')
@@ -670,9 +815,14 @@ async function verifyOwnerJourney(browser) {
       }, token)
       assert.equal(leaked, false)
 
-      // Age the monitoring cache so returning to the queue starts a background refetch.
+      // Refetch while cached data is visible. A 401 must lock both screens and purge it.
       await page.clock.setFixedTime(new Date(Date.now() + 60_000))
-      const monitoringUrl = `${origin}/api/monitoring/summary`
+      const auditUrl = url => new URL(url).pathname === '/api/credentials/audit'
+      await page.route(auditUrl, () => {}, { times: 1 })
+      const auditRequest = page.waitForRequest(request => auditUrl(request.url()))
+      await credential.getByRole('button', { name: 'Activity', exact: true }).click()
+      await auditRequest
+      const auditAborted = page.waitForEvent('requestfailed', request => auditUrl(request.url()))
       let rejectRefetch
       const rejected = new Promise(resolve => { rejectRefetch = resolve })
       await page.route(monitoringUrl, async route => {
@@ -681,25 +831,49 @@ async function verifyOwnerJourney(browser) {
       }, { times: 1 })
       try {
         const refetch = page.waitForRequest(monitoringUrl)
-        await queueLink.click()
+        await monitoringLink.click()
         await refetch
-        await summary.getByText('2 Replies to review', { exact: true }).waitFor()
-        await performance.getByText('Followers 42', { exact: true }).waitFor()
+        await followers.waitFor()
         rejectRefetch()
-        await performance.getByRole('link', { name: 'Unlock monitoring', exact: true }).waitFor()
-        await summary.getByText('— Replies to review', { exact: true }).waitFor()
-        assert.equal(await performance.getByText('Followers 42', { exact: true }).count(), 0)
-        assert.equal(await post.count(), 0)
-        assert.equal(await replies.getByRole('link', { name: 'Open thread', exact: true }).count(), 0)
+        await unlock.waitFor()
+        await auditAborted
+        assert.equal(await followers.count(), 0)
+        assert.equal(await chart.count(), 0)
+        assert.equal(await main.getByRole('group', { name: 'Monitoring detail', exact: true }).count(), 0)
         await credentialsLink.click()
         await unlock.waitFor()
         assert.equal(await credential.count(), 0)
       } finally {
         rejectRefetch()
         await page.unroute(monitoringUrl)
+        await page.unroute(auditUrl)
       }
 
-      await unlockOwner()
+      let releaseSummary
+      const freshSummary = new Promise(resolve => { releaseSummary = resolve })
+      await page.route(monitoringUrl, async route => {
+        await freshSummary
+        const response = await route.fetch()
+        assert.equal(response.status(), 200)
+        assert.equal(response.headers()['cache-control'], 'no-store')
+        const data = await response.json()
+        // Render just the latest day to exercise the one-day state.
+        await route.fulfill({ response, json: { ...data, daily_series: data.daily_series.slice(-1) } })
+      }, { times: 1 })
+      try {
+        await unlockOwner()
+        await monitoringLink.click()
+        await main.getByText('Loading monitoring…', { exact: true }).waitFor()
+        assert.equal(await followers.count(), 0)
+        assert.equal(await chart.count(), 0)
+        releaseSummary()
+        await main.getByText('One day of data. The chart appears once two days have snapshots.', { exact: true }).waitFor()
+        assert.equal(await chart.count(), 0)
+      } finally {
+        releaseSummary()
+        await page.unroute(monitoringUrl)
+      }
+
       await page.reload()
       await unlock.waitFor()
       assert.equal(await ownerInput.inputValue(), '')
@@ -710,7 +884,6 @@ async function verifyOwnerJourney(browser) {
   })
 }
 
-await mkdir(artifacts, { recursive: true })
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', args: ['--no-sandbox'] })
 const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] })
 await context.tracing.start({ screenshots: true, snapshots: true, sources: true })
@@ -721,11 +894,17 @@ page.on('pageerror', error => browserErrors.push(error.message))
 try {
   const main = page.getByRole('main')
   const empty = main.locator('.empty')
-  await visit(page, '/', 'Exception queue')
+  await visit(page, '/', 'Publishing queue')
   await empty.getByRole('heading', { name: 'No articles or drafts yet', exact: true }).waitFor()
   await empty.getByText('POST /api/articles', { exact: true }).waitFor()
   await empty.getByText('kirzner publish package', { exact: true }).waitFor()
-  await visit(page, '/articles', 'Article radar')
+  const nav = page.getByRole('navigation', { name: 'Publishing', exact: true })
+  assert.deepEqual(await nav.getByRole('link').allTextContents(), ['Campaigns', 'Queue', 'Article Radar', 'Monitoring', 'Credentials'])
+  await nav.getByRole('link', { name: 'Campaigns', exact: true }).click()
+  await page.waitForURL(base + '/campaigns')
+  await main.getByText('No in-flight or published destinations yet.', { exact: true }).waitFor()
+  await main.getByRole('link', { name: '#240', exact: true }).waitFor()
+  await visit(page, '/articles', 'Article Radar')
   await empty.getByRole('heading', { name: 'No articles or drafts yet', exact: true }).waitFor()
 
   const business = await seedBusiness()
@@ -742,11 +921,11 @@ try {
 
   await page.goto(`${base}/publishing`)
   await page.waitForURL(`${base}/`)
-  await main.getByRole('heading', { level: 1, name: 'Exception queue', exact: true }).waitFor()
+  await main.getByRole('heading', { level: 1, name: 'Publishing queue', exact: true }).waitFor()
   await page.goto(`${base}/articles/new`)
   await page.waitForURL(`${base}/articles`)
   await main.getByRole('article', { name: 'Decision canvas', exact: true }).waitFor()
-  await visit(page, '/articles/missing-synthetic-article', 'Article radar')
+  await visit(page, '/articles/missing-synthetic-article', 'Article Radar')
   await main.getByRole('heading', { name: 'Article not found', exact: true }).waitFor()
   assert.equal(await main.getByRole('article', { name: 'Decision canvas', exact: true }).count(), 0)
   await main.getByRole('link', { name: 'Back to Article radar', exact: true }).click()
@@ -757,24 +936,22 @@ try {
     type: 'reconcile_draft', attempt_id: attempt.attempt_id, evidence_kind: 'synthetic',
     note: 'Synthetic reconciliation after read-back.', readback_evidence: 'Synthetic evidence: existing editor contents were preserved.',
   })
-  await visit(page, '/', 'Exception queue')
-  const summary = main.getByRole('navigation', { name: 'Decision summary', exact: true })
-  await summary.getByText('0 Failed / Unknown', { exact: true }).waitFor()
+  await visit(page, '/', 'Publishing queue')
+  const summary = main.locator('dl[aria-label="Decision summary"]')
+  await summary.locator('.kpi').filter({ hasText: 'Blocked' }).getByText('0', { exact: true }).waitFor()
 
   for (const endpoint of ['/api/publish/status', '/api/articles', '/api/workspace']) {
     const pattern = `**${endpoint}`
     await page.route(pattern, route => route.fulfill({ status: 503, json: { error: 'Synthetic unavailable service.' } }))
     await page.goto(`${base}/`)
     await main.getByRole('alert').filter({ hasText: /could not load/i }).waitFor()
-    for (const label of ['Waiting on you', 'Failed / Unknown', 'In flight', 'Published', 'Replies to review']) {
-      await summary.getByText(`— ${label}`, { exact: true }).waitFor()
-    }
-    assert.equal(await main.getByRole('region', { name: 'Needs your decision', exact: true }).count(), 0)
+    assert.deepEqual(await summary.locator('dd').allTextContents(), ['—', '—', '—', '—'])
+    assert.equal(await main.getByRole('region', { name: 'Exceptions', exact: true }).count(), 0)
     await page.unroute(pattern)
   }
   await verifyOwnerJourney(browser)
   assert.deepEqual(browserErrors, [])
-  assert.equal(screenshots.length, 16)
+  assert.equal(screenshots.length, 18)
   console.log('PASS: synthetic agent-first journey at 1280px and 390px in light and dark.')
 } finally {
   await context.tracing.stop({ path: `${artifacts}/browser-trace.zip` })

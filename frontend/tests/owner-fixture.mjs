@@ -92,31 +92,36 @@ export async function withOwnerFixture(verify) {
 }
 
 function seedMonitoring(path) {
+  const now = Date.now()
+  const day = ago => new Date(now - ago * 86_400_000).toISOString().slice(0, 10)
+  const at = ago => day(ago) + 'T00:00:00.000Z'
   const db = new DatabaseSync(path)
   try {
     db.exec(`
       BEGIN;
       INSERT INTO monitoring_account_snapshots
         (platform, actor_id, snapshot_date, handle, label, followers, posts_count, collected_at)
-      VALUES ('bluesky', 'did:plc:synthetic', '2026-11-23', 'synthetic.example.com', 'Synthetic account', 31, 1, '2026-11-23T11:00:00.000Z'),
-             ('bluesky', 'did:plc:synthetic', '2026-11-30', 'synthetic.example.com', 'Synthetic account', 42, 2, '${stamp}');
+      VALUES ('bluesky', 'did:plc:synthetic', '${day(8)}', 'synthetic.example.com', 'Synthetic account', 31, 1, '${at(8)}'),
+             ('bluesky', 'did:plc:synthetic', '${day(0)}', 'synthetic.example.com', 'Synthetic account', 42, 2, '${at(0)}');
       INSERT INTO monitoring_post_snapshots
         (platform, uri, snapshot_date, id, actor_id, handle, title, url, collected_at, likes, replies, reposts, quotes)
-      VALUES ('bluesky', 'at://did:plc:synthetic/post/1', '2026-11-30', 'synthetic-post', 'did:plc:synthetic',
-              'synthetic.example.com', 'Synthetic monitored post', '${articlePostUrl}', '${stamp}', 9, 3, 2, 1),
-             ('bluesky', 'at://did:plc:synthetic/post/2', '2026-11-30', 'synthetic-unrelated', 'did:plc:synthetic',
-              'synthetic.example.com', 'Synthetic unrelated post', 'javascript:fixture', '${stamp}', 77, 0, 0, 0);
+      VALUES ('bluesky', 'at://did:plc:synthetic/post/1', '${day(1)}', 'synthetic-post', 'did:plc:synthetic',
+              'synthetic.example.com', 'Synthetic monitored post', '${articlePostUrl}', '${at(1)}', 7, 2, 1, 0),
+             ('bluesky', 'at://did:plc:synthetic/post/1', '${day(0)}', 'synthetic-post', 'did:plc:synthetic',
+              'synthetic.example.com', 'Synthetic monitored post', '${articlePostUrl}', '${at(0)}', 9, 3, 2, 1),
+             ('bluesky', 'at://did:plc:synthetic/post/2', '${day(0)}', 'synthetic-unrelated', 'did:plc:synthetic',
+              'synthetic.example.com', 'Synthetic unrelated post', 'javascript:fixture', '${at(0)}', 77, 0, 0, 0);
       INSERT INTO monitoring_page_view_snapshots
         (platform, project_id, request_path, snapshot_date, project_slug, project_name, collected_at, window_day,
          window_7d_start, window_7d_end, pageviews_day, visitors_day, pageviews_7d, visitors_7d)
-      VALUES ('vercel', 'synthetic-project', '/blog/synthetic', '2026-11-23', 'synthetic-blog', 'Synthetic blog',
-              '2026-11-23T11:00:00.000Z', '2026-11-22', '2026-11-16', '2026-11-22', 5, 4, 44, 33),
-             ('vercel', 'synthetic-project', '/blog/synthetic', '2026-11-30', 'synthetic-blog', 'Synthetic blog',
-              '${stamp}', '2026-11-29', '2026-11-23', '2026-11-29', 7, 5, 52, 39);
+      VALUES ('vercel', 'synthetic-project', '/blog/synthetic', '${day(8)}', 'synthetic-blog', 'Synthetic blog',
+              '${at(8)}', '${day(9)}', '${day(15)}', '${day(9)}', 5, 4, 44, 33),
+             ('vercel', 'synthetic-project', '/blog/synthetic', '${day(0)}', 'synthetic-blog', 'Synthetic blog',
+              '${at(0)}', '${day(1)}', '${day(7)}', '${day(1)}', 7, 5, 52, 39);
       INSERT INTO monitoring_attention_items (id, platform, post_url, kind, summary, created_at)
-      VALUES ('synthetic-comment', 'bluesky', '${articlePostUrl}', 'unreplied_comment', 'Synthetic raw comment omitted by the UI', '${stamp}'),
-             ('synthetic-unsafe-comment', 'bluesky', 'javascript:fixture', 'unreplied_comment', 'Synthetic unsafe link', '${stamp}'),
-             ('synthetic-other', 'vercel', 'https://example.com/other', 'failed_publish', 'Synthetic other attention', '${stamp}');
+      VALUES ('synthetic-comment', 'bluesky', '${articlePostUrl}', 'unreplied_comment', 'Synthetic raw comment omitted by the UI', '${at(0)}'),
+             ('synthetic-unsafe-comment', 'bluesky', 'javascript:fixture', 'unreplied_comment', 'Synthetic unsafe link', '${at(0)}'),
+             ('synthetic-other', 'vercel', 'https://example.com/other', 'failed_publish', 'Synthetic other attention', '${at(0)}');
       COMMIT;
     `)
   } finally {

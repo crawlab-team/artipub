@@ -1,4 +1,4 @@
-import { useId, useState, type KeyboardEvent } from 'react'
+import { useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from './ui/button'
 import { MarkdownPreview } from './markdown-preview'
@@ -54,12 +54,12 @@ export function OpenDraft({ destination, shortcut = false }: { destination: Dest
   </Button>
 }
 
-export function DraftDecision({ destination }: { destination: Destination }) {
+export function DraftDecision({ destination, inspect }: { destination: Destination; inspect?: ReactNode }) {
   const { attempt, item } = destination
   const { busy, save } = useWorkspace()
   const [note, setNote] = useState('')
   const event = attempt?.supervised_draft_history?.at(-1)
-  if (!event) return null
+  if (!event) return <>{inspect}</>
   const command = (choice: DraftReviewChoice, note: string) =>
     ({ type: 'review_draft', attempt_id: item.attempt_id, event_id: event.id, choice, note })
   const receipt = draftReview(destination)
@@ -79,7 +79,7 @@ export function DraftDecision({ destination }: { destination: Destination }) {
           { label: 'Approve', shortcut: 'a', primary: true, disabled: receipt?.choice === 'approve', command: () => command('approve', '') },
           { label: 'Hold', shortcut: 'h', disabled: receipt?.choice === 'hold', command: () => command('hold', '') },
         ]}/>
-        <OpenDraft destination={destination} shortcut/>
+        {inspect ?? <OpenDraft destination={destination} shortcut/>}
       </div>
       <details className="disclosure">
         <summary>Ask agent to change…</summary>
@@ -88,6 +88,7 @@ export function DraftDecision({ destination }: { destination: Destination }) {
           onClick={async () => { if (await save(command('request_changes', note.trim()))) setNote('') }}>Request changes</Button>
       </details>
     </>}
+    {!canReviewDraft(destination) && inspect}
   </>
 }
 
@@ -223,10 +224,12 @@ export function PlatformResult({ destination }: { destination: Destination }) {
   const publicUrl = externalHttpsUrl(item.public_url)
   const hasMatch = Boolean(verification && verification.readback_evidence === item.package_digest)
   return <article className="result" aria-label={name} data-state={item.state}>
-    <div className="inline">
-      <h4>{name}</h4><DestinationBadge destination={destination}/>
-      {item.proposal_version !== null && <span className="muted">Proposal v{item.proposal_version}</span>}
-      {!destination.current && <span className="muted">Earlier package</span>}
+    <div className="matrix-line">
+      <div><h4>{name}</h4>
+        {destination.platform?.mode === 'manual_only' && <span className="muted">Manual only</span>}</div>
+      <div><DestinationBadge destination={destination}/></div>
+      <div className="muted">{item.proposal_version !== null && <span>Proposal v{item.proposal_version}</span>}
+        {!destination.current && <p>Earlier package</p>}</div>
     </div>
     {verification && <Facts items={[
       ['Saved draft ID', <code>{verification.draft_id}</code>],

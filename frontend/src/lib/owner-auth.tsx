@@ -18,6 +18,20 @@ export class OwnerApiError extends Error {
   }
 }
 
+export function ownerRequestError(error: unknown, fallback: string) {
+  if (error instanceof OwnerApiError) {
+    switch (error.status) {
+      case 400: return 'Check the credential fields and try again.'
+      case 401:
+      case 403: return 'The owner token was rejected.'
+      case 409: return 'The credential changed. Check its current status before trying again.'
+      case 422: return 'The provider could not verify the credential or its target.'
+      case 503: return 'The credential store is unavailable.'
+    }
+  }
+  return fallback
+}
+
 export const credentialsPath = '/api/credentials'
 export const credentialsKey = ['owner', 'credentials'] as const
 
@@ -44,7 +58,9 @@ function ownerSession(token: string, onUnauthorized: () => void) {
       })
       if (response.status === 401) onUnauthorized()
       if (!response.ok) throw new OwnerApiError(response.status)
-      return response.json() as Promise<T>
+      const data: T = await response.json()
+      controller.signal.throwIfAborted()
+      return data
     },
   }
 }
@@ -53,43 +69,74 @@ export type OwnerSession = ReturnType<typeof ownerSession>
 
 const OwnerAuth = createContext<{
   session: OwnerSession | null
+  unlocking: boolean
+  unlockError: string
   unlock: (token: string) => Promise<void>
   lock: () => void
 } | null>(null)
 
 export function OwnerAuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<OwnerSession | null>(null)
+  const [unlocking, setUnlocking] = useState(false)
+  const [unlockError, setUnlockError] = useState('')
   const active = useRef<OwnerSession | null>(null)
+  const pending = useRef<OwnerSession | null>(null)
+  const generation = useRef(0)
   const client = useQueryClient()
 
-  function endSession(target: OwnerSession) {
-    if (active.current !== target) return
-    active.current = null
-    target.close()
-    setSession(null)
+  function invalidateVerification() {
+    generation.current += 1
+    pending.current?.close()
+    pending.current = null
+    return generation.current
+  }
+
+  function replaceSession(next: OwnerSession | null) {
+    active.current?.close()
+    active.current = next
     client.removeQueries({ queryKey: ['owner'] })
+    setSession(next)
   }
 
   function lock() {
-    if (active.current) endSession(active.current)
+    invalidateVerification()
+    replaceSession(null)
+    setUnlocking(false)
+    setUnlockError('')
   }
 
   async function unlock(token: string) {
-    if (!/^kz_owner_[A-Za-z0-9_-]+$/.test(token)) throw new OwnerApiError(401)
-    const next = ownerSession(token, () => endSession(next))
+    const attempt = invalidateVerification()
+    setUnlockError('')
+    if (!/^kz_owner_[A-Za-z0-9_-]+$/.test(token)) {
+      setUnlocking(false)
+      setUnlockError('The owner token was rejected.')
+      return
+    }
+    const next = ownerSession(token, () => {
+      if (active.current === next) lock()
+    })
+    pending.current = next
+    setUnlocking(true)
     try {
       const credentials = await next.request<Credential[]>(credentialsPath)
-      lock()
-      active.current = next
+      if (attempt !== generation.current) return
+      replaceSession(next)
       client.setQueryData(credentialsKey, credentials)
-      setSession(next)
     } catch (error) {
-      next.close()
-      throw error
+      if (attempt !== generation.current) return
+      if (error instanceof OwnerApiError && error.status === 401) lock()
+      else next.close()
+      setUnlockError(ownerRequestError(error, 'Could not unlock the owner session.'))
+    } finally {
+      if (attempt === generation.current) {
+        pending.current = null
+        setUnlocking(false)
+      }
     }
   }
 
-  return <OwnerAuth.Provider value={{ session, unlock, lock }}>{children}</OwnerAuth.Provider>
+  return <OwnerAuth.Provider value={{ session, unlocking, unlockError, unlock, lock }}>{children}</OwnerAuth.Provider>
 }
 
 export function useOwnerAuth() {

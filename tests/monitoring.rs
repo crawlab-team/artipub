@@ -25,7 +25,7 @@ use std::{
         atomic::{AtomicBool, AtomicI64, Ordering::Relaxed},
     },
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tower::ServiceExt;
 use url::Url;
@@ -404,7 +404,10 @@ async fn bluesky_collects_canonical_posts_without_body_text() {
         (1, 2, 1)
     );
     let value = summary(&db).await;
-    exact_keys(&value, "collected_at accounts posts page_views attention");
+    exact_keys(
+        &value,
+        "collected_at accounts posts page_views attention daily_series",
+    );
     assert_eq!(value["collected_at"], collected.collected_at);
     let account = &array(&value, "accounts")[0];
     exact_keys(
@@ -832,6 +835,42 @@ async fn provider_failure_finishes_audit_without_snapshots() {
 }
 
 #[tokio::test]
+async fn daily_series_uses_utc_measurement_days_and_preserves_unknown_counts() {
+    let (db, store) = fixture().await;
+    seed_bluesky(&store).await;
+    seed_vercel(&store).await;
+    let mock = Mock::start().await;
+    let today = OffsetDateTime::now_utc();
+    let day = |ago| (today - Duration::days(ago)).date().to_string();
+    let collect = async |ago, platform| {
+        mock.collector
+            .collect(&db, &store, platform, today - Duration::days(ago), &[])
+            .await
+            .unwrap();
+    };
+    collect(14, Platforms::All).await;
+    collect(13, Platforms::Bluesky).await;
+    collect(12, Platforms::Vercel).await;
+    mock.metrics.views.store(-1, Relaxed);
+    collect(2, Platforms::Vercel).await;
+    mock.metrics.views.store(0, Relaxed);
+    collect(1, Platforms::Vercel).await;
+    collect(0, Platforms::Bluesky).await;
+    collect(-1, Platforms::Bluesky).await;
+
+    let data = summary(&db).await;
+    assert_eq!(
+        data["daily_series"],
+        json!([
+            {"date": day(13), "blog_views": 4, "bluesky_interactions": 8, "tracked_posts": 2},
+            {"date": day(3), "blog_views": null, "bluesky_interactions": null, "tracked_posts": null},
+            {"date": day(2), "blog_views": 0, "bluesky_interactions": null, "tracked_posts": null},
+            {"date": day(0), "blog_views": null, "bluesky_interactions": 8, "tracked_posts": 2}
+        ])
+    );
+}
+
+#[tokio::test]
 async fn summary_requires_monitoring_or_owner_bearer() {
     let (db, _) = fixture().await;
     let database = db.credential_database();
@@ -855,7 +894,7 @@ async fn summary_requires_monitoring_or_owner_bearer() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             data,
-            json!({"collected_at": null, "accounts": [], "posts": [], "page_views": [], "attention": []})
+            json!({"collected_at": null, "accounts": [], "posts": [], "page_views": [], "attention": [], "daily_series": []})
         );
     }
 }

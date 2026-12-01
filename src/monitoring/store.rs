@@ -112,6 +112,14 @@ struct PageViewWow {
     visitors_7d: Option<i64>,
 }
 
+#[derive(FromRow, Serialize)]
+struct DailyActivity {
+    date: String,
+    blog_views: Option<i64>,
+    bluesky_interactions: Option<i64>,
+    tracked_posts: Option<i64>,
+}
+
 #[derive(Serialize)]
 pub(crate) struct Summary {
     collected_at: Option<String>,
@@ -119,6 +127,7 @@ pub(crate) struct Summary {
     posts: Vec<Compared<Post, PostWow>>,
     page_views: Vec<Compared<PageView, PageViewWow>>,
     attention: Vec<Attention>,
+    daily_series: Vec<DailyActivity>,
 }
 
 impl MonitoringStore {
@@ -502,6 +511,31 @@ impl MonitoringStore {
         )
         .fetch_all(&mut *tx)
         .await?;
+        // Vercel measures the previous complete UTC day. Bluesky counters
+        // sum only the counters reported on the collector's UTC snapshot day.
+        let daily_series = sqlx::query_as(
+            "WITH daily AS (
+                SELECT window_day AS date, sum(pageviews_day) AS blog_views,
+                       NULL AS bluesky_interactions, NULL AS tracked_posts
+                FROM monitoring_page_view_snapshots
+                WHERE platform = 'vercel' AND window_day BETWEEN date('now', '-13 days') AND date('now')
+                GROUP BY window_day
+                UNION ALL
+                SELECT snapshot_date AS date, NULL AS blog_views,
+                       sum(CASE WHEN likes IS NOT NULL OR replies IS NOT NULL
+                                      OR reposts IS NOT NULL OR quotes IS NOT NULL
+                                THEN coalesce(likes, 0) + coalesce(replies, 0) + coalesce(reposts, 0) + coalesce(quotes, 0)
+                           END) AS bluesky_interactions, count(*) AS tracked_posts
+                FROM monitoring_post_snapshots
+                WHERE platform = 'bluesky' AND snapshot_date BETWEEN date('now', '-13 days') AND date('now')
+                GROUP BY snapshot_date
+             )
+             SELECT date, sum(blog_views) AS blog_views, sum(bluesky_interactions) AS bluesky_interactions,
+                    sum(tracked_posts) AS tracked_posts
+             FROM daily GROUP BY date ORDER BY date",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         tx.commit().await?;
 
         let collected_at = accounts
@@ -517,6 +551,7 @@ impl MonitoringStore {
             posts,
             page_views,
             attention,
+            daily_series,
         })
     }
 }

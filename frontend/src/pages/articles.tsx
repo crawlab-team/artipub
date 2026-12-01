@@ -28,7 +28,7 @@ export function ArticlesPage({ id }: { id?: string }) {
   const unavailable = Boolean(id && !view.articles.some(article => article.id === id))
 
   return <>
-    <PageHeading title="Article radar">Review drafts, decisions, and live posts by article.</PageHeading>
+    <PageHeading title="Article Radar">Review drafts, decisions, and live posts by article.</PageHeading>
     {view.loading && <p role="status">Loading articles…</p>}
     {view.error && <p className="error" role="alert">{view.error.message}</p>}
     {!view.loading && !view.error && (unavailable ? <section className="card">
@@ -96,8 +96,12 @@ function DecisionCanvas({ article, destinations }: { article: SelectedArticle; d
     </div>
     <section className="block" aria-labelledby="platform-results">
       <h3 id="platform-results">Platform results</h3>
-      {destinations.length === 0 ? <p className="muted">The agent has not packaged this article yet.</p> :
-        destinations.map(destination => <PlatformResult key={destination.item.attempt_id} destination={destination}/>)}
+      {destinations.length === 0 ? <p className="muted">The agent has not packaged this article yet.</p> : <>
+        <div className="matrix-line matrix-head muted" aria-hidden="true">
+          <span>Platform</span><span>Status</span><span>Version</span>
+        </div>
+        {destinations.map(destination => <PlatformResult key={destination.item.attempt_id} destination={destination}/>)}
+      </>}
     </section>
     <section className="block" aria-labelledby="article-preview">
       <h3 id="article-preview">Article preview</h3>
