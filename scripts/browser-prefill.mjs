@@ -1,5 +1,23 @@
 import { readFile } from 'node:fs/promises'
-import { chromium } from '../frontend/node_modules/playwright-core/index.mjs'
+import { pathToFileURL } from 'node:url'
+
+async function loadPlaywrightCore() {
+  const override = process.env.KIRZNER_PLAYWRIGHT_CORE_PATH
+  const frontendEntry = new URL('../frontend/node_modules/playwright-core/index.mjs', import.meta.url)
+  const candidates = ['playwright-core', frontendEntry.href]
+  if (override) candidates.unshift(pathToFileURL(override).href)
+  for (const candidate of candidates) {
+    try {
+      return await import(candidate)
+    } catch {
+      // Try the next installation location.
+    }
+  }
+  throw new Error(`Cannot load playwright-core. Searched ${candidates.join(', ')}. ` +
+    'Set KIRZNER_PLAYWRIGHT_CORE_PATH to the installed package entry file, or install playwright-core in a node_modules directory accessible from this script.')
+}
+
+const { chromium } = await loadPlaywrightCore()
 
 const adapters = {
   juejin: {
