@@ -179,8 +179,8 @@ or detail codes. The server derives `account_label`, a single-line display
 label of 1–128 characters, from verified non-secret provider identity. It
 uses the normalized Bluesky handle, the GitHub login, the verified Vercel
 project name and `project_id` in the form `project_name (project_id)`. LinkedIn
-member labels use `urn:li:person:<sub>` and can be up to 142 characters. Every
-product rejects caller-supplied labels and stores only the derived value.
+member labels use `urn:li:person:<sub>` and can be up to 142 characters. X member
+labels use `x:<numeric_user_id>`, verified through X. Every product rejects caller-supplied labels and stores only the derived value.
 Error summaries come from a fixed server mapping of codes to safe messages.
 
 ### Encrypted payload
@@ -196,6 +196,8 @@ trimming or normalization. The examples are synthetic.
 | `oauth_token` | `{"access_token":"example","refresh_token":"example"}` with an optional `refresh_token`. |
 | LinkedIn app (`oauth_token`) | `client_id`, `client_secret`, `redirect_uri`. The app row uses the fixed label `LinkedIn OAuth app`. |
 | LinkedIn member (`oauth_token`) | `access_token`, `expires_at` (UTC RFC 3339), `person_urn` (`urn:li:person:<sub>`), optional `refresh_token`. |
+| X OAuth app | `{"client_id":"example","client_secret":"example"}` |
+| X member OAuth token | `{"access_token":"example","expires_at":"2026-12-01T08:00:00.000Z","refresh_token":"example","user_id":"12345","username":"example"}` |
 | `app_password` | `{"identifier":"example","password":"example"}` with a normalized handle as `identifier` for Bluesky. |
 | `api_token` | `{"token":"example"}` is the base form and the GitHub form. |
 | Vercel `api_token` | `{"project_id":"example","team_id":"example","token":"example"}` with `team_id` required for team projects and omitted for personal projects. |
@@ -436,6 +438,60 @@ with its LinkedIn post URN and approval hash. If publication is reported as
 unknown, check LinkedIn for the post before trying again. The CLI defaults
 to `Linkedin-Version: 202611` and accepts `--api-version <YYYYMM>` for
 publishing against another supported version.
+
+### X Pay-Per-Use
+
+Register this exact redirect URI with the X confidential OAuth app and include
+its origin in the serving instance's `KIRZNER_ALLOWED_ORIGINS`.
+
+```text
+https://hp-code-2.tail6262a7.ts.net:4317/api/credentials/oauth/x/callback
+```
+
+Pipe JSON with `client_id` and `client_secret` to
+`kirzner credentials import-x-app`, or pass a transient secret-delivery file
+with `--file <secret-file>`. Use the serving instance's `KIRZNER_DATA_DIR`
+and credential master key. Reimporting replaces the encrypted app version and
+invalidates pending authorizations.
+
+From the browser on the redirect origin, send an owner bearer-authenticated
+POST to `/api/credentials/oauth/x/start`. Open its `authorize_url` in the
+same browser within ten minutes. The callback verifies the browser cookie
+before consuming authorization state, uses PKCE S256, and verifies the X user
+ID before saving an encrypted member credential. The response is
+`{"status":"connected"}`. Get the `x:<id>` member credential ID with
+`kirzner credentials list`. Kirzner refreshes the member token through
+encrypted version replacement when it expires or has five minutes or less
+remaining.
+
+Prepare a JSON document with ordered `posts` and an optional
+`reply_to_tweet_id` for the first post. Each post has `text` and optional
+`images`, each with a `path` relative to the document and a non-empty
+`alt` of up to 1,000 characters. A post may attach up to four PNG, JPEG,
+or WebP images of up to 5 MiB each. The CLI uses conservative X text weighting
+for its 280-character check, without credit for shortened URLs or
+multi-code-point emoji.
+
+```sh
+kirzner publish x --credential <member-id> --post publication.json
+kirzner publish x --credential <member-id> --post publication.json \
+  --approval-hash <reviewed-sha256>
+```
+
+The first command prints the approval hash. The second checks the credential,
+text, ordered image bytes and alt text, and initial reply parent before making
+any X request. The command returns confirmed post IDs and the approval hash.
+Each subsequent post replies to the previous confirmed ID. Check X after an
+unknown result before trying again. If a thread stops after publishing some
+posts, use the last confirmed post as the parent for a separately reviewed
+document containing the remaining posts. X's self-serve reply rules can limit
+which parents the API accepts.
+
+The existing `kirzner monitoring collect` command includes X when an active
+member credential is configured. Use `--platform x` to collect only X.
+It fetches account counters and public metrics for confirmed post IDs saved by
+this publisher. These are Pay-Per-Use reads. Reply and post bodies are not
+persisted. Read the snapshots through `/api/monitoring/summary`.
 
 ## 6. Threat model
 

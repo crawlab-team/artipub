@@ -8,6 +8,7 @@ use crate::{
     credentials::{self, Credential, Error, Payload, Provider, providers::check_status},
     publish,
     storage::LOCAL_WORKSPACE_ID,
+    x::X,
 };
 use reqwest::{Client, Proxy, RequestBuilder};
 use serde::{Serialize, de::DeserializeOwned};
@@ -20,6 +21,7 @@ use zeroize::Zeroizing;
 pub enum Platforms {
     Bluesky,
     Vercel,
+    X,
     All,
 }
 
@@ -28,6 +30,7 @@ impl Platforms {
         match (self, name) {
             (Self::Bluesky | Self::All, "bluesky") => Some(Provider::Bluesky),
             (Self::Vercel | Self::All, "vercel") => Some(Provider::Vercel),
+            (Self::X | Self::All, "x") => Some(Provider::X),
             _ => None,
         }
     }
@@ -45,6 +48,7 @@ pub struct Collection {
 pub struct Collector {
     bluesky: Endpoint,
     vercel: Endpoint,
+    x: Result<X, Error>,
 }
 
 struct Endpoint {
@@ -74,6 +78,7 @@ impl Collector {
                 Url::parse("https://api.vercel.com/").expect("fixed Vercel URL"),
                 provider_client(Client::builder()),
             )?,
+            x: X::live(),
         })
     }
 
@@ -97,7 +102,14 @@ impl Collector {
         Ok(Self {
             bluesky: Endpoint::new(bluesky, client())?,
             vercel: Endpoint::new(vercel, client())?,
+            x: X::live(),
         })
+    }
+
+    /// Inject X endpoints into the existing collector for synthetic tests.
+    pub fn with_x(mut self, x: X) -> Self {
+        self.x = Ok(x);
+        self
     }
 
     pub async fn collect(
@@ -139,45 +151,70 @@ impl Collector {
             let Some(provider) = platforms.provider(&credential.provider) else {
                 continue;
             };
-            if !usable(&credential) {
+            if !usable(&credential)
+                || (provider == Provider::X
+                    && !credential
+                        .account_label
+                        .strip_prefix("x:")
+                        .is_some_and(crate::x::valid_id))
+            {
                 continue;
             }
             ran = true;
-            let result = credentials
-                .use_monitoring(&credential.id, provider, async |payload| match payload {
-                    Payload::Bluesky { identifier, .. } => {
-                        self.bluesky
-                            .collect_bluesky(
-                                &monitoring,
-                                identifier,
-                                &confirmed_posts,
-                                at.date(),
-                                &mut total,
-                            )
-                            .await
+            let result = if provider == Provider::X {
+                match &self.x {
+                    Ok(x) => {
+                        collect_x(
+                            x,
+                            credentials,
+                            &credential.id,
+                            &monitoring,
+                            at.date(),
+                            &mut total,
+                        )
+                        .await
                     }
-                    Payload::Vercel {
-                        token,
-                        project_id,
-                        team_id,
-                    } => {
-                        let target = vercel::Target {
+                    Err(error) => Err(*error),
+                }
+            } else {
+                credentials
+                    .use_monitoring(&credential.id, provider, async |payload| match payload {
+                        Payload::Bluesky { identifier, .. } => {
+                            self.bluesky
+                                .collect_bluesky(
+                                    &monitoring,
+                                    identifier,
+                                    &confirmed_posts,
+                                    at.date(),
+                                    &mut total,
+                                )
+                                .await
+                        }
+                        Payload::Vercel {
                             token,
                             project_id,
-                            team_id: team_id.as_deref(),
-                        };
-                        let paths = tracked
-                            .get(project_id.as_str())
-                            .map_or(&[][..], Vec::as_slice);
-                        self.vercel
-                            .collect_vercel(&monitoring, target, at.date(), &mut total, paths)
-                            .await
-                    }
-                    Payload::GitHub { .. }
-                    | Payload::LinkedInApp { .. }
-                    | Payload::LinkedInMember { .. } => Err(Error::Target),
-                })
-                .await;
+                            team_id,
+                        } => {
+                            let target = vercel::Target {
+                                token,
+                                project_id,
+                                team_id: team_id.as_deref(),
+                            };
+                            let paths = tracked
+                                .get(project_id.as_str())
+                                .map_or(&[][..], Vec::as_slice);
+                            self.vercel
+                                .collect_vercel(&monitoring, target, at.date(), &mut total, paths)
+                                .await
+                        }
+                        Payload::GitHub { .. }
+                        | Payload::LinkedInApp { .. }
+                        | Payload::LinkedInMember { .. }
+                        | Payload::XApp { .. }
+                        | Payload::XMember { .. } => Err(Error::Target),
+                    })
+                    .await
+            };
             if let Err(error) = result {
                 failure.get_or_insert(error);
             }
@@ -185,11 +222,102 @@ impl Collector {
         if let Some(error) = failure {
             return Err(error);
         }
-        if !ran {
+        if !ran && !matches!(platforms, Platforms::X) {
             return Err(Error::NotFound);
         }
         Ok(total)
     }
+}
+
+async fn collect_x(
+    x: &X,
+    credentials: &credentials::Store,
+    credential_id: &str,
+    monitoring: &MonitoringStore,
+    day: time::Date,
+    total: &mut Collection,
+) -> Result<(), Error> {
+    use super::store::{Account, Post};
+    use credentials::{Actor, TargetAction};
+
+    credentials
+        .use_x_member(
+            x,
+            &Actor::system(),
+            credential_id,
+            TargetAction::MonitoringFetch,
+            async |payload| {
+                let Payload::XMember {
+                    access_token,
+                    user_id,
+                    ..
+                } = payload
+                else {
+                    return Err(Error::Target);
+                };
+                let user = x.user(access_token, true).await?;
+                if user.id != *user_id {
+                    return Err(Error::Target);
+                }
+                let label = format!("x:{user_id}");
+                let snapshot_date = day.to_string();
+                let account = Account {
+                    platform: "x".into(),
+                    actor_id: user.id,
+                    handle: label.clone(),
+                    label: label.clone(),
+                    followers: user
+                        .public_metrics
+                        .as_ref()
+                        .and_then(|m| count(m.followers_count)),
+                    posts_count: user
+                        .public_metrics
+                        .as_ref()
+                        .and_then(|m| count(m.tweet_count)),
+                    snapshot_date: snapshot_date.clone(),
+                    collected_at: total.collected_at.clone(),
+                };
+                let receipt_times: BTreeMap<_, _> =
+                    credentials.x_posts(user_id).await?.into_iter().collect();
+                let ids: Vec<_> = receipt_times.keys().map(String::as_str).collect();
+                let mut snapshots = Vec::new();
+                for batch in ids.chunks(100) {
+                    for post in x.owned_posts(access_token, user_id, batch).await? {
+                        let url = format!("https://x.com/i/web/status/{}", post.id);
+                        let metrics = post.public_metrics.as_ref();
+                        snapshots.push((
+                            Post {
+                                published_at: receipt_times.get(&post.id).cloned(),
+                                id: post.id,
+                                platform: "x".into(),
+                                uri: url.clone(),
+                                actor_id: user_id.clone(),
+                                handle: label.clone(),
+                                product_slug: None,
+                                label: None,
+                                title: None,
+                                text_excerpt: None,
+                                url,
+                                snapshot_date: snapshot_date.clone(),
+                                collected_at: total.collected_at.clone(),
+                                views: metrics.and_then(|m| count(m.impression_count)),
+                                likes: metrics.and_then(|m| count(m.like_count)),
+                                reposts: metrics.and_then(|m| count(m.retweet_count)),
+                                replies: metrics.and_then(|m| count(m.reply_count)),
+                                quotes: metrics.and_then(|m| count(m.quote_count)),
+                                unreplied_comments_count: None,
+                            },
+                            None,
+                        ));
+                    }
+                }
+                monitoring.save_social(&account, &snapshots).await?;
+                total.accounts += 1;
+                total.posts += snapshots.len();
+                Ok(())
+            },
+        )
+        .await
 }
 
 fn usable(credential: &Credential) -> bool {

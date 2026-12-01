@@ -186,7 +186,7 @@ impl MonitoringStore {
         tx.commit().await
     }
 
-    pub(super) async fn save_bluesky(
+    pub(super) async fn save_social(
         &self,
         account: &Account,
         posts: &[(Post, Option<Vec<String>>)],

@@ -1,3 +1,6 @@
+mod x;
+use x::record_x_health;
+
 use super::{
     Action, Actor, Error, Payload, Provider, Result, TargetAction, crypto,
     providers::{Verification, VerifiedIdentity, Verifier},
@@ -303,7 +306,7 @@ impl Store {
         payload: &Payload,
         verified: &Verification,
     ) -> Result<Credential> {
-        if payload.provider() == Provider::LinkedIn {
+        if matches!(payload.provider(), Provider::LinkedIn | Provider::X) {
             return Err(Error::Invalid);
         }
         payload.validate()?;
@@ -326,7 +329,7 @@ impl Store {
         payload: &Payload,
         verified: &Verification,
     ) -> Result<Credential> {
-        if payload.provider() == Provider::LinkedIn {
+        if matches!(payload.provider(), Provider::LinkedIn | Provider::X) {
             return Err(Error::Invalid);
         }
         payload.validate()?;
@@ -360,7 +363,7 @@ impl Store {
     pub(super) async fn linkedin_app(&self) -> Result<Credential> {
         let mut conn = self.database.pool.acquire().await?;
         self.active(&mut conn).await?;
-        let id = active_linkedin_binding(&mut conn, "oauth:app")
+        let id = active_oauth_binding(&mut conn, Provider::LinkedIn, "oauth:app")
             .await?
             .ok_or(Error::NotFound)?;
         metadata(&mut conn, &id).await
@@ -375,6 +378,16 @@ impl Store {
         if payload.provider() != Provider::LinkedIn {
             return Err(Error::Invalid);
         }
+        self.save_oauth(actor, payload, checked, None).await
+    }
+
+    async fn save_oauth(
+        &self,
+        actor: &Actor,
+        payload: &Payload,
+        checked: &Verification,
+        expected_app: Option<(&str, i32)>,
+    ) -> Result<Credential> {
         payload.validate()?;
         if expired(checked.expires_at) {
             return Err(Error::ProviderExpired);
@@ -383,7 +396,14 @@ impl Store {
         let key = self.reserve(1).await?;
         let mut tx = self.database.write().await?;
         self.confirm_reservation(&mut tx, key).await?;
-        let credential = if let Some(id) = active_linkedin_binding(&mut tx, account).await? {
+        let provider = payload.provider();
+        if let Some((id, version)) = expected_app {
+            let app = metadata(&mut tx, id).await?;
+            if app.current_version != Some(version) || app.provider != provider.as_str() {
+                return Err(Error::Conflict);
+            }
+        }
+        let credential = if let Some(id) = active_oauth_binding(&mut tx, provider, account).await? {
             let version = metadata(&mut tx, &id)
                 .await?
                 .current_version
@@ -558,12 +578,31 @@ impl Store {
         id: &str,
         verifier: &dyn Verifier,
     ) -> Result<Credential> {
+        self.verify_with_x(actor, id, verifier, None).await
+    }
+
+    pub(super) async fn verify_with_x(
+        &self,
+        actor: &Actor,
+        id: &str,
+        verifier: &dyn Verifier,
+        x: Option<Result<&crate::x::X>>,
+    ) -> Result<Credential> {
         let mut tx = self.database.write().await?;
         self.active(&mut tx).await?;
-        let version = metadata(&mut tx, id)
-            .await?
-            .current_version
-            .ok_or(Error::Unavailable)?;
+        let row = metadata(&mut tx, id).await?;
+        if row.provider == Provider::X.as_str() {
+            tx.commit().await?;
+            let is_app = row.account_label == "X OAuth app";
+            return match x {
+                Some(x) => self.verify_x(x?, actor, id, is_app).await,
+                None => {
+                    self.verify_x(&crate::x::X::live()?, actor, id, is_app)
+                        .await
+                }
+            };
+        }
+        let version = row.current_version.ok_or(Error::Unavailable)?;
         let payload = load_envelope(&mut tx, id).await?.open(&self.keys)?;
         let operation = if matches!(payload, Payload::LinkedInMember { .. }) {
             Some(
@@ -661,7 +700,7 @@ impl Store {
         };
         let result = match active {
             Ok(()) => {
-                self.match_payload(&mut tx, credential.as_ref(), binding)
+                self.match_payload(&mut tx, credential.as_ref(), target, binding)
                     .await
             }
             Err(error) => Err(error),
@@ -712,20 +751,22 @@ impl Store {
         &self,
         tx: &mut SqliteConnection,
         credential: Option<&Credential>,
+        target: TargetAction,
         binding: impl FnOnce(&Payload) -> bool,
     ) -> Result<(i32, Payload)> {
         let row = credential.ok_or(Error::NotFound)?;
         let version = row.current_version.ok_or(Error::Unavailable)?;
-        if !matches!(row.status.as_str(), "valid" | "expiring") {
+        if !matches!(row.status.as_str(), "valid" | "expiring") && target != TargetAction::XVerify {
             return Err(Error::Unavailable);
         }
-        if let Some(expires) = &row.expires_at
+        let payload = load_envelope(tx, &row.id).await?.open(&self.keys)?;
+        if !matches!(payload, Payload::XMember { .. })
+            && let Some(expires) = &row.expires_at
             && OffsetDateTime::parse(expires, &Rfc3339).map_err(|_| Error::Envelope)?
                 <= OffsetDateTime::now_utc()
         {
             return Err(Error::Unavailable);
         }
-        let payload = load_envelope(tx, &row.id).await?.open(&self.keys)?;
         if !binding(&payload) {
             return Err(Error::Target);
         }
@@ -760,6 +801,9 @@ impl Store {
             }
         }
         event.insert(&mut tx, &use_.actor).await?;
+        if use_.target == TargetAction::XVerify {
+            record_x_health(&mut tx, use_, result).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -878,7 +922,7 @@ fn import_result(provider: Provider, row: Credential, imported: bool) -> Result<
     let names: &[_] = match provider {
         Provider::Bluesky => &["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"],
         Provider::GitHub => &["GITHUB_TOKEN"],
-        Provider::Vercel | Provider::LinkedIn => return Err(Error::Invalid),
+        Provider::Vercel | Provider::LinkedIn | Provider::X => return Err(Error::Invalid),
     };
     let env_vars = if matches!(row.status.as_str(), "valid" | "expiring") {
         names
@@ -975,14 +1019,16 @@ async fn envelopes(conn: &mut SqliteConnection) -> Result<Vec<Envelope>> {
     .await?)
 }
 
-async fn active_linkedin_binding(
+async fn active_oauth_binding(
     conn: &mut SqliteConnection,
+    provider: Provider,
     account: &str,
 ) -> Result<Option<String>> {
     Ok(sqlx::query_scalar(
         "SELECT c.id FROM credentials c JOIN credential_account_bindings b ON b.credential_id = c.id
-         WHERE b.provider = 'linkedin' AND b.account = ? AND c.current_version IS NOT NULL",
+         WHERE b.provider = ? AND b.account = ? AND c.current_version IS NOT NULL",
     )
+    .bind(provider.as_str())
     .bind(account)
     .fetch_optional(conn)
     .await?)

@@ -44,6 +44,10 @@ pub enum Error {
     ApprovalMismatch,
     #[error("LinkedIn publication outcome is unknown. Check LinkedIn before trying again")]
     PublishUnknown,
+    #[error("X approval hash does not match the publication")]
+    XApprovalMismatch,
+    #[error("X publication outcome is unknown. Check X before trying again")]
+    XPublishUnknown,
     #[error("Set both BLUESKY_HANDLE and BLUESKY_APP_PASSWORD")]
     PartialBluesky,
 }
@@ -71,7 +75,8 @@ impl Error {
             Self::ProviderExpired => "provider_expired",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::ApprovalMismatch => "approval_mismatch",
-            Self::PublishUnknown => "publish_unknown",
+            Self::PublishUnknown | Self::XPublishUnknown => "publish_unknown",
+            Self::XApprovalMismatch => "approval_mismatch",
             Self::PartialBluesky => "partial_bluesky_environment",
         }
     }
@@ -86,6 +91,7 @@ pub enum Provider {
     #[serde(rename = "linkedin")]
     LinkedIn,
     Vercel,
+    X,
 }
 
 impl Provider {
@@ -95,6 +101,7 @@ impl Provider {
             Self::GitHub => "github",
             Self::LinkedIn => "linkedin",
             Self::Vercel => "vercel",
+            Self::X => "x",
         }
     }
 
@@ -102,7 +109,7 @@ impl Provider {
         match self {
             Self::Bluesky => "app_password",
             Self::GitHub | Self::Vercel => "api_token",
-            Self::LinkedIn => "oauth_token",
+            Self::LinkedIn | Self::X => "oauth_token",
         }
     }
 
@@ -112,6 +119,7 @@ impl Provider {
             "github" => Ok(Self::GitHub),
             "linkedin" => Ok(Self::LinkedIn),
             "vercel" => Ok(Self::Vercel),
+            "x" => Ok(Self::X),
             _ => Err(Error::Invalid),
         }
     }
@@ -152,6 +160,8 @@ pub enum TargetAction {
     MonitoringFetch,
     LinkedInOAuth,
     LinkedInVerify,
+    XOAuth,
+    XVerify,
 }
 
 impl TargetAction {
@@ -164,6 +174,8 @@ impl TargetAction {
             Self::MonitoringFetch => "monitoring.fetch",
             Self::LinkedInOAuth => "linkedin.oauth",
             Self::LinkedInVerify => "linkedin.verify",
+            Self::XOAuth => "x.oauth",
+            Self::XVerify => "x.verify",
         }
     }
 }
@@ -236,6 +248,17 @@ pub enum Payload {
         person_urn: String,
         refresh_token: Option<String>,
     },
+    XApp {
+        client_id: String,
+        client_secret: String,
+    },
+    XMember {
+        access_token: String,
+        expires_at: String,
+        refresh_token: String,
+        user_id: String,
+        username: String,
+    },
 }
 
 impl std::fmt::Debug for Payload {
@@ -251,8 +274,18 @@ impl Drop for Payload {
         match self {
             Self::Bluesky { password, .. } => password.zeroize(),
             Self::GitHub { token } | Self::Vercel { token, .. } => token.zeroize(),
-            Self::LinkedInApp { client_secret, .. } => client_secret.zeroize(),
+            Self::LinkedInApp { client_secret, .. } | Self::XApp { client_secret, .. } => {
+                client_secret.zeroize()
+            }
             Self::LinkedInMember {
+                access_token,
+                refresh_token,
+                ..
+            } => {
+                access_token.zeroize();
+                refresh_token.zeroize();
+            }
+            Self::XMember {
                 access_token,
                 refresh_token,
                 ..
@@ -321,6 +354,30 @@ enum LinkedInPayload {
     Member(LinkedInMemberPayload<String>),
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct XAppPayload<T> {
+    client_id: T,
+    client_secret: T,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct XMemberPayload<T> {
+    access_token: T,
+    expires_at: T,
+    refresh_token: T,
+    user_id: T,
+    username: T,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum XPayload {
+    App(XAppPayload<String>),
+    Member(XMemberPayload<String>),
+}
+
 fn present_string<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Option<T>, D::Error> {
@@ -334,6 +391,7 @@ impl Payload {
             Self::GitHub { .. } => Provider::GitHub,
             Self::Vercel { .. } => Provider::Vercel,
             Self::LinkedInApp { .. } | Self::LinkedInMember { .. } => Provider::LinkedIn,
+            Self::XApp { .. } | Self::XMember { .. } => Provider::X,
         }
     }
 
@@ -376,6 +434,19 @@ impl Payload {
                     },
                 }
             }
+            Provider::X => match serde_json::from_slice(bytes).map_err(|_| Error::Invalid)? {
+                XPayload::App(input) => Self::XApp {
+                    client_id: input.client_id,
+                    client_secret: input.client_secret,
+                },
+                XPayload::Member(input) => Self::XMember {
+                    access_token: input.access_token,
+                    expires_at: input.expires_at,
+                    refresh_token: input.refresh_token,
+                    user_id: input.user_id,
+                    username: input.username,
+                },
+            },
         };
         payload.validate()?;
         Ok(payload)
@@ -425,6 +496,23 @@ impl Payload {
                         .as_ref()
                         .is_none_or(|token| !token.trim().is_empty())
             }
+            Self::XApp {
+                client_id,
+                client_secret,
+            } => target_segment(client_id) && !client_secret.trim().is_empty(),
+            Self::XMember {
+                access_token,
+                expires_at,
+                refresh_token,
+                user_id,
+                username,
+            } => {
+                !access_token.trim().is_empty()
+                    && !refresh_token.trim().is_empty()
+                    && x_expiry(expires_at).is_ok()
+                    && crate::x::valid_id(user_id)
+                    && crate::x::valid_username(username)
+            }
         };
         valid.then_some(()).ok_or(Error::Invalid)
     }
@@ -469,6 +557,26 @@ impl Payload {
                 person_urn,
                 refresh_token: refresh_token.as_ref(),
             }),
+            Self::XApp {
+                client_id,
+                client_secret,
+            } => serde_json::to_vec(&XAppPayload {
+                client_id,
+                client_secret,
+            }),
+            Self::XMember {
+                access_token,
+                expires_at,
+                refresh_token,
+                user_id,
+                username,
+            } => serde_json::to_vec(&XMemberPayload {
+                access_token,
+                expires_at,
+                refresh_token,
+                user_id,
+                username,
+            }),
         };
         bytes.map(Zeroizing::new).map_err(|_| Error::Invalid)
     }
@@ -478,9 +586,17 @@ impl Payload {
             Self::Bluesky { password, .. } => password,
             Self::GitHub { token } | Self::Vercel { token, .. } => token,
             Self::LinkedInApp { client_secret, .. } => client_secret,
-            Self::LinkedInMember { access_token, .. } => access_token,
+            Self::LinkedInMember { access_token, .. } | Self::XMember { access_token, .. } => {
+                access_token
+            }
+            Self::XApp { client_secret, .. } => client_secret,
         }
     }
+}
+
+fn x_expiry(value: &str) -> Result<OffsetDateTime> {
+    OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+        .map_err(|_| Error::Invalid)
 }
 
 pub(crate) fn valid_linkedin_subject(value: &str) -> bool {
@@ -518,6 +634,7 @@ mod tests {
             Provider::GitHub,
             Provider::LinkedIn,
             Provider::Vercel,
+            Provider::X,
         ] {
             let wire = serde_json::to_value(provider).unwrap();
             assert_eq!(wire, provider.as_str());

@@ -70,7 +70,10 @@ impl Verifier for SyntheticVerifier {
                     project_name: "kirzner-staging".into(),
                     project_id: project_id.clone(),
                 },
-                Payload::LinkedInApp { .. } | Payload::LinkedInMember { .. } => {
+                Payload::LinkedInApp { .. }
+                | Payload::LinkedInMember { .. }
+                | Payload::XApp { .. }
+                | Payload::XMember { .. } => {
                     return Err(Error::Target);
                 }
             };
@@ -769,4 +772,128 @@ async fn normative_envelope_opens_after_rewrap_without_old_key() {
         ),
         Ok(Payload::GitHub { .. })
     ));
+}
+
+#[tokio::test]
+async fn migration_0005_upgrades_0004_and_x_app_survives_key_rotation() {
+    use kirzner::credentials::Provider;
+    use sqlx::migrate::Migrator;
+
+    const APP_SECRET: &str = "synthetic-x-app-secret";
+    const REPLACEMENT: &str = "synthetic-x-app-replacement";
+    let scratch = Scratch::new();
+    let options: sqlx::sqlite::SqliteConnectOptions = scratch.url().parse().unwrap();
+    let pool = SqlitePool::connect_with(options.create_if_missing(true).foreign_keys(true))
+        .await
+        .unwrap();
+    let current = sqlx::migrate!("./migrations/sqlite");
+    let previous = Migrator::with_migrations(
+        current
+            .iter()
+            .filter(|migration| migration.version <= 4)
+            .cloned()
+            .collect(),
+    );
+    previous.run(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, 4);
+    sqlx::query("INSERT INTO campaigns VALUES ('old','old','Old campaign','','2026-12-01','2026-12-02','2026-12-01')")
+        .execute(&pool).await.unwrap();
+    pool.close().await;
+
+    let db = BusinessStore::connect(&scratch.url())
+        .await
+        .unwrap()
+        .credential_database();
+    let store = db.open(keys(OLD, None)).await.unwrap();
+    let actor = Actor::owner("owner").unwrap();
+    let input = |secret| {
+        serde_json::to_vec(&json!({"client_id": "synthetic-client","client_secret": secret}))
+            .unwrap()
+    };
+    let invalid =
+        json!({"client_id":"synthetic-client","client_secret":APP_SECRET,"name":"caller label"});
+    assert!(matches!(
+        Payload::parse(Provider::X, invalid.to_string().as_bytes()),
+        Err(Error::Invalid)
+    ));
+    let initial = store
+        .import_x_app(&actor, &input(APP_SECRET))
+        .await
+        .unwrap();
+    assert_eq!(initial.provider, "x");
+    assert_eq!(initial.current_version, Some(1));
+    let rotated = store
+        .import_x_app(&actor, &input(REPLACEMENT))
+        .await
+        .unwrap();
+    assert_eq!(rotated.id, initial.id);
+    assert_eq!(rotated.current_version, Some(2));
+    let rotating = db.open(keys(NEW, Some(OLD))).await.unwrap();
+    rotating.rotate_kek(&actor).await.unwrap();
+    let store = db.open(keys(NEW, None)).await.unwrap();
+    let mut row = store
+        .verify(&actor, &initial.id, &SyntheticVerifier)
+        .await
+        .unwrap();
+    assert_eq!(row.account_label, "X OAuth app");
+    assert_eq!(row.current_version, Some(2));
+    assert_eq!(row.status, "valid");
+
+    let pool = SqlitePool::connect(&scratch.url()).await.unwrap();
+    let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(version, 5);
+    let campaign: String = sqlx::query_scalar("SELECT title FROM campaigns WHERE id = 'old'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(campaign, "Old campaign");
+    let ids: i64 = sqlx::query_scalar("SELECT count(*) FROM x_post_receipts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ids, 0);
+    let ciphertexts: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT ciphertext FROM credential_versions WHERE credential_id = ?")
+            .bind(&initial.id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(ciphertexts.len(), 2);
+    for ciphertext in ciphertexts {
+        for secret in [APP_SECRET, REPLACEMENT] {
+            assert!(
+                !ciphertext
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_bytes())
+            );
+        }
+    }
+    // The provider is part of the authenticated envelope, even though the DB accepts X.
+    sqlx::query("UPDATE credentials SET provider = 'linkedin' WHERE id = ?")
+        .bind(&initial.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.verify(&actor, &initial.id, &SyntheticVerifier).await,
+        Err(Error::Envelope)
+    ));
+    sqlx::query("UPDATE credentials SET provider = 'x' WHERE id = ?")
+        .bind(&initial.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    row = store
+        .verify(&actor, &initial.id, &SyntheticVerifier)
+        .await
+        .unwrap();
+    assert_eq!(row.current_version, Some(2));
+    pool.close().await;
 }

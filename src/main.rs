@@ -2,7 +2,7 @@ use kirzner::{
     AppState, BusinessStore, campaign, credentials, linkedin,
     model::{Command, DraftEvidenceKind, OverwriteCheck},
     monitoring::{Collector, Platforms},
-    publish, router_with_allowed_origins,
+    publish, router_with_allowed_origins, x,
 };
 use std::{
     collections::BTreeMap,
@@ -38,11 +38,13 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     kirzner campaign check-bluesky-health [url]\n  \
     kirzner campaign run <campaign.md> --use-credential-store \
     [--bluesky-credential <id>] [--github-credential <id>]\n  \
-    kirzner monitoring collect [--platform bluesky|vercel|all] [--track-path <project_id>=<path>]...\n  \
+    kirzner monitoring collect [--platform bluesky|vercel|x|all] [--track-path <project_id>=<path>]...\n  \
     kirzner credentials <import-env|rotate-kek|list>\n  \
     kirzner credentials import-linkedin-app [--file <secret-file>]\n  \
     kirzner publish linkedin --credential <id> --post <post.json> \
     [--approval-hash <sha256>] [--api-version <YYYYMM>]\n  \
+    kirzner credentials import-x-app [--file <secret-file>]\n  \
+    kirzner publish x --credential <id> --post <publication.json> [--approval-hash <sha256>]\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
 
@@ -385,6 +387,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     platforms = Some(match text(value)? {
                         "bluesky" => Platforms::Bluesky,
                         "vercel" => Platforms::Vercel,
+                        "x" => Platforms::X,
                         "all" => Platforms::All,
                         _ => return Err(usage().into()),
                     });
@@ -427,6 +430,13 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         && command == "linkedin"
     {
         linkedin_cli(&data, rest).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [group, command, rest @ ..] = args.as_slice()
+        && group == "publish"
+        && command == "x"
+    {
+        x_cli(&data, rest).await?;
         return Ok(ExitCode::SUCCESS);
     }
     if let [group, command, rest @ ..] = args.as_slice()
@@ -617,7 +627,7 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
         providers::LiveVerifier,
     };
     match args {
-        [verb, args @ ..] if verb == "import-linkedin-app" => {
+        [verb, args @ ..] if verb == "import-linkedin-app" || verb == "import-x-app" => {
             let flags = flags_optional(args, &[], &["--file"])?;
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
             const LIMIT: u64 = 64 * 1024;
@@ -630,7 +640,7 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
                 if stdin.is_terminal() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "Supply LinkedIn app JSON via piped stdin or --file",
+                        "Supply OAuth app JSON via piped stdin or --file",
                     )
                     .into());
                 }
@@ -641,7 +651,12 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
             }
             let database = open_business_store(data).await?.credential_database();
             let store = database.open(Keys::from_env()?).await?;
-            let app = store.import_linkedin_app(&Actor::system(), &bytes).await?;
+            let actor = Actor::system();
+            let app = if verb == "import-x-app" {
+                store.import_x_app(&actor, &bytes).await?
+            } else {
+                store.import_linkedin_app(&actor, &bytes).await?
+            };
             println!("{}", serde_json::to_string_pretty(&app)?);
         }
         [verb, args @ ..] if verb == "issue-token" => {
@@ -727,6 +742,50 @@ async fn linkedin_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std:
         println!("{}", serde_json::to_string_pretty(&receipt)?);
     } else {
         println!("{}", linkedin::approval_hash(credential, &post)?);
+    }
+    Ok(())
+}
+
+async fn x_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let flags = flags_optional(args, &["--credential", "--post"], &["--approval-hash"])?;
+    let credential = text(flags["--credential"])?;
+    let path = Path::new(flags["--post"]);
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(credentials::Error::Invalid.into());
+    }
+    let mut publication: x::Publication =
+        serde_json::from_slice(&bytes).map_err(|_| credentials::Error::Invalid)?;
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    for image in publication
+        .posts
+        .iter_mut()
+        .flat_map(|post| &mut post.images)
+    {
+        image.path = directory.join(&image.path);
+    }
+    if let Some(hash) = flags.get("--approval-hash") {
+        let store = open_business_store(data)
+            .await?
+            .credential_database()
+            .open(credentials::crypto::Keys::from_env()?)
+            .await?;
+        let receipt = x::X::live()?
+            .publish(
+                &store,
+                &credentials::Actor::system(),
+                credential,
+                &publication,
+                text(hash)?,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        println!("{}", serde_json::to_string_pretty(&receipt)?);
+    } else {
+        println!("{}", x::approval_hash(credential, &publication)?);
     }
     Ok(())
 }
