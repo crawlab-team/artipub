@@ -65,10 +65,10 @@ fn resolve_script_path(
     }
     if let Some(parent) = exe.and_then(std::path::Path::parent) {
         checked.push(parent.join("scripts/browser-prefill.mjs"));
-        if parent.file_name().is_some_and(|name| name == "bin") {
-            if let Some(grandparent) = parent.parent() {
-                checked.push(grandparent.join("scripts/browser-prefill.mjs"));
-            }
+        if parent.file_name().is_some_and(|name| name == "bin")
+            && let Some(grandparent) = parent.parent()
+        {
+            checked.push(grandparent.join("scripts/browser-prefill.mjs"));
         }
     }
     checked.push(cwd.join("scripts/browser-prefill.mjs"));
@@ -85,37 +85,6 @@ fn resolve_script_path(
                     .join(", "),
             )
         })
-}
-
-#[cfg(test)]
-mod script_path_tests {
-    use super::*;
-    #[test]
-    fn script_resolution_prefers_env_then_executable_then_cwd() {
-        let root = std::env::temp_dir().join(format!("kirzner-script-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let env = root.join("env.mjs");
-        let exe_dir = root.join("bin");
-        let cwd = root.join("cwd");
-        std::fs::create_dir_all(&exe_dir).unwrap();
-        std::fs::create_dir_all(&cwd).unwrap();
-        let exe_script = exe_dir.join("scripts/browser-prefill.mjs");
-        std::fs::create_dir_all(exe_script.parent().unwrap()).unwrap();
-        std::fs::write(&exe_script, "").unwrap();
-        let cwd_script = cwd.join("scripts/browser-prefill.mjs");
-        std::fs::create_dir_all(cwd_script.parent().unwrap()).unwrap();
-        std::fs::write(&cwd_script, "").unwrap();
-        std::fs::write(&env, "").unwrap();
-        assert_eq!(
-            resolve_script_path(Some(env.clone()), Some(&exe_dir.join("kirzner")), &cwd).unwrap(),
-            env
-        );
-        assert_eq!(
-            resolve_script_path(None, Some(&exe_dir.join("kirzner")), &cwd).unwrap(),
-            exe_script
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
 }
 
 pub fn platform(name: &str) -> Result<Provider> {
@@ -154,5 +123,36 @@ fn editor_url(provider: Provider) -> Result<&'static str> {
         Provider::Xiaohongshu => Ok("https://creator.xiaohongshu.com/publish/publish"),
         Provider::WechatOa => Ok("https://mp.weixin.qq.com/"),
         _ => Err(Error::UnsupportedPlatform),
+    }
+}
+
+#[cfg(test)]
+mod script_path_tests {
+    use super::*;
+    #[test]
+    fn script_resolution_prefers_env_then_executable_then_cwd() {
+        let root = std::env::temp_dir().join(format!("kirzner-script-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let env = root.join("env.mjs");
+        let exe_dir = root.join("bin");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let exe_script = exe_dir.join("scripts/browser-prefill.mjs");
+        std::fs::create_dir_all(exe_script.parent().unwrap()).unwrap();
+        std::fs::write(&exe_script, "").unwrap();
+        let cwd_script = cwd.join("scripts/browser-prefill.mjs");
+        std::fs::create_dir_all(cwd_script.parent().unwrap()).unwrap();
+        std::fs::write(&cwd_script, "").unwrap();
+        std::fs::write(&env, "").unwrap();
+        assert_eq!(
+            resolve_script_path(Some(env.clone()), Some(&exe_dir.join("kirzner")), &cwd).unwrap(),
+            env
+        );
+        assert_eq!(
+            resolve_script_path(None, Some(&exe_dir.join("kirzner")), &cwd).unwrap(),
+            exe_script
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

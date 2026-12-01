@@ -203,22 +203,6 @@ pub fn validate_browser_prefill(
     Ok(())
 }
 
-#[cfg(test)]
-mod browser_prefill_tests {
-    use super::*;
-    #[test]
-    fn refuses_posted_draft_and_held_items_unless_allowed() {
-        assert!(validate_browser_prefill("posted", "", true, true).is_err());
-        assert!(validate_browser_prefill("draft", "", false, false).is_err());
-        assert!(
-            validate_browser_prefill("approved", "operator hold: legal review", false, false)
-                .is_err()
-        );
-        assert!(validate_browser_prefill("draft", "", true, false).is_ok());
-        assert!(validate_browser_prefill("approved", "on hold", false, true).is_ok());
-    }
-}
-
 impl CampaignStore {
     pub(crate) fn new(pool: SqlitePool) -> Self {
         Self { pool }
@@ -692,4 +676,20 @@ pub(crate) async fn rollup(
     )
     .bind(campaign)
     .fetch_one(&mut **tx).await
+}
+
+#[cfg(test)]
+mod browser_prefill_tests {
+    use super::*;
+    #[test]
+    fn refuses_posted_draft_and_held_items_unless_allowed() {
+        assert!(validate_browser_prefill("posted", "", true, true).is_err());
+        assert!(validate_browser_prefill("draft", "", false, false).is_err());
+        assert!(
+            validate_browser_prefill("approved", "operator hold: legal review", false, false)
+                .is_err()
+        );
+        assert!(validate_browser_prefill("draft", "", true, false).is_ok());
+        assert!(validate_browser_prefill("approved", "on hold", false, true).is_ok());
+    }
 }
