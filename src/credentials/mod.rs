@@ -381,7 +381,7 @@ impl Payload {
         Ok(payload)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let valid = match self {
             Self::Bluesky {
                 identifier,
@@ -484,7 +484,7 @@ impl Payload {
 }
 
 pub(crate) fn valid_linkedin_subject(value: &str) -> bool {
-    value.len() <= 124 && target_segment(value)
+    value.len() <= 128 && target_segment(value)
 }
 
 fn target_segment(value: &str) -> bool {
@@ -494,7 +494,7 @@ fn target_segment(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-fn timestamp(at: OffsetDateTime) -> String {
+pub(crate) fn timestamp(at: OffsetDateTime) -> String {
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
         at.year(),

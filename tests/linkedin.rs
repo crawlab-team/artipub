@@ -3,7 +3,7 @@ use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
     extract::{Request, State},
-    http::{Method, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use kirzner::{
@@ -37,6 +37,8 @@ const CLIENT_SECRET: &str = "synthetic-app-secret";
 const ACCESS: &str = "synthetic-access-token";
 const REFRESH: &str = "synthetic-refresh-token";
 const CODE: &str = "synthetic-code";
+const PERSON_URN: &str = "urn:li:person:person-42";
+const BIND_COOKIE: &str = "kirzner_oauth_bind";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic";
 const GIF: &[u8] = b"GIF89asynthetic";
 
@@ -101,7 +103,7 @@ struct Mock {
     calls: Mutex<Vec<String>>,
     posts: Mutex<Vec<Value>>,
     profile_name: Mutex<String>,
-    wrong_subject: AtomicBool,
+    profile_sub: Mutex<String>,
     fail_post: AtomicBool,
     unsafe_upload_url: AtomicBool,
 }
@@ -114,7 +116,7 @@ async fn mock_server() -> (LinkedIn, Arc<Mock>) {
         calls: Mutex::default(),
         posts: Mutex::default(),
         profile_name: Mutex::new("Alice Example".into()),
-        wrong_subject: AtomicBool::default(),
+        profile_sub: Mutex::new("person-42".into()),
         fail_post: AtomicBool::default(),
         unsafe_upload_url: AtomicBool::default(),
     });
@@ -166,7 +168,7 @@ async fn mock_endpoint(State(mock): State<Arc<Mock>>, request: Request) -> Respo
             .into_response()
         }
         (Method::GET, "/v2/userinfo") => axum::Json(json!({
-            "sub": if mock.wrong_subject.load(Ordering::Relaxed) { "different-person" } else { "person-42" },
+            "sub": *mock.profile_sub.lock().unwrap(),
             "name": *mock.profile_name.lock().unwrap(),
             "email": "ignored@example.test"
         }))
@@ -238,9 +240,23 @@ async fn request(
     path: &str,
     token: Option<&str>,
 ) -> (StatusCode, Bytes) {
+    let (status, body, _) = request_with_cookie(router, method, path, token, None).await;
+    (status, body)
+}
+
+async fn request_with_cookie(
+    router: &Router,
+    method: Method,
+    path: &str,
+    token: Option<&str>,
+    cookie: Option<&str>,
+) -> (StatusCode, Bytes, HeaderMap) {
     let mut request = Request::builder().method(method).uri(path);
     if let Some(token) = token {
         request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
     }
     let response = router
         .clone()
@@ -252,20 +268,22 @@ async fn request(
         assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
     }
     let status = response.status();
+    let headers = response.headers().clone();
     let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
     let text = std::str::from_utf8(&body).unwrap();
     for secret in [ACCESS, REFRESH, CLIENT_SECRET, CODE] {
         assert!(!text.contains(secret));
     }
-    (status, body)
+    (status, body, headers)
 }
 
-async fn start(router: &Router, owner: &str) -> String {
-    let (status, bytes) = request(
+async fn start(router: &Router, owner: &str) -> (String, String) {
+    let (status, bytes, headers) = request_with_cookie(
         router,
         Method::POST,
         "/api/credentials/oauth/linkedin/start",
         Some(owner),
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -289,11 +307,23 @@ async fn start(router: &Router, owner: &str) -> String {
     );
     assert_eq!(params.get("redirect_uri").unwrap(), REDIRECT_URI);
     assert_eq!(params.len(), 5);
-    params.get("state").unwrap().to_string()
+    let set_cookie = headers[header::SET_COOKIE].to_str().unwrap();
+    let (cookie, attrs) = set_cookie.split_once("; ").unwrap();
+    assert!(cookie.starts_with(&format!("{BIND_COOKIE}=")));
+    assert_eq!(
+        attrs,
+        "HttpOnly; SameSite=Lax; Path=/api/credentials/oauth/linkedin/callback; Max-Age=600; Secure"
+    );
+    assert!(!String::from_utf8_lossy(&bytes).contains(cookie.split_once('=').unwrap().1));
+    (params.get("state").unwrap().to_string(), cookie.to_string())
 }
 
 fn callback(state: &str) -> String {
     format!("/api/credentials/oauth/linkedin/callback?state={state}&code={CODE}")
+}
+
+async fn complete(router: &Router, state: &str, cookie: &str) -> (StatusCode, Bytes, HeaderMap) {
+    request_with_cookie(router, Method::GET, &callback(state), None, Some(cookie)).await
 }
 
 fn assert_pair(audit: &kirzner::credentials::AuditPage, target: &str, result: &str) {
@@ -359,7 +389,7 @@ async fn oauth_consumes_state_once_and_keeps_member_identity_and_secrets_in_the_
             StatusCode::BAD_REQUEST
         );
     }
-    let pending = start(&router, &owner).await;
+    let (pending, cookie) = start(&router, &owner).await;
     // Rotating the app invalidates pending grants before the provider is called.
     let rotated = store
         .import_linkedin_app(&actor, &app_document())
@@ -368,21 +398,39 @@ async fn oauth_consumes_state_once_and_keeps_member_identity_and_secrets_in_the_
     assert_eq!(app.id, rotated.id);
     assert_eq!(rotated.current_version, Some(2));
     assert_eq!(
-        request(&router, Method::GET, &callback(&pending), None)
-            .await
-            .0,
+        complete(&router, &pending, &cookie).await.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert!(mock.calls.lock().unwrap().is_empty());
 
-    let token = start(&router, &owner).await;
+    *mock.profile_name.lock().unwrap() = CLIENT_SECRET.into();
+    let (token, cookie) = start(&router, &owner).await;
     let path = callback(&token);
+    let (status, _, headers) = request_with_cookie(&router, Method::GET, &path, None, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    assert_eq!(
+        complete(&router, &token, "kirzner_oauth_bind=unrelated")
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert!(mock.calls.lock().unwrap().is_empty());
     let (first, second) = tokio::join!(
-        request(&router, Method::GET, &path, None),
-        request(&router, Method::GET, &path, None),
+        complete(&router, &token, &cookie),
+        complete(&router, &token, &cookie),
     );
     assert!([first.0, second.0].contains(&StatusCode::OK));
     assert!([first.0, second.0].contains(&StatusCode::BAD_REQUEST));
+    let successful = if first.0 == StatusCode::OK {
+        first
+    } else {
+        second
+    };
+    assert_eq!(
+        successful.2[header::SET_COOKIE],
+        "kirzner_oauth_bind=; HttpOnly; SameSite=Lax; Path=/api/credentials/oauth/linkedin/callback; Max-Age=0; Secure"
+    );
     assert_eq!(
         mock.calls.lock().unwrap().as_slice(),
         ["POST /oauth/v2/accessToken", "GET /v2/userinfo"]
@@ -390,14 +438,14 @@ async fn oauth_consumes_state_once_and_keeps_member_identity_and_secrets_in_the_
 
     let rows = store.list().await.unwrap();
     let member = rows.iter().find(|row| row.id != app.id).unwrap();
-    assert_eq!(member.account_label, "Alice Example (person-42)");
+    assert_eq!(member.account_label, PERSON_URN);
     assert_eq!(member.provider, "linkedin");
     assert_eq!(member.kind, "oauth_token");
     assert_eq!(member.current_version, Some(1));
     assert_eq!(member.status, "valid");
     assert!(member.expires_at.is_some());
 
-    *mock.profile_name.lock().unwrap() = ACCESS.into();
+    *mock.profile_name.lock().unwrap() = format!("{ACCESS} {CLIENT_SECRET}");
     let (status, bytes) = request(
         &router,
         Method::POST,
@@ -408,10 +456,10 @@ async fn oauth_consumes_state_once_and_keeps_member_identity_and_secrets_in_the_
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         serde_json::from_slice::<Value>(&bytes).unwrap()["account_label"],
-        "person-42"
+        PERSON_URN
     );
 
-    mock.wrong_subject.store(true, Ordering::Relaxed);
+    *mock.profile_sub.lock().unwrap() = "different-person".into();
     let (status, bytes) = request(
         &router,
         Method::POST,
@@ -422,23 +470,14 @@ async fn oauth_consumes_state_once_and_keeps_member_identity_and_secrets_in_the_
     assert_eq!(status, StatusCode::OK);
     let failed: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(failed["status"], "failed");
-    assert_eq!(failed["account_label"], "person-42");
-    mock.wrong_subject.store(false, Ordering::Relaxed);
+    assert_eq!(failed["account_label"], PERSON_URN);
+    *mock.profile_sub.lock().unwrap() = "person-42".into();
 
     *mock.profile_name.lock().unwrap() = "Updated Name".into();
-    assert_eq!(
-        request(
-            &router,
-            Method::GET,
-            &callback(&start(&router, &owner).await),
-            None
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
+    let (token, cookie) = start(&router, &owner).await;
+    assert_eq!(complete(&router, &token, &cookie).await.0, StatusCode::OK);
     let checked = store.get(&member.id).await.unwrap();
-    assert_eq!(checked.account_label, "Updated Name (person-42)");
+    assert_eq!(checked.account_label, PERSON_URN);
     assert_eq!(checked.current_version, Some(2));
     assert_eq!(store.list().await.unwrap().len(), 2);
 
@@ -494,6 +533,63 @@ async fn oauth_consumes_state_once_and_keeps_member_identity_and_secrets_in_the_
 }
 
 #[tokio::test]
+async fn upgrade_preserves_credential_references_and_accepts_a_128_character_subject() {
+    const LEGACY_ID: &str = "a0000000-b000-4c00-8d00-e00000000000";
+    let scratch = Scratch::new();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(scratch.0.join("kirzner.sqlite3"))
+        .create_if_missing(true);
+    let legacy = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::migrate!("./migrations/sqlite")
+        .run_to(2, &legacy)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO credentials
+        (id, provider, account_label, kind, status, created_at, updated_at, revoked_at)
+        VALUES (?, 'github', 'existing', 'api_token', 'revoked',
+        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+    )
+    .bind(LEGACY_ID)
+    .execute(&legacy)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO credential_account_bindings VALUES ('github', 'existing', ?)")
+        .bind(LEGACY_ID)
+        .execute(&legacy)
+        .await
+        .unwrap();
+    legacy.close().await;
+
+    let (db, store) = fixture(&scratch.db_url()).await;
+    assert_eq!(
+        store.get(LEGACY_ID).await.unwrap().account_label,
+        "existing"
+    );
+    let actor = Actor::owner("owner").unwrap();
+    store
+        .import_linkedin_app(&actor, &app_document())
+        .await
+        .unwrap();
+    let owner = db.issue_token(Scope::Owner, "owner", &[]).await.unwrap();
+    let (linkedin, mock) = mock_server().await;
+    let router =
+        http::router_with_linkedin(db, store.clone(), Arc::new(linkedin.clone()), linkedin);
+    let sub = "A_8-".repeat(32);
+    *mock.profile_sub.lock().unwrap() = sub.clone();
+    let (token, cookie) = start(&router, &owner).await;
+    assert_eq!(complete(&router, &token, &cookie).await.0, StatusCode::OK);
+    assert!(
+        store
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .any(|row| row.account_label == format!("urn:li:person:{sub}"))
+    );
+}
+
+#[tokio::test]
 async fn publishing_uses_approved_bytes_and_returns_only_validated_receipts() {
     let scratch = Scratch::new();
     let (db, store) = fixture("sqlite::memory:").await;
@@ -510,17 +606,8 @@ async fn publishing_uses_approved_bytes_and_returns_only_validated_receipts() {
         Arc::new(linkedin.clone()),
         linkedin.clone(),
     );
-    assert_eq!(
-        request(
-            &router,
-            Method::GET,
-            &callback(&start(&router, &owner).await),
-            None
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
+    let (token, cookie) = start(&router, &owner).await;
+    assert_eq!(complete(&router, &token, &cookie).await.0, StatusCode::OK);
     let member = store
         .list()
         .await
@@ -548,6 +635,16 @@ async fn publishing_uses_approved_bytes_and_returns_only_validated_receipts() {
     );
     post.images.swap(0, 1);
     assert_ne!(approval, linkedin::approval_hash(&app.id, &post).unwrap());
+    let alt = std::mem::replace(&mut post.images[0].alt, "é".repeat(4087));
+    assert_eq!(
+        linkedin
+            .publish(&store, &actor, &member.id, &post, &approval)
+            .await
+            .unwrap_err(),
+        Error::Invalid
+    );
+    assert_eq!(mock.calls.lock().unwrap().len(), 2);
+    post.images[0].alt = alt;
     fs::write(&post.images[0].path, b"\x89PNG\r\n\x1a\nchanged").unwrap();
     assert_eq!(
         linkedin
@@ -682,6 +779,10 @@ fn validates_images_text_and_approved_alt_text() {
     file.set_len(5 * 1024 * 1024 + 1).unwrap();
     assert_eq!(linkedin::approval_hash(ID, &post), Err(Error::Invalid));
     file.set_len(PNG.len() as u64).unwrap();
+    post.images[0].alt = "é".repeat(4086);
+    assert!(linkedin::approval_hash(ID, &post).is_ok());
+    post.images[0].alt.push('x');
+    assert_eq!(linkedin::approval_hash(ID, &post), Err(Error::Invalid));
     post.images[0].alt = " ".into();
     assert_eq!(linkedin::approval_hash(ID, &post), Err(Error::Invalid));
 }

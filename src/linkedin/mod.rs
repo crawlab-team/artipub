@@ -51,11 +51,6 @@ pub struct Receipt {
     pub approval_hash: String,
 }
 
-pub(crate) struct Profile {
-    pub sub: String,
-    pub name: Option<String>,
-}
-
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
@@ -73,13 +68,12 @@ impl Drop for TokenResponse {
 #[derive(Deserialize)]
 struct UserInfo {
     sub: String,
-    name: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Upload {
-    upload_url: Url,
+    upload_url: String,
     image: String,
 }
 
@@ -167,7 +161,7 @@ impl LinkedIn {
         client_secret: &str,
         redirect_uri: &str,
         code: &str,
-    ) -> Result<(Payload, Profile), Error> {
+    ) -> Result<(Payload, String), Error> {
         let url = self
             .oauth_base
             .join("oauth/v2/accessToken")
@@ -185,28 +179,25 @@ impl LinkedIn {
             .checked_add(lifetime)
             .filter(|_| lifetime.is_positive())
             .ok_or(Error::ProviderExpired)?;
-        let profile = self.userinfo(&token.access_token).await?;
+        let sub = self.userinfo(&token.access_token).await?;
         let payload = Payload::LinkedInMember {
             access_token: std::mem::take(&mut token.access_token),
             expires_at: timestamp(expires),
-            person_urn: format!("urn:li:person:{}", profile.sub),
+            person_urn: format!("urn:li:person:{sub}"),
             refresh_token: token.refresh_token.take(),
         };
         payload.validate()?;
-        Ok((payload, profile))
+        Ok((payload, sub))
     }
 
-    pub(crate) async fn userinfo(&self, access_token: &str) -> Result<Profile, Error> {
+    pub(crate) async fn userinfo(&self, access_token: &str) -> Result<String, Error> {
         let url = self.api_base.join("v2/userinfo").expect("userinfo path");
         let response = send(self.client.get(url).bearer_auth(access_token)).await?;
         let info: UserInfo = response_json(response).await?;
         if !valid_linkedin_subject(&info.sub) || info.sub.contains(access_token) {
             return Err(Error::ProviderUnavailable);
         }
-        Ok(Profile {
-            sub: info.sub,
-            name: info.name,
-        })
+        Ok(info.sub)
     }
 
     pub async fn publish(
@@ -293,7 +284,7 @@ impl LinkedIn {
             .rest_post("rest/images?action=initializeUpload", token)
             .json(&json!({ "initializeUploadRequest": { "owner": author } }));
         let UploadResponse { value } = response_json(send(initialized).await?).await?;
-        let url = value.upload_url;
+        let url = Url::parse(&value.upload_url).map_err(|_| Error::ProviderUnavailable)?;
         let linked_in_upload =
             url.origin() == self.oauth_base.origin() && url.path().starts_with("/dms-uploads/");
         let loopback_upload =
@@ -409,7 +400,10 @@ fn inspect(post: &Post) -> Result<Vec<ApprovedImage<'_>>, Error> {
     post.images
         .iter()
         .map(|image| {
-            if image.alt.trim().is_empty() || image.alt.contains('\0') {
+            if image.alt.trim().is_empty()
+                || image.alt.contains('\0')
+                || image.alt.chars().take(4087).count() > 4086
+            {
                 return Err(Error::Invalid);
             }
             if !std::fs::metadata(&image.path)

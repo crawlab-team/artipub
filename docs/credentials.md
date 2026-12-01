@@ -79,7 +79,8 @@ suffix.
 CREATE TABLE credentials (
     id TEXT NOT NULL PRIMARY KEY,
     provider TEXT NOT NULL,
-    account_label TEXT NOT NULL CHECK (length(account_label) BETWEEN 1 AND 128
+    account_label TEXT NOT NULL CHECK (
+        length(account_label) BETWEEN 1 AND CASE WHEN provider = 'linkedin' THEN 142 ELSE 128 END
         AND instr(account_label, char(10)) = 0 AND instr(account_label, char(13)) = 0),
     kind TEXT NOT NULL CHECK (kind IN
         ('oauth_token', 'app_password', 'api_token', 'session_cookie')),
@@ -177,8 +178,8 @@ raw secrets, bearer tokens, bearer-token prefixes or token hashes as actor IDs
 or detail codes. The server derives `account_label`, a single-line display
 label of 1–128 characters, from verified non-secret provider identity. It
 uses the normalized Bluesky handle, the GitHub login, the verified Vercel
-project name and `project_id` in the form `project_name (project_id)`, or the
-LinkedIn member's OpenID profile as `name (sub)` with the subject as fallback. Every
+project name and `project_id` in the form `project_name (project_id)`. LinkedIn
+member labels use `urn:li:person:<sub>` and can be up to 142 characters. Every
 product rejects caller-supplied labels and stores only the derived value.
 Error summaries come from a fixed server mapping of codes to safe messages.
 
@@ -387,6 +388,9 @@ Bluesky (`app_password`), GitHub (`api_token`) and Vercel (`api_token`).
 Chinese-platform publishing adapters retain their visible-browser boundary
 until browser capture is approved separately for each adapter.
 
+- PKCE S256 is required wherever the provider's confidential OAuth flow supports it (such as X OAuth 2.0).
+- For providers whose standard confidential flow does not support PKCE (such as LinkedIn `/oauth/v2/authorization`), require confidential server-side `client_secret` exchange + 32-byte single-use `state` (10-minute TTL) + same-session `HttpOnly` cookie binding (`SameSite=Lax`, `Secure` on HTTPS).
+
 ### LinkedIn personal profile
 
 Enable **Share on LinkedIn** and **Sign In with LinkedIn using OpenID Connect**
@@ -403,10 +407,11 @@ to `kirzner credentials import-linkedin-app` on piped stdin, or use
 serving instance's `KIRZNER_DATA_DIR` and configured credential master key.
 Reimporting rotates the app credentials and invalidates pending grants.
 
-Send an owner bearer-authenticated POST to
-`/api/credentials/oauth/linkedin/start`. Open the returned `authorize_url`
-within ten minutes and consent on LinkedIn. The callback consumes the state,
-verifies the profile through LinkedIn UserInfo, and returns
+Send an owner bearer-authenticated POST from the browser to
+`/api/credentials/oauth/linkedin/start` on the redirect origin. Open the returned
+`authorize_url` in the same browser within ten minutes and consent on LinkedIn.
+The callback checks the browser cookie, consumes the state, verifies the member
+subject through LinkedIn UserInfo, and returns
 `{"status":"connected"}`. Find the member credential ID with
 `kirzner credentials list`. Reconnecting the same verified member replaces
 its encrypted credential version. Reconnect after expiry to obtain a fresh
@@ -414,8 +419,8 @@ token.
 
 An operator can prepare a post JSON document with `text` and an optional
 `images` array. Each image has a `path` relative to the document and
-non-empty `alt` text. Kirzner accepts up to 3,000 characters and up to nine
-PNG, JPEG or GIF images of 5 MiB each.
+non-empty `alt` text of up to 4,086 characters. Kirzner accepts up to 3,000
+post characters and up to nine PNG, JPEG or GIF images of 5 MiB each.
 
 ```sh
 kirzner publish linkedin --credential <member-id> --post post.json

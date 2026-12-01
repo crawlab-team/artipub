@@ -878,7 +878,7 @@ fn import_result(provider: Provider, row: Credential, imported: bool) -> Result<
     let names: &[_] = match provider {
         Provider::Bluesky => &["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"],
         Provider::GitHub => &["GITHUB_TOKEN"],
-        Provider::Vercel => return Err(Error::Invalid),
+        Provider::Vercel | Provider::LinkedIn => return Err(Error::Invalid),
     };
     let env_vars = if matches!(row.status.as_str(), "valid" | "expiring") {
         names

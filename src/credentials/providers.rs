@@ -2,7 +2,7 @@ use super::{
     Actor, Error, ImportResult, Payload, Provider, Result, Store, TargetAction, target_segment,
 };
 use crate::campaign::{Bluesky, GitHubReleases, provider_client};
-use crate::linkedin::{LinkedIn, Profile};
+use crate::linkedin::LinkedIn;
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use std::{future::Future, pin::Pin};
@@ -25,7 +25,6 @@ pub enum VerifiedIdentity {
     LinkedInApp,
     LinkedInMember {
         sub: String,
-        name: Option<String>,
     },
     Vercel {
         project_name: String,
@@ -67,7 +66,7 @@ impl VerifiedIdentity {
             }
             (Self::LinkedInApp, Payload::LinkedInApp { .. }) => Ok("LinkedIn OAuth app".into()),
             (
-                Self::LinkedInMember { sub, name },
+                Self::LinkedInMember { sub },
                 Payload::LinkedInMember {
                     person_urn,
                     refresh_token,
@@ -80,25 +79,7 @@ impl VerifiedIdentity {
                     .as_ref()
                     .is_none_or(|token| !sub.contains(token)) =>
             {
-                let available = MAX - sub.len() - 3;
-                let name = name.as_deref().map(str::trim).filter(|name| {
-                    safe(name)
-                        && refresh_token
-                            .as_ref()
-                            .is_none_or(|token| !name.contains(token))
-                });
-                if let Some(name) = name.filter(|_| available > 0) {
-                    let name: String = name.chars().take(available).collect();
-                    let label = format!("{name} ({sub})");
-                    if safe(&label)
-                        && refresh_token
-                            .as_ref()
-                            .is_none_or(|token| !label.contains(token))
-                    {
-                        return Ok(label);
-                    }
-                }
-                Ok(sub.clone())
+                Ok(person_urn.clone())
             }
             (
                 Self::Vercel {
@@ -202,14 +183,11 @@ impl Verifier for LinkedIn {
     }
 }
 
-pub(super) fn linkedin_member_check(payload: &Payload, profile: Profile) -> Result<Verification> {
+pub(super) fn linkedin_member_check(payload: &Payload, sub: String) -> Result<Verification> {
     let Payload::LinkedInMember { expires_at, .. } = payload else {
         return Err(Error::Target);
     };
-    let identity = VerifiedIdentity::LinkedInMember {
-        sub: profile.sub,
-        name: profile.name,
-    };
+    let identity = VerifiedIdentity::LinkedInMember { sub };
     identity.display_label(payload)?;
     let expires = OffsetDateTime::parse(expires_at, &Rfc3339).map_err(|_| Error::Invalid)?;
     Ok(Verification {
