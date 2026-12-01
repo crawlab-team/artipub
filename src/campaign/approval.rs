@@ -1,6 +1,10 @@
-use super::format::{Approval, Campaign, PlanItem, parse_timestamp, valid_hex};
+use super::{
+    format::{Approval, Campaign, PlanItem, parse_timestamp, valid_hex},
+    image::ApprovedImage,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 use time::OffsetDateTime;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -18,6 +22,12 @@ pub struct CampaignAction {
     pub account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ApprovedImage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_request_key: Option<String>,
+    #[serde(skip)]
+    pub(super) reply_root_request_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,8 +129,21 @@ fn action(item: &PlanItem, c: &Campaign) -> Result<Option<CampaignAction>, Strin
             return Err(format!("Invalid Bluesky text post: {}", item.id));
         }
         let target = format!("bluesky/{a}");
-        let request = sha(&json!([target, "publish", text]))?;
-        let remote = format!("{target}@{}", sha(&json!(text))?);
+        let directory = c.directory.as_deref().unwrap_or(Path::new("."));
+        let images = item
+            .images
+            .iter()
+            .flatten()
+            .map(|image| ApprovedImage::inspect(directory, image))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (request, remote_digest) = if images.is_empty() && item.reply_to_request_key.is_none() {
+            (sha(&json!([target, "publish", text]))?, sha(&json!(text))?)
+        } else {
+            let identities: Vec<_> = images.iter().map(|image| &image.identity).collect();
+            let payload = json!({"text": text, "images": identities, "reply_to_request_key": item.reply_to_request_key});
+            (sha(&json!([target, "publish", payload]))?, sha(&payload)?)
+        };
+        let remote = format!("{target}@{remote_digest}");
         let version = sha(&json!([item.id, request, item.after, item.at]))?;
         return Ok(Some(CampaignAction {
             kind: "bluesky".into(),
@@ -130,6 +153,9 @@ fn action(item: &PlanItem, c: &Campaign) -> Result<Option<CampaignAction>, Strin
             target: Some(target),
             account: Some(a),
             text: Some(text),
+            images,
+            reply_to_request_key: item.reply_to_request_key.clone(),
+            reply_root_request_key: None,
             repo: None,
             tag: None,
             commit: None,
@@ -219,6 +245,9 @@ fn action(item: &PlanItem, c: &Campaign) -> Result<Option<CampaignAction>, Strin
             target: None,
             account: Some(account),
             text: None,
+            images: Vec::new(),
+            reply_to_request_key: None,
+            reply_root_request_key: None,
             repo: Some(repo),
             tag: Some(tag.into()),
             commit: item.commit.clone(),
@@ -234,19 +263,37 @@ fn action(item: &PlanItem, c: &Campaign) -> Result<Option<CampaignAction>, Strin
 pub fn approval_batch(
     c: &Campaign,
 ) -> Result<(Vec<CampaignAction>, String, Option<String>), String> {
-    let mut actions = Vec::new();
+    let mut actions: Vec<CampaignAction> = Vec::new();
     let mut remotes = std::collections::HashSet::new();
     let mut bluesky_requests = std::collections::HashSet::new();
     for i in &c.plan.items {
-        if let Some(a) = action(i, c)? {
+        if let Some(mut a) = action(i, c)? {
             if a.kind == "github" && !remotes.insert(a.remote_key.clone()) {
                 return Err(format!("Duplicate GitHub Release target: {}", a.remote_key));
             }
-            if a.kind == "bluesky" && !bluesky_requests.insert(a.request_key.clone()) {
-                return Err(format!(
-                    "Duplicate Bluesky text for {}",
-                    a.target.as_deref().unwrap_or("Bluesky")
-                ));
+            if a.kind == "bluesky" {
+                if let Some(parent_key) = &a.reply_to_request_key {
+                    let parent = actions
+                        .iter()
+                        .find(|prior| prior.request_key == *parent_key && prior.target == a.target)
+                        .ok_or_else(|| format!(
+                            "Bluesky reply {} must reference an earlier post for the same account",
+                            a.item
+                        ))?;
+                    a.reply_root_request_key = Some(
+                        parent
+                            .reply_root_request_key
+                            .as_ref()
+                            .unwrap_or(parent_key)
+                            .clone(),
+                    );
+                }
+                if !bluesky_requests.insert(a.request_key.clone()) {
+                    return Err(format!(
+                        "Duplicate Bluesky post for {}",
+                        a.target.as_deref().unwrap_or("Bluesky")
+                    ));
+                }
             }
             actions.push(a)
         }

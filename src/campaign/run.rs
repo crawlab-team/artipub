@@ -1,9 +1,9 @@
 // Portions ported from ArtiPub, Copyright (c) 2019 Crawlab Team.
 // Licensed under the BSD-3-Clause License; see THIRD_PARTY_NOTICES.md.
 use super::{
-    ActionRecord, Bluesky, BlueskyIntent, CampaignAction, CampaignStore, ExecutionEntry,
-    GitHubReleases, Intent, Milestone, RecordStatus, ReleaseIntent, Step, approval_batch, approved,
-    bluesky,
+    ActionRecord, Bluesky, BlueskyIntent, BlueskyReply, CampaignAction, CampaignStore,
+    ExecutionEntry, GitHubReleases, Intent, Milestone, RecordStatus, ReleaseIntent, Step,
+    StrongRef, approval_batch, approved, bluesky,
     format::{ABSENCE_SOURCE, parse_timestamp},
     github, in_window, timestamp,
 };
@@ -329,17 +329,27 @@ async fn execute_bluesky(
     action: &CampaignAction,
     previously_public: bool,
     absence: Option<ActionRecord>,
+    reply: Option<BlueskyReply>,
 ) -> Result<CampaignResult, String> {
     let account = action
         .account
         .as_deref()
         .expect("Bluesky action has an account");
     let text = action.text.as_deref().expect("Bluesky action has text");
+    let images: Vec<_> = action
+        .images
+        .iter()
+        .map(|image| image.identity.clone())
+        .collect();
     let intent = if let Some(absence) = &absence {
         let Some(Intent::Bluesky(intent)) = &absence.intent else {
             return Err("Verified absence is missing its saved Bluesky intent".into());
         };
-        if intent.account != account || intent.text != text {
+        if intent.account != account
+            || intent.text != text
+            || intent.images != images
+            || intent.reply != reply
+        {
             return Ok(blocked(
                 &action.item,
                 "The saved Bluesky intent differs from the approved post",
@@ -351,7 +361,20 @@ async fn execute_bluesky(
         intent.clone()
     } else {
         match bluesky.resolve(account, text, &action.request_key).await {
-            Ok(intent) => intent,
+            Ok(mut intent) => {
+                if reply
+                    .as_ref()
+                    .is_some_and(|reply| !reply.valid_for_did(&intent.did))
+                {
+                    return Ok(blocked(
+                        &action.item,
+                        "Bluesky reply receipts are for a different account DID",
+                    ));
+                }
+                intent.images = images;
+                intent.reply = reply;
+                intent
+            }
             Err(reason) => return Ok(blocked(&action.item, reason)),
         }
     };
@@ -377,7 +400,27 @@ async fn execute_bluesky(
         Ok(token) => token,
         Err(reason) => return Ok(blocked(&action.item, reason)),
     };
-    let card = bluesky.card(text).await;
+    let (card, images_embed) = if action.images.is_empty() {
+        (bluesky.card(text).await, None)
+    } else {
+        store.assert_unchanged()?;
+        if let Some(result) = before_dispatch(store, &action.item)? {
+            return Ok(result);
+        }
+        let directory = store
+            .campaign()
+            .directory
+            .as_deref()
+            .expect("campaign workspace");
+        let embed = match bluesky
+            .upload_images(&intent, &token, directory, &action.images)
+            .await
+        {
+            Ok(embed) => embed,
+            Err(reason) => return Ok(blocked(&action.item, reason)),
+        };
+        (None, Some(embed))
+    };
     let lookup = bluesky.lookup(&intent, record.cid.as_deref()).await;
     if let Some(result) = preflight_bluesky(store, &record, lookup, absence.as_ref())? {
         return Ok(result);
@@ -395,7 +438,7 @@ async fn execute_bluesky(
         }
         embed
     } else {
-        None
+        images_embed
     };
     match bluesky.create(&intent, &token, embed).await {
         Ok(receipt) => {
@@ -453,7 +496,6 @@ async fn run(
     credentials: Option<CampaignCredentials<'_>>,
 ) -> Result<Vec<CampaignResult>, String> {
     let mut store = CampaignStore::open(root, file)?;
-    let (actions, _, expires) = approval_batch(store.campaign())?;
     let pending: Vec<_> = latest_records(&store.campaign().records)
         .into_iter()
         .filter(|record| unsettled(record))
@@ -461,6 +503,7 @@ async fn run(
         .collect();
     let mut results = Vec::new();
     let mut reconciled = HashSet::new();
+    // Saved intents carry enough evidence to reconcile even if local assets changed.
     for record in pending {
         reconciled.insert(record.request_key.clone().expect("latest requested record"));
         let result = match record.intent.clone() {
@@ -475,6 +518,7 @@ async fn run(
         results.push(result);
     }
 
+    let (actions, _, expires) = approval_batch(store.campaign())?;
     for action in &actions {
         if reconciled.contains(&action.request_key) {
             continue;
@@ -562,6 +606,28 @@ async fn run(
                     execute_release(&mut store, github, action, previously_public).await?
                 }
             } else {
+                let reply = if let Some(parent) = &action.reply_to_request_key {
+                    let root = action
+                        .reply_root_request_key
+                        .as_deref()
+                        .expect("validated Bluesky thread");
+                    let (Some(root), Some(parent)) = (
+                        confirmed_post(&actions, &records, root),
+                        confirmed_post(&actions, &records, parent),
+                    ) else {
+                        results.push(CampaignResult::new(
+                            &action.item,
+                            "hold",
+                            Some(
+                                "Waiting for Bluesky to confirm the thread root and parent".into(),
+                            ),
+                        ));
+                        continue;
+                    };
+                    Some(BlueskyReply { root, parent })
+                } else {
+                    None
+                };
                 let absence = prior
                     .and_then(|record| match record.status {
                         Some(RecordStatus::Absent) => Some(record),
@@ -590,6 +656,7 @@ async fn run(
                                         action,
                                         previously_public,
                                         absence,
+                                        reply,
                                     )
                                     .await,
                                 );
@@ -599,7 +666,15 @@ async fn run(
                         .await;
                     credential_execution(action, result, execution)?
                 } else {
-                    execute_bluesky(&mut store, bluesky, action, previously_public, absence).await?
+                    execute_bluesky(
+                        &mut store,
+                        bluesky,
+                        action,
+                        previously_public,
+                        absence,
+                        reply,
+                    )
+                    .await?
                 }
             }
         };
@@ -650,6 +725,24 @@ fn dependency_public(actions: &[CampaignAction], records: &[&ActionRecord], afte
                     && record.milestone == Milestone::Public
             })
         })
+}
+
+fn confirmed_post(
+    actions: &[CampaignAction],
+    records: &[&ActionRecord],
+    key: &str,
+) -> Option<StrongRef> {
+    let action = actions.iter().find(|action| action.request_key == key)?;
+    let record = records.iter().find(|record| {
+        record.request_key.as_deref() == Some(key)
+            && record.version.as_ref() == Some(&action.version)
+            && (record.milestone == Milestone::Public
+                || record.status == Some(RecordStatus::Pending))
+    })?;
+    Some(StrongRef {
+        uri: record.native_id.clone()?,
+        cid: record.cid.clone()?,
+    })
 }
 
 pub async fn reconcile_absent(

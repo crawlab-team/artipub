@@ -1,14 +1,14 @@
 // Portions ported from ArtiPub, Copyright (c) 2019 Crawlab Team.
 // Licensed under the BSD-3-Clause License; see THIRD_PARTY_NOTICES.md.
 use super::{
-    BlueskyIntent, BodyError, approval::bluesky_handle, bounded_body, card, provider_client,
-    timestamp,
+    ApprovedImage, BlueskyIntent, BodyError, ImageIdentity, approval::bluesky_handle, bounded_body,
+    card, provider_client, timestamp,
 };
 use regex::Regex;
 use reqwest::{Client, ClientBuilder, Proxy, Response, StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::LazyLock;
+use std::{path::Path, sync::LazyLock};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
@@ -65,6 +65,11 @@ struct RepoRecord {
     #[serde(flatten)]
     receipt: Receipt,
     value: Value,
+}
+
+#[derive(Deserialize)]
+struct Upload {
+    blob: Value,
 }
 
 #[derive(Deserialize)]
@@ -338,6 +343,8 @@ impl Bluesky {
             rkey: record_key(request_key),
             text: text.into(),
             collection: Some(BlueskyIntent::COLLECTION.into()),
+            images: Vec::new(),
+            reply: None,
         })
     }
 
@@ -489,7 +496,7 @@ impl Bluesky {
         if repo.receipt.uri != uri
             || repo.receipt.cid.is_empty()
             || expected_cid.is_some_and(|cid| cid != repo.receipt.cid)
-            || !matches(&repo.value, &intent.text, &expected_facets)
+            || !matches(&repo.value, intent, &expected_facets)
         {
             return Lookup::Conflict(
                 "Bluesky record differs from the approved post or saved receipt".into(),
@@ -516,7 +523,7 @@ impl Bluesky {
         };
         if post.receipt.cid != evidence.receipt.cid
             || post.author.did != intent.did
-            || !matches(&post.record, &intent.text, &expected_facets)
+            || !matches(&post.record, intent, &expected_facets)
         {
             return Lookup::UnverifiedView(
                 evidence,
@@ -537,29 +544,67 @@ impl Bluesky {
         token: &str,
         card: card::Card,
     ) -> Option<Value> {
-        #[derive(Deserialize)]
-        struct Upload {
-            blob: Value,
-        }
         let mut embed = card.embed;
         if let Some((bytes, mime)) = card.thumb {
-            let (_, upload): (_, Upload) = self
-                .read(
-                    self.client
-                        .post(self.xrpc(&intent.pds, "com.atproto.repo.uploadBlob"))
-                        .timeout(card::TIMEOUT)
-                        .bearer_auth(token)
-                        .header(header::CONTENT_TYPE, mime)
-                        .body(bytes),
-                )
-                .await
-                .ok()?;
-            if !upload.blob.is_object() {
+            let blob = self.upload_blob(intent, token, &mime, bytes).await.ok()?;
+            if !blob.is_object() {
                 return None;
             }
-            embed["external"]["thumb"] = upload.blob;
+            embed["external"]["thumb"] = blob;
         }
         Some(embed)
+    }
+
+    async fn upload_blob(
+        &self,
+        intent: &BlueskyIntent,
+        token: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Value, ApiError> {
+        let (_, upload): (_, Upload) = self
+            .read(
+                self.client
+                    .post(self.xrpc(&intent.pds, "com.atproto.repo.uploadBlob"))
+                    .timeout(card::TIMEOUT)
+                    .bearer_auth(token)
+                    .header(header::CONTENT_TYPE, mime)
+                    .body(bytes),
+            )
+            .await?;
+        Ok(upload.blob)
+    }
+
+    pub(super) async fn upload_images(
+        &self,
+        intent: &BlueskyIntent,
+        token: &str,
+        directory: &Path,
+        images: &[ApprovedImage],
+    ) -> Result<Value, String> {
+        let mut entries = Vec::with_capacity(images.len());
+        for image in images {
+            let bytes = image.approved_bytes(directory)?;
+            let approved = &image.identity;
+            let blob = self
+                .upload_blob(intent, token, &approved.mime_type, bytes)
+                .await
+                .map_err(|error| {
+                    error.reason(
+                        "uploadBlob",
+                        &[self.password.as_deref().unwrap_or(""), token],
+                    )
+                })?;
+            if !approved.matches_blob(&blob) {
+                return Err("Bluesky uploadBlob returned a different image reference".into());
+            }
+            entries.push(json!({
+                "image": blob,
+                "alt": approved.alt,
+                "aspectRatio": approved.aspect_ratio,
+            }));
+        }
+        Ok(json!({"$type": "app.bsky.embed.images", "images": entries}))
     }
 
     pub(super) async fn create(
@@ -576,6 +621,9 @@ impl Bluesky {
         }
         if let Some(embed) = embed {
             record["embed"] = embed;
+        }
+        if let Some(reply) = &intent.reply {
+            record["reply"] = json!(reply);
         }
         let result = self
             .read(
@@ -676,17 +724,17 @@ fn facets(text: &str) -> Vec<Value> {
         .collect()
 }
 
-fn matches(record: &Value, text: &str, facets: &[Value]) -> bool {
+fn matches(record: &Value, intent: &BlueskyIntent, facets: &[Value]) -> bool {
     let Some(record) = record.as_object() else {
         return false;
     };
     record.keys().all(|field| {
         matches!(
             field.as_str(),
-            "$type" | "text" | "createdAt" | "facets" | "embed"
+            "$type" | "text" | "createdAt" | "facets" | "embed" | "reply"
         )
     }) && record.get("$type").and_then(Value::as_str) == Some(BlueskyIntent::COLLECTION)
-        && record.get("text").and_then(Value::as_str) == Some(text)
+        && record.get("text").and_then(Value::as_str) == Some(intent.text.as_str())
         && record
             .get("createdAt")
             .and_then(Value::as_str)
@@ -695,15 +743,44 @@ fn matches(record: &Value, text: &str, facets: &[Value]) -> bool {
             || facets.is_empty(),
             |value| value.as_array().is_some_and(|actual| actual == facets),
         )
-        && record.get("embed").is_none_or(valid_embed)
+        && record.get("reply") == intent.reply.as_ref().map(|reply| json!(reply)).as_ref()
+        && record
+            .get("embed")
+            .map_or(intent.images.is_empty(), |embed| {
+                valid_embed(embed, &intent.images)
+            })
 }
 
-fn valid_embed(embed: &Value) -> bool {
+fn valid_embed(embed: &Value, images: &[ImageIdentity]) -> bool {
     let Some(embed) = embed.as_object() else {
         return false;
     };
-    embed.len() == 2
-        && embed.get("$type").and_then(Value::as_str) == Some("app.bsky.embed.external")
+    if embed.len() != 2 {
+        return false;
+    }
+    let kind = embed.get("$type").and_then(Value::as_str);
+    if !images.is_empty() {
+        return kind == Some("app.bsky.embed.images")
+            && embed
+                .get("images")
+                .and_then(Value::as_array)
+                .is_some_and(|actual| {
+                    actual.len() == images.len()
+                        && actual.iter().zip(images).all(|(entry, expected)| {
+                            entry.as_object().is_some_and(|entry| {
+                                entry.len() == 3
+                                    && entry.get("alt").and_then(Value::as_str)
+                                        == Some(expected.alt.as_str())
+                                    && entry.get("aspectRatio")
+                                        == Some(&json!(expected.aspect_ratio))
+                                    && entry
+                                        .get("image")
+                                        .is_some_and(|blob| expected.matches_blob(blob))
+                            })
+                        })
+                });
+    }
+    kind == Some("app.bsky.embed.external")
         && embed
             .get("external")
             .and_then(Value::as_object)

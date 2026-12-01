@@ -28,7 +28,9 @@ fn file_metadata(path: &Path) -> Result<fs::Metadata, String> {
 
 fn read_campaign_file(path: &Path) -> Result<Campaign, String> {
     file_metadata(path)?;
-    parse_campaign(&fs::read_to_string(path).map_err(|e| e.to_string())?)
+    let mut campaign = parse_campaign(&fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+    campaign.directory = path.parent().map(Path::to_path_buf);
+    Ok(campaign)
 }
 
 pub fn read_campaign(root: &Path, name: &str) -> Result<Campaign, String> {
@@ -120,7 +122,8 @@ impl CampaignStore {
     pub fn append(&mut self, entry: &ExecutionEntry) -> Result<(), String> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let next = append_execution(&self.campaign, entry)?;
-        let parsed_next = parse_campaign(&next)?;
+        let mut parsed_next = parse_campaign(&next)?;
+        parsed_next.directory = Some(self.root.clone());
         let path = self.root.join(&self.name);
         let metadata = file_metadata(&path)?;
         let tmp = self.root.join(format!(
@@ -179,6 +182,9 @@ pub fn campaign_plan(root: &Path, name: &str) -> Result<serde_json::Value, Strin
             let mut value = serde_json::to_value(action).map_err(|e| e.to_string())?;
             if let Some(fields) = value.as_object_mut() {
                 fields.remove("kind");
+                if action.kind == "bluesky" {
+                    fields.insert("request_key".into(), json!(action.request_key));
+                }
             }
             Ok(value)
         })

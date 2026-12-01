@@ -6,10 +6,11 @@ use axum::{
     response::{IntoResponse, Response},
     serve::Listener,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use kirzner::campaign::{
     ActionRecord, Bluesky, BlueskyIntent, CampaignResult, ExecutionEntry, GitHubReleases, Intent,
-    Milestone, RecordStatus, ReleaseIntent, Step, approval_batch, campaign_approve, read_campaign,
-    reconcile_absent, run_campaign, with_campaign,
+    Milestone, RecordStatus, ReleaseIntent, Step, approval_batch, campaign_approve, campaign_plan,
+    read_campaign, reconcile_absent, run_campaign, with_campaign,
 };
 use reqwest::{
     ClientBuilder,
@@ -17,6 +18,7 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fs, io,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
@@ -52,6 +54,7 @@ const SAVED_KEY: &str = "3222222222222";
 const CID: &str = "bafyreicampaign";
 const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LINK_TEXT: &str = "世界 🌎 (HTTPS://card.test/page), unchanged";
+const PNG_CID: &str = "bafkreibfvxi565votd5cf2kxhwthg2x55mhfdt2wvwsjgfqe6fasx37xsm";
 const HOSTS: &[&str] = &[
     "public.api.bsky.app",
     "plc.directory",
@@ -124,6 +127,12 @@ fn release_plan() -> String {
     format!(
         "---\nschema: 1\ncampaign: release\nitems:\n  - id: d1\n    content: release\n    target: github/Org/Repo\n    account: release-bot\n    steps: [publish]\n    tag: v1/rc\n    commit: {PIN}\n---\n\n## release\n\nTitle: Test release\n\nBody\n"
     )
+}
+
+fn png() -> Vec<u8> {
+    STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN7kAAAAASUVORK5CYII=")
+        .unwrap()
 }
 
 #[derive(Clone)]
@@ -307,6 +316,10 @@ struct Bsky {
     page_redirects: u8,
     reserve_in: Option<PathBuf>,
     pause_on_upload: Option<PathBuf>,
+    standalone_blob: Option<Value>,
+    replace_image_on_session: Option<PathBuf>,
+    corrupt_public_alt: bool,
+    thread: Option<HashMap<String, Value>>,
 }
 
 impl Bsky {
@@ -341,6 +354,11 @@ impl Bsky {
                 } else {
                     DID
                 };
+                if let Some(path) = &self.replace_image_on_session {
+                    let mut different = png();
+                    different.push(0);
+                    fs::write(path, different).unwrap();
+                }
                 response(200, json!({"did": did, "handle": HANDLE, "accessJwt": JWT}))
             }
             "/xrpc/com.atproto.repo.getRecord" => {
@@ -351,7 +369,12 @@ impl Bsky {
                 if let Some((status, body)) = self.lookup_error {
                     return (StatusCode::from_u16(status).unwrap(), body).into_response();
                 }
-                match &self.record {
+                let record = if let Some(thread) = &self.thread {
+                    thread.get(&call.param("rkey"))
+                } else {
+                    self.record.as_ref()
+                };
+                match record {
                     Some(record) => response(200, record.clone()),
                     None => response(400, json!({"error": "RecordNotFound"})),
                 }
@@ -359,13 +382,25 @@ impl Bsky {
             "/xrpc/app.bsky.feed.getPosts" => {
                 assert_eq!(call.auth(), None);
                 if self.public {
-                    let record = self.record.as_ref().unwrap();
-                    assert_eq!(call.param("uris"), record["uri"].as_str().unwrap());
+                    let uri = call.param("uris");
+                    let record = if let Some(thread) = &self.thread {
+                        thread
+                            .values()
+                            .find(|record| record["uri"].as_str() == Some(uri.as_str()))
+                            .unwrap()
+                    } else {
+                        self.record.as_ref().unwrap()
+                    };
+                    assert_eq!(uri, record["uri"].as_str().unwrap());
+                    let mut value = record["value"].clone();
+                    if self.corrupt_public_alt {
+                        value["embed"]["images"][0]["alt"] = json!("different alt");
+                    }
                     return response(
                         200,
                         json!({"posts": [{
                             "author": {"did": if self.different_author { "did:plc:other" } else { DID }},
-                            "uri": record["uri"], "cid": record["cid"], "record": record["value"]
+                            "uri": record["uri"], "cid": record["cid"], "record": value
                         }]}),
                     );
                 }
@@ -374,13 +409,17 @@ impl Bsky {
             "/xrpc/com.atproto.repo.uploadBlob" => {
                 assert_eq!(call.auth(), Some("Bearer mock-secret-jwt"));
                 assert_eq!(call.headers[header::CONTENT_TYPE], "image/png");
-                assert_eq!(call.body.len(), 32);
                 if let Some(path) = &self.pause_on_upload {
                     fs::write(path.join(".kirzner.pause"), "").unwrap();
                 }
                 if self.upload_error {
                     return response(500, json!({"error": "InternalServerError"}));
                 }
+                if let Some(blob) = &self.standalone_blob {
+                    assert_eq!(call.body, png());
+                    return response(200, json!({"blob": blob}));
+                }
+                assert_eq!(call.body.len(), 32);
                 response(
                     200,
                     json!({"blob": {"$type": "blob", "ref": {"$link": "mock-blob"}, "mimeType": "image/png", "size": 32}}),
@@ -399,10 +438,18 @@ impl Bsky {
                 let request = call.json();
                 assert_eq!(request["repo"], DID);
                 assert_eq!(request["collection"], COLLECTION);
-                let ack = receipt(request["rkey"].as_str().unwrap());
+                let key = request["rkey"].as_str().unwrap();
+                let mut ack = receipt(key);
+                if self.thread.is_some() {
+                    ack["cid"] = json!(format!("bafyreithread{key}"));
+                }
                 let mut record = ack.clone();
                 record["value"] = request["record"].clone();
-                self.record = Some(record);
+                if let Some(thread) = &mut self.thread {
+                    assert!(thread.insert(key.to_owned(), record).is_none());
+                } else {
+                    self.record = Some(record);
+                }
                 response(200, ack)
             }
             "/page" => {
@@ -609,6 +656,176 @@ async fn bluesky_card_preserves_facets_and_applies_fetch_limits() {
     }
 }
 
+fn image_workspace(text: &str, images: &str) -> Workspace {
+    let workspace = Workspace::new(&bluesky_plan(text).replacen(
+        "\n---\n",
+        &format!("\n    images:{images}\n---\n"),
+        1,
+    ));
+    // The extension intentionally disagrees with the bytes.
+    fs::write(workspace.0.join("image.jpg"), png()).unwrap();
+    workspace
+}
+
+const ONE_IMAGE: &str = "\n      - path: image.jpg\n        alt: One pixel";
+
+fn png_blob() -> Value {
+    json!({"$type": "blob", "ref": {"$link": PNG_CID}, "mimeType": "image/png", "size": 68})
+}
+
+#[test]
+fn bluesky_image_paths_and_metadata_are_validated_and_hashed() {
+    let workspace = image_workspace("image post", ONE_IMAGE);
+    let review = || campaign_plan(&workspace.0, FILE);
+    let original = review().unwrap();
+    let image = &original["actions"][0]["images"][0];
+    assert_eq!(image["mime_type"], "image/png");
+    assert_eq!(image["aspect_ratio"], json!({"width": 1, "height": 1}));
+
+    let source = workspace.text();
+    workspace.write(&source.replace("One pixel", "New description"));
+    assert_ne!(original["digest"], review().unwrap()["digest"]);
+    workspace.write(&source);
+
+    let path = workspace.0.join("image.jpg");
+    let mut changed = png();
+    changed.push(0);
+    fs::write(&path, &changed).unwrap();
+    assert_ne!(original["digest"], review().unwrap()["digest"]);
+
+    changed.resize(976_560, 0);
+    fs::write(&path, &changed).unwrap();
+    assert!(review().is_ok());
+    changed.push(0);
+    fs::write(&path, changed).unwrap();
+    assert!(review().unwrap_err().contains("exceeds 976560 bytes"));
+    fs::write(&path, b"fake JPEG").unwrap();
+    assert!(
+        review()
+            .unwrap_err()
+            .contains("Invalid PNG, JPEG or WebP header")
+    );
+
+    fs::write(&path, png()).unwrap();
+    for invalid in [
+        " []".into(),
+        ONE_IMAGE.repeat(5),
+        ONE_IMAGE.replace("One pixel", "''"),
+        ONE_IMAGE.replace("One pixel", &"a".repeat(1001)),
+        format!("{ONE_IMAGE}\n        aspect_ratio: {{width: 0, height: 1}}"),
+    ] {
+        workspace.write(&source.replace(ONE_IMAGE, &invalid));
+        assert!(review().is_err(), "{invalid}");
+    }
+}
+
+#[tokio::test]
+async fn bluesky_standalone_images_upload_and_require_matching_public_readback() {
+    let workspace = image_workspace(
+        LINK_TEXT,
+        &format!(
+            "{ONE_IMAGE}\n      - path: image.jpg\n        alt: Display detail\n        aspect_ratio: {{width: 3, height: 2}}"
+        ),
+    );
+    approve(&workspace);
+    let (mock, state) = bsky_mock(Bsky {
+        public: true,
+        standalone_blob: Some(png_blob()),
+        corrupt_public_alt: true,
+        ..Bsky::default()
+    })
+    .await;
+
+    assert_eq!(mock.run(&workspace).await[0].status, "unknown");
+    let calls = mock.calls();
+    assert!(calls.iter().all(|call| call.host != "card.test"));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.path.ends_with(".uploadBlob"))
+            .count(),
+        2
+    );
+    let created = calls
+        .iter()
+        .find(|call| call.path.ends_with(".createRecord"))
+        .unwrap()
+        .json();
+    assert_eq!(created["record"]["facets"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        created["record"]["embed"],
+        json!({
+            "$type": "app.bsky.embed.images",
+            "images": [
+                {"image": png_blob(), "alt": "One pixel", "aspectRatio": {"width": 1, "height": 1}},
+                {"image": png_blob(), "alt": "Display detail", "aspectRatio": {"width": 3, "height": 2}},
+            ],
+        })
+    );
+    let mut wrong_record = state.lock().unwrap().record.clone().unwrap();
+    wrong_record["value"]["embed"]["images"][0]["image"]["ref"]["$link"] = json!("wrong-cid");
+    let saved = state.lock().unwrap().record.replace(wrong_record).unwrap();
+    assert_eq!(mock.run(&workspace).await[0].status, "unknown");
+    {
+        let mut state = state.lock().unwrap();
+        state.record = Some(saved);
+        state.corrupt_public_alt = false;
+    }
+    assert_eq!(mock.run(&workspace).await[0].status, "public");
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .filter(|call| call.path.ends_with(".createRecord"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn bluesky_changed_image_or_wrong_upload_receipt_cannot_publish() {
+    for change_file in [true, false] {
+        let workspace = image_workspace("image post", ONE_IMAGE);
+        approve(&workspace);
+        let mut wrong_blob = png_blob();
+        wrong_blob["ref"]["$link"] = json!("wrong-cid");
+        let (mock, _) = bsky_mock(Bsky {
+            standalone_blob: Some(wrong_blob),
+            replace_image_on_session: change_file.then(|| workspace.0.join("image.jpg")),
+            ..Bsky::default()
+        })
+        .await;
+        let results = mock.run(&workspace).await;
+        assert_eq!(results[0].status, "blocked");
+        assert!(
+            results[0]
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains(if change_file {
+                    "changed during execution"
+                } else {
+                    "different image reference"
+                })
+        );
+        assert!(workspace.records().is_empty());
+        assert!(
+            !mock
+                .calls()
+                .iter()
+                .any(|call| call.path.ends_with(".createRecord"))
+        );
+        if change_file {
+            assert!(
+                !mock
+                    .calls()
+                    .iter()
+                    .any(|call| call.path.ends_with(".uploadBlob"))
+            );
+            assert_eq!(mock.run(&workspace).await[0].status, "unapproved");
+        }
+    }
+}
+
 #[tokio::test]
 async fn pause_after_blob_upload_stops_post_dispatch() {
     let workspace = Workspace::approved(&bluesky_plan(LINK_TEXT));
@@ -684,6 +901,8 @@ fn unknown(workspace: &Workspace, key: &str, pds: &str) -> ActionRecord {
             rkey: key.into(),
             text: action.text.clone().unwrap(),
             collection: None,
+            images: Vec::new(),
+            reply: None,
         })),
         attempted_at: Some("2026-11-28T12:00:00Z".into()),
         status: Some(RecordStatus::Unknown),
@@ -963,6 +1182,128 @@ fn second_action(plan: &str, after: &str) -> String {
             1,
         )
     )
+}
+
+fn append_reply(workspace: &Workspace, item: &str, parent: &str, text: &str) {
+    let source = workspace.text().replacen(
+        "\n---\n",
+        &format!(
+            "\n  - id: {item}\n    content: {item}\n    target: bluesky/{HANDLE}\n    steps: [publish]\n    reply_to_request_key: {parent}\n---\n"
+        ),
+        1,
+    );
+    workspace.write(&format!("{source}\n## {item}\n\n{text}\n"));
+}
+
+fn thread_plan() -> (Workspace, String, String) {
+    let workspace = Workspace::new(&bluesky_plan("hello 🌎"));
+    let root = campaign_plan(&workspace.0, FILE).unwrap()["actions"][0]["request_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    append_reply(&workspace, "d2", &root, "second post");
+    let parent = campaign_plan(&workspace.0, FILE).unwrap()["actions"][1]["request_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    append_reply(&workspace, "d3", &parent, "third post");
+    (workspace, root, parent)
+}
+
+#[test]
+fn bluesky_reply_approval_requires_an_earlier_post_for_the_same_handle() {
+    let (workspace, root, parent) = thread_plan();
+    let review = || campaign_plan(&workspace.0, FILE);
+    let original = review().unwrap();
+    let source = workspace.text();
+
+    workspace.write(&source.replace(&parent, &root));
+    let changed = review().unwrap();
+    assert_ne!(original["digest"], changed["digest"]);
+    assert_ne!(
+        original["actions"][2]["version"],
+        changed["actions"][2]["version"]
+    );
+
+    workspace.write(&source.replacen(&format!("bluesky/{HANDLE}"), "bluesky/other.example", 1));
+    assert!(review().unwrap_err().contains("same account"));
+    workspace.write(&source.replace(&root, &parent));
+    assert!(review().unwrap_err().contains("earlier post"));
+}
+
+#[tokio::test]
+async fn bluesky_threads_use_confirmed_receipts_and_resume_existing_root() {
+    const ROOT_KEY: &str = "5j7nsnpreeqnn";
+    for existing_root in [false, true] {
+        let (workspace, _, _) = thread_plan();
+        approve(&workspace);
+        let mut thread = HashMap::new();
+        if existing_root {
+            thread.insert(ROOT_KEY.into(), post("hello 🌎", ROOT_KEY));
+        }
+        let (mock, state) = bsky_mock(Bsky {
+            thread: Some(thread),
+            ..Bsky::default()
+        })
+        .await;
+
+        let results = mock.run(&workspace).await;
+        assert_eq!(results.len(), 3);
+        // PDS receipts are enough to link replies while the AppView catches up.
+        assert!(results.iter().all(|result| result.status == "pending"));
+        let root = json!({"uri": results[0].native_id, "cid": results[0].cid});
+        let parent = json!({"uri": results[1].native_id, "cid": results[1].cid});
+        assert_ne!(root["cid"], parent["cid"]);
+        assert_eq!(root["uri"], receipt(ROOT_KEY)["uri"]);
+
+        let created: Vec<_> = mock
+            .calls()
+            .iter()
+            .filter(|call| call.path.ends_with(".createRecord"))
+            .map(Call::json)
+            .collect();
+        assert_eq!(created.len(), if existing_root { 2 } else { 3 });
+        if !existing_root {
+            assert!(created[0]["record"].get("reply").is_none());
+        }
+        assert_eq!(
+            created[created.len() - 2]["record"]["reply"],
+            json!({"root": root, "parent": root})
+        );
+        assert_eq!(
+            created[created.len() - 1]["record"]["reply"],
+            json!({"root": root, "parent": parent})
+        );
+
+        let child_key = created.last().unwrap()["rkey"].as_str().unwrap();
+        {
+            let mut state = state.lock().unwrap();
+            state.public = true;
+            state.thread.as_mut().unwrap().get_mut(child_key).unwrap()["value"]["reply"]["parent"] =
+                root;
+        }
+        let results = mock.run(&workspace).await;
+        assert_eq!(results[0].status, "public");
+        assert_eq!(results[1].status, "public");
+        assert_eq!(results[2].status, "unknown");
+        state
+            .lock()
+            .unwrap()
+            .thread
+            .as_mut()
+            .unwrap()
+            .get_mut(child_key)
+            .unwrap()["value"]["reply"]["parent"] = parent;
+        let results = mock.run(&workspace).await;
+        assert!(results.iter().all(|result| result.status == "public"));
+        assert_eq!(
+            mock.calls()
+                .iter()
+                .filter(|call| call.path.ends_with(".createRecord"))
+                .count(),
+            created.len()
+        );
+    }
 }
 
 #[tokio::test]
