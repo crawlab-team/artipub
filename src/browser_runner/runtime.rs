@@ -272,6 +272,7 @@ impl Error {
             Self::Lock => ("error", "lock_unavailable"),
             Self::ThermalGate => ("error", "thermal_gate_error"),
             Self::RuntimeFiles => ("error", "runtime_files_error"),
+            Self::ScriptMissing(_) => ("error", "runner_script_missing"),
             Self::RunnerFailed => ("error", "runner_failed"),
             Self::Interrupted => ("error", "runner_interrupted"),
             Self::Credential(error) => {
