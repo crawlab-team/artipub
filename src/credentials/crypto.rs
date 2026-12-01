@@ -161,7 +161,7 @@ pub fn aad(
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         || !matches!(
             kind,
-            "oauth_token" | "app_password" | "api_token" | "session_cookie"
+            "oauth_token" | "app_password" | "api_token" | "session_cookie" | "browser_session"
         )
     {
         return Err(Error::Envelope);
