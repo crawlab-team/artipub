@@ -1,3 +1,5 @@
+mod browser;
+pub(crate) use browser::BrowserUse;
 mod x;
 use x::record_x_health;
 
@@ -306,7 +308,8 @@ impl Store {
         payload: &Payload,
         verified: &Verification,
     ) -> Result<Credential> {
-        if matches!(payload.provider(), Provider::LinkedIn | Provider::X) {
+        let provider = payload.provider()?;
+        if matches!(provider, Provider::LinkedIn | Provider::X) || provider.is_browser_session() {
             return Err(Error::Invalid);
         }
         payload.validate()?;
@@ -329,7 +332,8 @@ impl Store {
         payload: &Payload,
         verified: &Verification,
     ) -> Result<Credential> {
-        if matches!(payload.provider(), Provider::LinkedIn | Provider::X) {
+        let provider = payload.provider()?;
+        if matches!(provider, Provider::LinkedIn | Provider::X) || provider.is_browser_session() {
             return Err(Error::Invalid);
         }
         payload.validate()?;
@@ -363,7 +367,7 @@ impl Store {
     pub(super) async fn linkedin_app(&self) -> Result<Credential> {
         let mut conn = self.database.pool.acquire().await?;
         self.active(&mut conn).await?;
-        let id = active_oauth_binding(&mut conn, Provider::LinkedIn, "oauth:app")
+        let id = active_binding(&mut conn, Provider::LinkedIn, "oauth:app")
             .await?
             .ok_or(Error::NotFound)?;
         metadata(&mut conn, &id).await
@@ -375,13 +379,14 @@ impl Store {
         payload: &Payload,
         checked: &Verification,
     ) -> Result<Credential> {
-        if payload.provider() != Provider::LinkedIn {
+        if payload.provider()? != Provider::LinkedIn {
             return Err(Error::Invalid);
         }
-        self.save_oauth(actor, payload, checked, None).await
+        self.save_bound_credential(actor, payload, checked, None)
+            .await
     }
 
-    async fn save_oauth(
+    async fn save_bound_credential(
         &self,
         actor: &Actor,
         payload: &Payload,
@@ -396,14 +401,14 @@ impl Store {
         let key = self.reserve(1).await?;
         let mut tx = self.database.write().await?;
         self.confirm_reservation(&mut tx, key).await?;
-        let provider = payload.provider();
+        let provider = payload.provider()?;
         if let Some((id, version)) = expected_app {
             let app = metadata(&mut tx, id).await?;
             if app.current_version != Some(version) || app.provider != provider.as_str() {
                 return Err(Error::Conflict);
             }
         }
-        let credential = if let Some(id) = active_oauth_binding(&mut tx, provider, account).await? {
+        let credential = if let Some(id) = active_binding(&mut tx, provider, account).await? {
             let version = metadata(&mut tx, &id)
                 .await?
                 .current_version
@@ -591,6 +596,9 @@ impl Store {
         let mut tx = self.database.write().await?;
         self.active(&mut tx).await?;
         let row = metadata(&mut tx, id).await?;
+        if row.kind == "browser_session" {
+            return Err(Error::Target);
+        }
         if row.provider == Provider::X.as_str() {
             tx.commit().await?;
             let is_app = row.account_label == "X OAuth app";
@@ -873,7 +881,7 @@ async fn existing_imports(
             .identity
             .import_account()
             .ok_or(Error::ProviderUnavailable)?;
-        bindings.push(find_binding(conn, payload.provider(), account).await?);
+        bindings.push(find_binding(conn, payload.provider()?, account).await?);
     }
     Ok(bindings)
 }
@@ -901,7 +909,7 @@ async fn finish_import(
 ) -> Result<Vec<ImportResult>> {
     let mut results = Vec::new();
     for ((payload, checked), existing) in items.iter().zip(bindings) {
-        let provider = payload.provider();
+        let provider = payload.provider()?;
         let (row, imported) = if let Some(id) = existing {
             (metadata(conn, &id).await?, false)
         } else {
@@ -922,7 +930,7 @@ fn import_result(provider: Provider, row: Credential, imported: bool) -> Result<
     let names: &[_] = match provider {
         Provider::Bluesky => &["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"],
         Provider::GitHub => &["GITHUB_TOKEN"],
-        Provider::Vercel | Provider::LinkedIn | Provider::X => return Err(Error::Invalid),
+        _ => return Err(Error::Invalid),
     };
     let env_vars = if matches!(row.status.as_str(), "valid" | "expiring") {
         names
@@ -980,7 +988,8 @@ fn check_replace(row: &Credential, version: i32, payload: &Payload) -> Result<()
     if row.current_version != Some(version) {
         return Err(Error::Conflict);
     }
-    if row.provider != payload.provider().as_str() || row.kind != payload.provider().kind() {
+    let provider = payload.provider()?;
+    if row.provider != provider.as_str() || row.kind != provider.kind() {
         return Err(Error::Invalid);
     }
     Ok(())
@@ -1019,7 +1028,7 @@ async fn envelopes(conn: &mut SqliteConnection) -> Result<Vec<Envelope>> {
     .await?)
 }
 
-async fn active_oauth_binding(
+async fn active_binding(
     conn: &mut SqliteConnection,
     provider: Provider,
     account: &str,
@@ -1052,7 +1061,7 @@ async fn replace_credential(
         expires_at = ?, status = ?, last_error_code = NULL, last_error_summary = NULL WHERE id = ?")
         .bind(version).bind(label).bind(&now).bind(&now).bind(verified.expires_at.map(timestamp))
         .bind(status(verified.expires_at)).bind(id).execute(&mut *conn).await?;
-    record_binding(conn, id, payload.provider(), verified).await?;
+    record_binding(conn, id, payload.provider()?, verified).await?;
     invariant(conn, id).await?;
     Event::ok(Action::Rotate, Some(id))
         .insert(conn, actor)
@@ -1070,7 +1079,7 @@ async fn insert_credential(
     let label = verified.identity.display_label(payload)?;
     let now = timestamp(OffsetDateTime::now_utc());
     let id = uuid()?;
-    let provider = payload.provider();
+    let provider = payload.provider()?;
     sqlx::query("INSERT INTO credentials (id, provider, kind, account_label, status, expires_at,
         last_checked_at, current_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)")
         .bind(&id).bind(provider.as_str()).bind(provider.kind()).bind(label)
@@ -1113,7 +1122,7 @@ async fn insert_version(
     payload: &Payload,
     now: &str,
 ) -> Result<()> {
-    let provider = payload.provider();
+    let provider = payload.provider()?;
     let canonical = payload.canonical()?;
     let seal = crypto::seal_envelope(
         key,

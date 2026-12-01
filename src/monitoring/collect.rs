@@ -211,7 +211,8 @@ impl Collector {
                         | Payload::LinkedInApp { .. }
                         | Payload::LinkedInMember { .. }
                         | Payload::XApp { .. }
-                        | Payload::XMember { .. } => Err(Error::Target),
+                        | Payload::XMember { .. }
+                        | Payload::BrowserSession { .. } => Err(Error::Target),
                     })
                     .await
             };

@@ -23,6 +23,9 @@ pub enum VerifiedIdentity {
         login: String,
     },
     LinkedInApp,
+    BrowserSession {
+        account_id: String,
+    },
     XApp,
     XMember {
         user_id: String,
@@ -42,6 +45,7 @@ impl VerifiedIdentity {
             Self::Bluesky { handle } => Some(handle),
             Self::GitHub { login } => Some(login),
             Self::LinkedInApp => Some("oauth:app"),
+            Self::BrowserSession { account_id } => Some(account_id),
             Self::LinkedInMember { sub, .. } => Some(sub),
             Self::XApp => Some("oauth:app"),
             Self::XMember { user_id } => Some(user_id),
@@ -57,9 +61,17 @@ impl VerifiedIdentity {
                 && !text
                     .chars()
                     .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
-                && !text.contains(secret)
+                && secret.is_none_or(|secret| !text.contains(secret))
         };
         match (self, payload) {
+            (
+                Self::BrowserSession { account_id },
+                Payload::BrowserSession {
+                    site,
+                    account_id: expected,
+                    ..
+                },
+            ) if account_id == expected => Ok(format!("{site}:{account_id}")),
             (Self::Bluesky { handle }, Payload::Bluesky { identifier, .. })
                 if handle == identifier && safe(handle) =>
             {
@@ -164,7 +176,9 @@ impl Verifier for LiveVerifier {
                     }
                 }
                 Payload::LinkedInApp { .. } => VerifiedIdentity::LinkedInApp,
-                Payload::XApp { .. } | Payload::XMember { .. } => return Err(Error::Target),
+                Payload::XApp { .. } | Payload::XMember { .. } | Payload::BrowserSession { .. } => {
+                    return Err(Error::Target);
+                }
                 Payload::LinkedInMember { .. } => return LinkedIn::live()?.verify(payload).await,
             };
             Ok(Verification {
@@ -304,7 +318,7 @@ impl Store {
                 id,
                 TargetAction::MonitoringFetch,
                 |payload| {
-                    payload.provider() == provider
+                    payload.provider() == Ok(provider)
                         && matches!(provider, Provider::Bluesky | Provider::Vercel)
                 },
             )

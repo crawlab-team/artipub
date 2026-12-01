@@ -1,6 +1,6 @@
 use super::{
     Action, Actor, Admission, Credential, Error, Event, OffsetDateTime, Payload, Provider, Result,
-    SqliteConnection, Store, TargetAction, Verification, VerifiedIdentity, active_oauth_binding,
+    SqliteConnection, Store, TargetAction, Verification, VerifiedIdentity, active_binding,
     check_error, load_envelope, metadata, replace_credential, status, timestamp,
 };
 use crate::{
@@ -19,13 +19,14 @@ impl Store {
             identity: VerifiedIdentity::XApp,
             expires_at: None,
         };
-        self.save_oauth(actor, &payload, &verified, None).await
+        self.save_bound_credential(actor, &payload, &verified, None)
+            .await
     }
 
     pub(in crate::credentials) async fn x_app(&self) -> Result<Credential> {
         let mut conn = self.database.pool.acquire().await?;
         self.active(&mut conn).await?;
-        let id = active_oauth_binding(&mut conn, Provider::X, "oauth:app")
+        let id = active_binding(&mut conn, Provider::X, "oauth:app")
             .await?
             .ok_or(Error::NotFound)?;
         metadata(&mut conn, &id).await
@@ -64,7 +65,7 @@ impl Store {
         app_version: i32,
     ) -> Result<Credential> {
         let verified = member_verification(payload)?;
-        self.save_oauth(actor, payload, &verified, Some((app_id, app_version)))
+        self.save_bound_credential(actor, payload, &verified, Some((app_id, app_version)))
             .await
     }
 
@@ -176,7 +177,7 @@ impl Store {
             admitted.version = version;
             return Ok(());
         }
-        let app_id = active_oauth_binding(&mut tx, Provider::X, "oauth:app")
+        let app_id = active_binding(&mut tx, Provider::X, "oauth:app")
             .await?
             .ok_or(Error::Unavailable)?;
         let app = load_envelope(&mut tx, &app_id).await?.open(&self.keys)?;

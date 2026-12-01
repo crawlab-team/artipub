@@ -424,6 +424,7 @@ async fn create(
     let bytes = body(bytes)?;
     let input: CreateInput<'_> = request_json(&headers, &bytes)?;
     if matches!(input.provider, Provider::LinkedIn | Provider::X)
+        || input.provider.is_browser_session()
         || input.provider.kind() != input.kind
     {
         return Err(Error::Invalid.into());
@@ -454,16 +455,11 @@ async fn replace(
     if current.current_version != Some(input.expected_version) {
         return Err(Error::Conflict.into());
     }
-    if matches!(
-        Provider::parse(&current.provider)?,
-        Provider::LinkedIn | Provider::X
-    ) {
+    let provider = Provider::parse(&current.provider)?;
+    if matches!(provider, Provider::LinkedIn | Provider::X) || provider.is_browser_session() {
         return Err(Error::Invalid.into());
     }
-    let payload = Payload::parse(
-        Provider::parse(&current.provider)?,
-        input.payload.get().as_bytes(),
-    )?;
+    let payload = Payload::parse(provider, input.payload.get().as_bytes())?;
     let checked = state.verifier.verify(&payload).await?;
     Ok(Json(
         store

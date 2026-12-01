@@ -73,7 +73,8 @@ impl Verifier for SyntheticVerifier {
                 Payload::LinkedInApp { .. }
                 | Payload::LinkedInMember { .. }
                 | Payload::XApp { .. }
-                | Payload::XMember { .. } => {
+                | Payload::XMember { .. }
+                | Payload::BrowserSession { .. } => {
                     return Err(Error::Target);
                 }
             };
@@ -844,10 +845,11 @@ async fn migration_0005_upgrades_0004_and_x_app_survives_key_rotation() {
     assert_eq!(row.status, "valid");
 
     let pool = SqlitePool::connect(&scratch.url()).await.unwrap();
-    let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let version: i64 =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE version = 5 AND success")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(version, 5);
     let campaign: String = sqlx::query_scalar("SELECT title FROM campaigns WHERE id = 'old'")
         .fetch_one(&pool)
