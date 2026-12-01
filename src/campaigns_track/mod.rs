@@ -327,6 +327,23 @@ impl CampaignStore {
             }
             update_post_status(&mut tx, id, post_id).await?;
         }
+        if upsert {
+            // Manifest dates are stored in YYYY-MM-DD order.
+            let outside_range = sqlx::query_scalar::<_, String>(
+                "SELECT id FROM campaign_posts WHERE campaign_id = ?
+                 AND (target_date < ? OR target_date > ?) ORDER BY seq LIMIT 1",
+            )
+            .bind(id)
+            .bind(&manifest.start_date)
+            .bind(&manifest.end_date)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(post_id) = outside_range {
+                return Err(Error::invalid(format!(
+                    "Post {post_id} has a target date outside the campaign date range"
+                )));
+            }
+        }
         let detail = Self::read_detail(&mut tx, id).await?;
         tx.commit().await?;
         Ok(detail)
