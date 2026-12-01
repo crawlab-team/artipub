@@ -182,6 +182,35 @@ A later approved run checks that same record key before writing. If a crashed
 process leaves `.kirzner.lock`, confirm that no campaign command is active
 before removing the empty lock directory and running again.
 
+## Campaign tracking and phone handoffs
+
+Run `kirzner campaign-track import manifest.json` with the same
+`KIRZNER_DATA_DIR` as the app, then open the Campaigns tab. Each manifest is
+imported once. Use a new slug and ID for a new approved batch.
+
+- At the top level, provide `slug`, `title`, `start_date`, `end_date`, and
+  `posts`. `id` defaults to the slug and `description` is optional. Use
+  `YYYY-MM-DD` for calendar dates.
+- Each post has `seq`, `slug`, `title`, `target_date`, `approval_ref`, and
+  `channels`. The optional `id` defaults to its slug. Give each post one entry
+  for every channel (`bluesky`, `x`, `linkedin`, `wechat_oa`, `v2ex`,
+  `juejin`, `zhihu`, and `xiaohongshu`).
+- Each channel has `channel` and `mode` (`auto`, `pack`, or `manual_only`).
+  Use `pack` for WeChat and `manual_only` for V2EX. Supply `copy_text`,
+  `tags` as a string array, an HTTPS `target_url`, and any `notes` as
+  needed. `status` defaults to `approved`. Entries already posted require
+  an RFC 3339 `posted_at` and can include `posted_url` and `owner_steps`.
+- Supply `assets` in upload order. Each entry contains a `path` relative to
+  the manifest, optional `alt_text`, and an optional expected `sha256`
+  as lowercase hex. Kirzner copies PNG, JPEG, and WebP files up to 10 MiB
+  each into the local content store.
+
+**Mark Posted** records the owner's confirmation. It defaults to two steps
+for a text pack, three for an image pack, or zero for an automated channel.
+Set `pack_steps` per channel when a measured handoff differs. Published
+counts posts with a recorded publication on at least one channel. Average
+steps divides the recorded steps by the number of tracked posts.
+
 ## Local data
 
 The default database is `data/kirzner.sqlite3`; uploaded files are in

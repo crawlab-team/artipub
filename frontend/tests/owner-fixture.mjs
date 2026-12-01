@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -81,6 +81,7 @@ export async function withOwnerFixture(verify) {
     await verify({
       origin, token: stdout.trim(), credentialId,
       seedMonitoring: () => seedMonitoring(join(directory, 'kirzner.sqlite3')),
+      seedCampaign: manifest => seedCampaign(directory, env, manifest),
     })
   } finally {
     if (app && exited) {
@@ -89,6 +90,18 @@ export async function withOwnerFixture(verify) {
     }
     await rm(directory, { recursive: true, force: true })
   }
+}
+
+async function seedCampaign(directory, env, manifest) {
+  for (const [name, png] of [
+    ['first.png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'],
+    ['second.png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaHAAAAFEAMERbpc7AAAAAElFTkSuQmCC'],
+  ]) {
+    await writeFile(join(directory, name), Buffer.from(png, 'base64'))
+  }
+  const file = join(directory, 'campaign.json')
+  await writeFile(file, JSON.stringify(manifest))
+  await exec(binary, ['campaign-track', 'import', file], { env })
 }
 
 function seedMonitoring(path) {

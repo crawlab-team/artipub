@@ -243,12 +243,19 @@ fn inline(text: &str) -> String {
             && let Some((destination, tail)) = after_label.split_once(')')
         {
             let destination = markdown_destination(destination);
-            output.push_str(&escape(label));
-            if destination.starts_with("https://") || destination.starts_with("http://") {
+            if wechat_article_url(destination) {
+                output.push_str("<a href=\"");
+                output.push_str(&escape(destination));
+                output.push_str("\">");
+                output.push_str(&escape(label));
+                output.push_str("</a>");
+            } else if destination.starts_with("https://") || destination.starts_with("http://") {
+                output.push_str(&escape(label));
                 output.push_str(" (");
                 output.push_str(&escape(destination));
                 output.push(')');
             } else {
+                output.push_str(&escape(label));
                 output.push_str(" [unsafe link removed]");
             }
             rest = tail;
@@ -259,6 +266,24 @@ fn inline(text: &str) -> String {
         }
     }
     output
+}
+
+fn wechat_article_url(destination: &str) -> bool {
+    // Match the literal authority so even an explicit default port is excluded.
+    let Some(path) = destination.strip_prefix("https://mp.weixin.qq.com/") else {
+        return false;
+    };
+    url::Url::parse(destination).is_ok_and(|url| {
+        if path.starts_with("s?") {
+            url.path() == "/s" && url.query().is_some_and(|query| !query.is_empty())
+        } else {
+            path.starts_with("s/")
+                && url
+                    .path()
+                    .strip_prefix("/s/")
+                    .is_some_and(|slug| !slug.is_empty())
+        }
+    })
 }
 
 fn markdown_destination(destination: &str) -> &str {
@@ -292,6 +317,15 @@ mod tests {
             "![local](assets/001-photo.png)\n\n",
             "![titled](<assets/002-photo.png> \"photo\")\n\n",
             "[site](https://example.com/a?b=1)\n\n",
+            "[Earlier issue](https://mp.weixin.qq.com/s/example?x=1&y=2)\n\n",
+            "[Query article](https://mp.weixin.qq.com/s?__biz=example&mid=123)\n\n",
+            "[Lookalike](https://mp.weixin.qq.com.example/s/example)\n\n",
+            "[Plain HTTP](http://mp.weixin.qq.com/s/example)\n\n",
+            "[Explicit port](https://mp.weixin.qq.com:443/s/example)\n\n",
+            "[Credentials](https://name@mp.weixin.qq.com/s/example)\n\n",
+            "[Empty slug](https://mp.weixin.qq.com/s/)\n\n",
+            "[Empty query](https://mp.weixin.qq.com/s?)\n\n",
+            "[Other WeChat page](https://mp.weixin.qq.com/cgi-bin/home)\n\n",
             "<script>alert('x')</script> [bad](javascript:alert(1)) & text\n"
         ));
         for expected in [
@@ -304,6 +338,15 @@ mod tests {
             "src=\"assets/001-photo.png\"",
             "src=\"assets/002-photo.png\"",
             "site (https://example.com/a?b=1)",
+            "<a href=\"https://mp.weixin.qq.com/s/example?x=1&amp;y=2\">Earlier issue</a>",
+            "<a href=\"https://mp.weixin.qq.com/s?__biz=example&amp;mid=123\">Query article</a>",
+            "Lookalike (https://mp.weixin.qq.com.example/s/example)",
+            "Plain HTTP (http://mp.weixin.qq.com/s/example)",
+            "Explicit port (https://mp.weixin.qq.com:443/s/example)",
+            "Credentials (https://name@mp.weixin.qq.com/s/example)",
+            "Empty slug (https://mp.weixin.qq.com/s/)",
+            "Empty query (https://mp.weixin.qq.com/s?)",
+            "Other WeChat page (https://mp.weixin.qq.com/cgi-bin/home)",
             "&lt;script&gt;",
             "[unsafe link removed]",
             "&amp; text",
@@ -312,5 +355,6 @@ mod tests {
         }
         assert!(!html.contains("<script>"));
         assert!(!html.contains("href=\"javascript:"));
+        assert_eq!(html.matches("<a href=").count(), 2);
     }
 }
