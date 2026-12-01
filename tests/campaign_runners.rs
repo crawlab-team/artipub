@@ -54,6 +54,7 @@ const SAVED_KEY: &str = "3222222222222";
 const CID: &str = "bafyreigy2wqawvymflwthpowixbuwnef7uju2d2iuuvq4x3barxbxc5cde";
 const PARENT_CID: &str = "bafyreicenrqh3fvn2fl7rf3ilm3rgv2l52jscqktf7wanbsijjgeeh4eiu";
 const THIRD_CID: &str = "bafyreihnrj6xsbh7qfxve2dig5vlahu3xjh4bs7eelg2fif4f4zwq7f4mm";
+const INVALID_CID_V0: &str = concat!("Qm", "zzzzzzzzzzzzzzzzzzzzzz", "zzzzzzzzzzzzzzzzzzzzzz");
 const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LINK_TEXT: &str = "世界 🌎 (HTTPS://card.test/page), unchanged";
 const PNG_CID: &str = "bafkreibfvxi565votd5cf2kxhwthg2x55mhfdt2wvwsjgfqe6fasx37xsm";
@@ -1356,6 +1357,7 @@ async fn bluesky_never_persists_a_malformed_provider_cid() {
         "did:plc:unexpected",
         "bafy",
         "bafyreigy2wqawvymflwthpowixbuwnef7uju2d2iuuvq4x3barxbxc5cdf",
+        INVALID_CID_V0,
     ] {
         for from_create in [true, false] {
             let workspace = Workspace::approved(&bluesky_plan("hello 🌎"));
@@ -1388,6 +1390,53 @@ async fn bluesky_never_persists_a_malformed_provider_cid() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn bluesky_rejects_a_malformed_cid_v0_in_saved_thread_refs() {
+    let workspace = Workspace::approved(&bluesky_plan("hello 🌎"));
+    let plan = campaign_plan(&workspace.0, FILE).unwrap();
+    let root = plan["actions"][0]["request_key"].as_str().unwrap();
+    let (mock, state) = bsky_mock(Bsky {
+        public: true,
+        thread: Some(HashMap::new()),
+        ..Bsky::default()
+    })
+    .await;
+
+    // Simulate a receipt accepted by an older runner.
+    assert_eq!(mock.run(&workspace).await[0].status, "public");
+    let mut saved = workspace.records().pop().unwrap();
+    saved.cid = Some(INVALID_CID_V0.into());
+    let key = saved
+        .native_id
+        .as_deref()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+    state
+        .lock()
+        .unwrap()
+        .thread
+        .as_mut()
+        .unwrap()
+        .get_mut(key)
+        .unwrap()["cid"] = json!(INVALID_CID_V0);
+    workspace.append(saved);
+
+    append_reply(&workspace, "reply", root, "reply to the saved root");
+    approve(&workspace);
+    let results = mock.run(&workspace).await;
+    assert!(results[0].cid.is_none());
+    assert_eq!(results[1].status, "hold");
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .filter(|call| call.path.ends_with(".createRecord"))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

@@ -708,18 +708,11 @@ fn valid_receipt(receipt: &Receipt, intent: &BlueskyIntent) -> bool {
 }
 
 pub(super) fn valid_cid(cid: &str) -> bool {
-    if cid.starts_with("Qm") {
-        return cid.len() == 46
-            && cid.bytes().all(|b| {
-                matches!(b, b'1'..=b'9' | b'A'..=b'H' | b'J'..=b'N'
-                | b'P'..=b'Z' | b'a'..=b'k' | b'm'..=b'z')
-            });
-    }
-    let Some(encoded) = cid.strip_prefix('b').filter(|cid| cid.len() <= 127) else {
+    let Some(encoded) = cid.strip_prefix('b').filter(|cid| cid.len() == 58) else {
         return false;
     };
-    // AT Protocol encodes CIDv1 using unpadded lowercase base32.
-    let mut bytes = Vec::with_capacity(encoded.len() * 5 / 8);
+    // AT Protocol uses lowercase base32 CIDv1 with raw or DAG-CBOR and SHA-256.
+    let mut bytes = Vec::with_capacity(36);
     let mut buffer = 0u16;
     let mut bits = 0;
     for byte in encoded.bytes() {
@@ -735,33 +728,7 @@ pub(super) fn valid_cid(cid: &str) -> bool {
             bytes.push((buffer >> bits) as u8);
         }
     }
-    if bits >= 5 || buffer & ((1 << bits) - 1) != 0 {
-        return false;
-    }
-    let [1, rest @ ..] = bytes.as_slice() else {
-        return false;
-    };
-    let Some((codec, multihash)) = cid_varint(rest) else {
-        return false;
-    };
-    let Some((_, length_and_digest)) = cid_varint(multihash) else {
-        return false;
-    };
-    codec != 0
-        && cid_varint(length_and_digest).is_some_and(|(length, digest)| {
-            length != 0 && usize::try_from(length).ok() == Some(digest.len())
-        })
-}
-
-fn cid_varint(bytes: &[u8]) -> Option<(u64, &[u8])> {
-    let mut value = 0;
-    for (index, byte) in bytes.iter().copied().take(9).enumerate() {
-        value |= u64::from(byte & 0x7f) << (index * 7);
-        if byte < 0x80 {
-            return (index == 0 || byte != 0).then_some((value, &bytes[index + 1..]));
-        }
-    }
-    None
+    buffer & ((1 << bits) - 1) == 0 && matches!(bytes.as_slice(), [1, 0x55 | 0x71, 0x12, 0x20, ..])
 }
 
 fn record_key(request_key: &str) -> String {
