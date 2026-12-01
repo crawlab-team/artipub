@@ -185,14 +185,17 @@ before removing the empty lock directory and running again.
 ## Campaign tracking and phone handoffs
 
 Run `kirzner campaign-track import manifest.json` with the same
-`KIRZNER_DATA_DIR` as the app, then open the Campaigns tab. Each manifest is
-imported once. Use a new slug and ID for a new approved batch.
+`KIRZNER_DATA_DIR` as the app, then open the Campaigns tab. Use a new slug and
+ID for a new approved batch. To update an existing campaign with the same ID
+and slug, run `kirzner campaign-track import --upsert manifest.json`. You can
+omit unchanged posts and channels. Existing posted channels retain their
+content, assets, and publication evidence.
 
 - At the top level, provide `slug`, `title`, `start_date`, `end_date`, and
   `posts`. `id` defaults to the slug and `description` is optional. Use
   `YYYY-MM-DD` for calendar dates.
 - Each post has `seq`, `slug`, `title`, `target_date`, `approval_ref`, and
-  `channels`. The optional `id` defaults to its slug. Give each post one entry
+  `channels`. The optional `id` defaults to its slug. Give each new post one entry
   for every channel (`bluesky`, `x`, `linkedin`, `wechat_oa`, `v2ex`,
   `juejin`, `zhihu`, and `xiaohongshu`).
 - Each channel has `channel` and `mode` (`auto`, `pack`, or `manual_only`).

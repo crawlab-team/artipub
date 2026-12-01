@@ -21,7 +21,7 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --video <path> [--cover <path>] --title <title> [--description <desc>] [--tags <csv>] --out <dir>\n  \
     kirzner publish record --experiment <id> --version <n> --package-digest <sha256> \
     --url <https-url>\n  kirzner campaign <plan|status|approve|run> <campaign.md>\n  \
-    kirzner campaign-track import <manifest.json>\n  \
+    kirzner campaign-track import [--upsert] <manifest.json>\n  \
     kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> \
     --overwrite-check <empty|matching_digest|populated_conflict> \
     --evidence-kind <synthetic|operator_live> \
@@ -353,17 +353,18 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let [group, rest @ ..] = args.as_slice()
         && group == "campaign-track"
     {
-        let [verb, manifest] = rest else {
-            return Err(usage().into());
+        let (manifest, upsert) = match rest {
+            [verb, manifest] if verb == "import" && manifest != "--upsert" => (manifest, false),
+            [verb, flag, manifest] if verb == "import" && flag == "--upsert" => (manifest, true),
+            _ => return Err(usage().into()),
         };
-        if verb != "import" {
-            return Err(usage().into());
-        }
         let store = open_business_store(&data).await?;
-        let campaign = store
-            .campaign_store()
-            .import(Path::new(manifest), &data)
-            .await?;
+        let campaigns = store.campaign_store();
+        let campaign = if upsert {
+            campaigns.upsert(Path::new(manifest), &data).await?
+        } else {
+            campaigns.import(Path::new(manifest), &data).await?
+        };
         println!("{}", serde_json::to_string_pretty(&campaign)?);
         return Ok(ExitCode::SUCCESS);
     }
