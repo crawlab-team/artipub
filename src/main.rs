@@ -48,6 +48,8 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --account <id> [--file <storage-state.json>]\n  \
     kirzner browser prefill --platform <juejin|zhihu|xiaohongshu|wechat_oa> \
     --credential <id> --post <draft.json> [--approval-hash <sha256>]\n  \
+    kirzner browser prefill --campaign <slug> --post <post-slug> --channel <platform> \
+    --credential <id> [--approval-hash <sha256>]\n  \
     kirzner publish x --credential <id> --post <publication.json> [--approval-hash <sha256>]\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
@@ -749,8 +751,54 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
 
 #[cfg(unix)]
 async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    use io::Write;
-
+    if args.chunks_exact(2).any(|pair| pair[0] == "--campaign") {
+        let flags = flags_optional(
+            args,
+            &["--campaign", "--post", "--channel", "--credential"],
+            &["--approval-hash"],
+        )?;
+        let channel = text(flags["--channel"])?;
+        let provider = browser_runner::platform(if channel == "wechat" {
+            "wechat_oa"
+        } else {
+            channel
+        })?;
+        let credential_id = text(flags["--credential"])?;
+        let approved = flags
+            .get("--approval-hash")
+            .copied()
+            .map(text)
+            .transpose()?;
+        let store = open_business_store(data).await?;
+        let draft = store
+            .campaign_store()
+            .prefill_draft(
+                text(flags["--campaign"])?,
+                text(flags["--post"])?,
+                provider,
+                data,
+                false,
+                false,
+            )
+            .await?;
+        if let Some(approval_hash) = approved {
+            let post = TempBrowserDraft::write(&draft)?;
+            run_browser(browser_runner::Prefill {
+                data_dir: data,
+                provider,
+                credential_id,
+                post_path: &post.0,
+                approval_hash,
+            })
+            .await?;
+        } else {
+            println!(
+                "{}",
+                browser_runner::approval_hash(provider, credential_id, &draft, Path::new("."))?
+            );
+        }
+        return Ok(());
+    }
     let flags = flags_optional(
         args,
         &["--platform", "--credential", "--post"],
@@ -771,18 +819,27 @@ async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::
         return Ok(());
     };
 
-    let store = open_business_store(data)
-        .await?
-        .credential_database()
-        .open(credentials::crypto::Keys::from_env()?)
-        .await?;
-    let request = browser_runner::Prefill {
+    run_browser(browser_runner::Prefill {
         data_dir: data,
         provider,
         credential_id,
         post_path,
         approval_hash: text(approved)?,
-    };
+    })
+    .await
+}
+
+#[cfg(unix)]
+async fn run_browser(
+    request: browser_runner::Prefill<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use io::Write;
+
+    let store = open_business_store(request.data_dir)
+        .await?
+        .credential_database()
+        .open(credentials::crypto::Keys::from_env()?)
+        .await?;
     browser_runner::Runner::default()
         .run(&store, &credentials::Actor::system(), request, |receipt| {
             let mut out = io::stdout().lock();
@@ -792,6 +849,60 @@ async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::
         })
         .await?;
     Ok(())
+}
+
+#[cfg(unix)]
+struct TempBrowserDraft(PathBuf);
+
+#[cfg(unix)]
+impl TempBrowserDraft {
+    fn write(draft: &browser_runner::Draft) -> io::Result<Self> {
+        use std::{
+            fs::OpenOptions,
+            os::unix::fs::OpenOptionsExt,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        #[derive(serde::Serialize)]
+        struct DraftFile<'a> {
+            title: &'a str,
+            body: &'a str,
+            tags: &'a [String],
+            images: &'a [PathBuf],
+        }
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "kirzner-prefill-{}-{nonce}.json",
+            std::process::id()
+        ));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let temp = Self(path);
+        serde_json::to_writer(
+            file,
+            &DraftFile {
+                title: &draft.title,
+                body: &draft.body,
+                tags: &draft.tags,
+                images: &draft.images,
+            },
+        )?;
+        Ok(temp)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TempBrowserDraft {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 async fn linkedin_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
