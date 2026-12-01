@@ -148,9 +148,32 @@ kirzner campaign status campaign.md
 ```
 
 The runner uses `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD` for Bluesky, and
-`GITHUB_TOKEN` for GitHub releases. `HTTPS_PROXY` (or `https_proxy`) applies to
+`GITHUB_TOKEN` for GitHub releases. To use an encrypted Bluesky credential, run
+`kirzner campaign run campaign.md --use-credential-store --bluesky-credential <id>`.
+`HTTPS_PROXY` (or `https_proxy`) applies to
 Bluesky requests and link cards. GitHub requests connect directly. Check the
 Bluesky route with `kirzner campaign check-bluesky-health`.
+
+To publish images, add an `images` list to a Bluesky campaign item.
+
+```yaml
+    images:
+      - path: screenshots/dashboard.png
+        alt: Dashboard showing campaign results by week
+```
+
+Use one to four PNG, JPEG, or WebP files, each at most 976,560 bytes.
+Relative paths resolve from the campaign directory. Kirzner reads the image
+dimensions unless you supply `aspect_ratio: {width: 16, height: 9}`. Images
+take the place of the automatic link card. Links in the post remain clickable.
+Changes to image bytes, alt text, or aspect ratio require renewed approval.
+
+To make a thread, list the posts in order with the same Bluesky handle. Run
+`kirzner campaign plan campaign.md` to get a post's `request_key`, then put it
+in the next item's `reply_to_request_key` field. A reply waits for Bluesky to
+confirm the root and parent records against their saved receipts. Each post
+can have one direct reply. The runner checks for existing posts
+before writing and records public success after AppView readback.
 
 The runner exits with status 1 if any result is still unresolved or held. For
 an unknown Bluesky write, `kirzner campaign reconcile campaign.md <item> --absent`

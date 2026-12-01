@@ -1,14 +1,14 @@
 // Portions ported from ArtiPub, Copyright (c) 2019 Crawlab Team.
 // Licensed under the BSD-3-Clause License; see THIRD_PARTY_NOTICES.md.
 use super::{
-    BlueskyIntent, BodyError, approval::bluesky_handle, bounded_body, card, provider_client,
-    timestamp,
+    ApprovedImage, BlueskyIntent, BlueskyReply, BodyError, ImageIdentity, approval::bluesky_handle,
+    bounded_body, card, provider_client, timestamp,
 };
 use regex::Regex;
 use reqwest::{Client, ClientBuilder, Proxy, Response, StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::LazyLock;
+use std::{path::Path, sync::LazyLock};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
@@ -65,6 +65,11 @@ struct RepoRecord {
     #[serde(flatten)]
     receipt: Receipt,
     value: Value,
+}
+
+#[derive(Deserialize)]
+struct Upload {
+    blob: Value,
 }
 
 #[derive(Deserialize)]
@@ -338,6 +343,8 @@ impl Bluesky {
             rkey: record_key(request_key),
             text: text.into(),
             collection: Some(BlueskyIntent::COLLECTION.into()),
+            images: Vec::new(),
+            reply: None,
         })
     }
 
@@ -440,7 +447,11 @@ impl Bluesky {
     }
 
     // Only the repository's explicit XRPC error is absence evidence.
-    async fn repository(&self, intent: &BlueskyIntent) -> Result<Option<RepoRecord>, ApiError> {
+    async fn repository(
+        &self,
+        intent: &BlueskyIntent,
+        rkey: &str,
+    ) -> Result<Option<RepoRecord>, ApiError> {
         let result = self
             .read(self.query(
                 &intent.pds,
@@ -448,7 +459,7 @@ impl Bluesky {
                 &[
                     ("repo", &intent.did),
                     ("collection", intent.collection()),
-                    ("rkey", &intent.rkey),
+                    ("rkey", rkey),
                 ],
             ))
             .await;
@@ -462,11 +473,32 @@ impl Bluesky {
     }
 
     pub(super) async fn verify_absent(&self, intent: &BlueskyIntent) -> Result<(), String> {
-        match self.repository(intent).await {
+        match self.repository(intent, &intent.rkey).await {
             Ok(None) => Ok(()),
             Ok(Some(_)) => Err("Bluesky PDS already has a record at the saved key".into()),
             Err(error) => Err(self.diagnostic(&error, "record lookup")),
         }
+    }
+
+    pub(super) async fn verify_reply_refs(
+        &self,
+        intent: &BlueskyIntent,
+        reply: &BlueskyReply,
+    ) -> Result<(), String> {
+        for (role, reference) in [("root", &reply.root), ("parent", &reply.parent)] {
+            if role == "parent" && reply.parent == reply.root {
+                continue;
+            }
+            let unconfirmed = || format!("Bluesky PDS could not confirm the saved thread {role}");
+            let key = reference.record_key(&intent.did).ok_or_else(unconfirmed)?;
+            match self.repository(intent, key).await {
+                Ok(Some(record))
+                    if record.receipt.uri == reference.uri
+                        && record.receipt.cid == reference.cid => {}
+                _ => return Err(unconfirmed()),
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn lookup(
@@ -474,7 +506,7 @@ impl Bluesky {
         intent: &BlueskyIntent,
         expected_cid: Option<&str>,
     ) -> Lookup {
-        let repo = match self.repository(intent).await {
+        let repo = match self.repository(intent, &intent.rkey).await {
             Ok(None) => return Lookup::Missing,
             Ok(Some(record)) => record,
             Err(ApiError::Json(status)) if status.is_success() => {
@@ -486,10 +518,9 @@ impl Bluesky {
         };
         let uri = at_uri(intent);
         let expected_facets = facets(&intent.text);
-        if repo.receipt.uri != uri
-            || repo.receipt.cid.is_empty()
+        if !valid_receipt(&repo.receipt, intent)
             || expected_cid.is_some_and(|cid| cid != repo.receipt.cid)
-            || !matches(&repo.value, &intent.text, &expected_facets)
+            || !matches(&repo.value, intent, &expected_facets)
         {
             return Lookup::Conflict(
                 "Bluesky record differs from the approved post or saved receipt".into(),
@@ -516,7 +547,7 @@ impl Bluesky {
         };
         if post.receipt.cid != evidence.receipt.cid
             || post.author.did != intent.did
-            || !matches(&post.record, &intent.text, &expected_facets)
+            || !matches(&post.record, intent, &expected_facets)
         {
             return Lookup::UnverifiedView(
                 evidence,
@@ -537,29 +568,67 @@ impl Bluesky {
         token: &str,
         card: card::Card,
     ) -> Option<Value> {
-        #[derive(Deserialize)]
-        struct Upload {
-            blob: Value,
-        }
         let mut embed = card.embed;
         if let Some((bytes, mime)) = card.thumb {
-            let (_, upload): (_, Upload) = self
-                .read(
-                    self.client
-                        .post(self.xrpc(&intent.pds, "com.atproto.repo.uploadBlob"))
-                        .timeout(card::TIMEOUT)
-                        .bearer_auth(token)
-                        .header(header::CONTENT_TYPE, mime)
-                        .body(bytes),
-                )
-                .await
-                .ok()?;
-            if !upload.blob.is_object() {
+            let blob = self.upload_blob(intent, token, &mime, bytes).await.ok()?;
+            if !blob.is_object() {
                 return None;
             }
-            embed["external"]["thumb"] = upload.blob;
+            embed["external"]["thumb"] = blob;
         }
         Some(embed)
+    }
+
+    async fn upload_blob(
+        &self,
+        intent: &BlueskyIntent,
+        token: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Value, ApiError> {
+        let (_, upload): (_, Upload) = self
+            .read(
+                self.client
+                    .post(self.xrpc(&intent.pds, "com.atproto.repo.uploadBlob"))
+                    .timeout(card::TIMEOUT)
+                    .bearer_auth(token)
+                    .header(header::CONTENT_TYPE, mime)
+                    .body(bytes),
+            )
+            .await?;
+        Ok(upload.blob)
+    }
+
+    pub(super) async fn upload_images(
+        &self,
+        intent: &BlueskyIntent,
+        token: &str,
+        directory: &Path,
+        images: &[ApprovedImage],
+    ) -> Result<Value, String> {
+        let mut entries = Vec::with_capacity(images.len());
+        for image in images {
+            let bytes = image.approved_bytes(directory)?;
+            let approved = &image.identity;
+            let blob = self
+                .upload_blob(intent, token, &approved.mime_type, bytes)
+                .await
+                .map_err(|error| {
+                    error.reason(
+                        "uploadBlob",
+                        &[self.password.as_deref().unwrap_or(""), token],
+                    )
+                })?;
+            if !approved.matches_blob(&blob) {
+                return Err("Bluesky uploadBlob returned a different image reference".into());
+            }
+            entries.push(json!({
+                "image": blob,
+                "alt": approved.alt,
+                "aspectRatio": approved.aspect_ratio,
+            }));
+        }
+        Ok(json!({"$type": "app.bsky.embed.images", "images": entries}))
     }
 
     pub(super) async fn create(
@@ -576,6 +645,9 @@ impl Bluesky {
         }
         if let Some(embed) = embed {
             record["embed"] = embed;
+        }
+        if let Some(reply) = &intent.reply {
+            record["reply"] = json!(reply);
         }
         let result = self
             .read(
@@ -632,7 +704,31 @@ fn at_uri(intent: &BlueskyIntent) -> String {
 }
 
 fn valid_receipt(receipt: &Receipt, intent: &BlueskyIntent) -> bool {
-    !receipt.cid.is_empty() && receipt.uri == at_uri(intent)
+    valid_cid(&receipt.cid) && receipt.uri == at_uri(intent)
+}
+
+pub(super) fn valid_cid(cid: &str) -> bool {
+    let Some(encoded) = cid.strip_prefix('b').filter(|cid| cid.len() == 58) else {
+        return false;
+    };
+    // AT Protocol uses lowercase base32 CIDv1 with raw or DAG-CBOR and SHA-256.
+    let mut bytes = Vec::with_capacity(36);
+    let mut buffer = 0u16;
+    let mut bits = 0;
+    for byte in encoded.bytes() {
+        let digit = match byte {
+            b'a'..=b'z' => byte - b'a',
+            b'2'..=b'7' => byte - b'2' + 26,
+            _ => return false,
+        };
+        buffer = (buffer << 5) | u16::from(digit);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((buffer >> bits) as u8);
+        }
+    }
+    buffer & ((1 << bits) - 1) == 0 && matches!(bytes.as_slice(), [1, 0x55 | 0x71, 0x12, 0x20, ..])
 }
 
 fn record_key(request_key: &str) -> String {
@@ -676,17 +772,17 @@ fn facets(text: &str) -> Vec<Value> {
         .collect()
 }
 
-fn matches(record: &Value, text: &str, facets: &[Value]) -> bool {
+fn matches(record: &Value, intent: &BlueskyIntent, facets: &[Value]) -> bool {
     let Some(record) = record.as_object() else {
         return false;
     };
     record.keys().all(|field| {
         matches!(
             field.as_str(),
-            "$type" | "text" | "createdAt" | "facets" | "embed"
+            "$type" | "text" | "createdAt" | "facets" | "embed" | "reply"
         )
     }) && record.get("$type").and_then(Value::as_str) == Some(BlueskyIntent::COLLECTION)
-        && record.get("text").and_then(Value::as_str) == Some(text)
+        && record.get("text").and_then(Value::as_str) == Some(intent.text.as_str())
         && record
             .get("createdAt")
             .and_then(Value::as_str)
@@ -695,15 +791,44 @@ fn matches(record: &Value, text: &str, facets: &[Value]) -> bool {
             || facets.is_empty(),
             |value| value.as_array().is_some_and(|actual| actual == facets),
         )
-        && record.get("embed").is_none_or(valid_embed)
+        && record.get("reply") == intent.reply.as_ref().map(|reply| json!(reply)).as_ref()
+        && record
+            .get("embed")
+            .map_or(intent.images.is_empty(), |embed| {
+                valid_embed(embed, &intent.images)
+            })
 }
 
-fn valid_embed(embed: &Value) -> bool {
+fn valid_embed(embed: &Value, images: &[ImageIdentity]) -> bool {
     let Some(embed) = embed.as_object() else {
         return false;
     };
-    embed.len() == 2
-        && embed.get("$type").and_then(Value::as_str) == Some("app.bsky.embed.external")
+    if embed.len() != 2 {
+        return false;
+    }
+    let kind = embed.get("$type").and_then(Value::as_str);
+    if !images.is_empty() {
+        return kind == Some("app.bsky.embed.images")
+            && embed
+                .get("images")
+                .and_then(Value::as_array)
+                .is_some_and(|actual| {
+                    actual.len() == images.len()
+                        && actual.iter().zip(images).all(|(entry, expected)| {
+                            entry.as_object().is_some_and(|entry| {
+                                entry.len() == 3
+                                    && entry.get("alt").and_then(Value::as_str)
+                                        == Some(expected.alt.as_str())
+                                    && entry.get("aspectRatio")
+                                        == Some(&json!(expected.aspect_ratio))
+                                    && entry
+                                        .get("image")
+                                        .is_some_and(|blob| expected.matches_blob(blob))
+                            })
+                        })
+                });
+    }
+    kind == Some("app.bsky.embed.external")
         && embed
             .get("external")
             .and_then(Value::as_object)

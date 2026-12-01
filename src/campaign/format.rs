@@ -6,7 +6,10 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use super::approval::{bluesky_handle, repo_syntax};
+use super::{
+    approval::{bluesky_handle, repo_syntax},
+    bluesky::valid_cid,
+};
 
 // An omitted field defaults to None. Explicit YAML null is outside the schema.
 fn defined<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -111,7 +114,86 @@ pub struct PlanItem {
         skip_serializing_if = "Option::is_none"
     )]
     pub assets: Option<Vec<Asset>>,
+    #[serde(
+        default,
+        deserialize_with = "defined",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub images: Option<Vec<BlueskyImage>>,
+    #[serde(
+        default,
+        deserialize_with = "defined",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reply_to_request_key: Option<String>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlueskyImage {
+    pub path: String,
+    pub alt: String,
+    #[serde(
+        default,
+        deserialize_with = "defined",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub aspect_ratio: Option<AspectRatio>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AspectRatio {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl AspectRatio {
+    pub(super) fn is_positive(self) -> bool {
+        self.width > 0 && self.height > 0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageIdentity {
+    pub sha256: String,
+    pub mime_type: String,
+    pub size: usize,
+    pub alt: String,
+    pub aspect_ratio: AspectRatio,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrongRef {
+    pub uri: String,
+    pub cid: String,
+}
+
+impl StrongRef {
+    pub(super) fn record_key(&self, did: &str) -> Option<&str> {
+        let prefix = format!("at://{did}/{}/", BlueskyIntent::COLLECTION);
+        self.uri
+            .strip_prefix(prefix.as_str())
+            .filter(|key| BlueskyIntent::valid_rkey(key) && valid_cid(&self.cid))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlueskyReply {
+    pub root: StrongRef,
+    pub parent: StrongRef,
+}
+
+impl BlueskyReply {
+    pub(super) fn valid_for_did(&self, did: &str) -> bool {
+        [&self.root, &self.parent]
+            .iter()
+            .all(|reference| reference.record_key(did).is_some())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Asset {
@@ -317,6 +399,14 @@ pub struct BlueskyIntent {
         skip_serializing_if = "Option::is_none"
     )]
     pub collection: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageIdentity>,
+    #[serde(
+        default,
+        deserialize_with = "defined",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reply: Option<BlueskyReply>,
 }
 
 impl BlueskyIntent {
@@ -347,6 +437,13 @@ impl BlueskyIntent {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
     }
+
+    fn valid_rkey(key: &str) -> bool {
+        Self::valid_tid(key)
+            || key
+                .strip_prefix("kirzner-")
+                .is_some_and(|key| valid_hex(key, 64))
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -367,6 +464,7 @@ pub struct Campaign {
     pub approval: Option<Approval>,
     pub execution: Option<(usize, usize)>,
     pub newline: &'static str,
+    pub(super) directory: Option<std::path::PathBuf>,
 }
 
 pub(super) fn valid_name(name: &str) -> bool {
@@ -439,6 +537,25 @@ fn validate_plan(plan: &Plan) -> Result<(), String> {
             || item.account.as_ref().is_some_and(String::is_empty)
             || item.tag.as_ref().is_some_and(String::is_empty)
             || item.commit.as_deref().is_some_and(|v| !valid_hex(v, 40))
+            || ((item.images.is_some() || item.reply_to_request_key.is_some())
+                && (!item.target.starts_with("bluesky/")
+                    || item
+                        .steps
+                        .as_deref()
+                        .is_none_or(|steps| steps != ["publish"])))
+            || item
+                .reply_to_request_key
+                .as_deref()
+                .is_some_and(|key| !valid_digest(key))
+            || item.images.as_ref().is_some_and(|images| {
+                !(1..=4).contains(&images.len())
+                    || images.iter().any(|image| {
+                        image.path.is_empty()
+                            || image.path.contains('\0')
+                            || !super::image::valid_alt(&image.alt)
+                            || image.aspect_ratio.is_some_and(|ratio| !ratio.is_positive())
+                    })
+            })
             || item.assets.as_ref().is_some_and(|assets| {
                 assets
                     .iter()
@@ -552,16 +669,17 @@ impl Intent {
                         .is_none_or(|commit| valid_hex(commit, 40))
             }
             Self::Bluesky(intent) => {
-                let valid_rkey = intent
-                    .rkey
-                    .strip_prefix("kirzner-")
-                    .is_some_and(|key| valid_hex(key, 64))
-                    || BlueskyIntent::valid_tid(&intent.rkey);
                 bluesky_handle(&intent.account)
                     && BlueskyIntent::valid_did(&intent.did)
-                    && valid_rkey
+                    && BlueskyIntent::valid_rkey(&intent.rkey)
                     && intent.collection() == BlueskyIntent::COLLECTION
                     && !intent.text.is_empty()
+                    && intent.images.len() <= 4
+                    && intent.images.iter().all(ImageIdentity::is_valid)
+                    && intent
+                        .reply
+                        .as_ref()
+                        .is_none_or(|reply| reply.valid_for_did(&intent.did))
                     && url::Url::parse(&intent.pds).is_ok_and(|pds| {
                         pds.scheme() == "https" && pds.origin().ascii_serialization() == intent.pds
                     })
@@ -776,9 +894,10 @@ pub fn parse_campaign(text: &str) -> Result<Campaign, String> {
         approval,
         execution,
         newline: nl,
+        directory: None,
     })
 }
-fn valid_digest(value: &str) -> bool {
+pub(super) fn valid_digest(value: &str) -> bool {
     value
         .strip_prefix("sha256:")
         .is_some_and(|hex| valid_hex(hex, 64))

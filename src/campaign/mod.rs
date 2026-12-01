@@ -5,17 +5,19 @@ mod bluesky;
 mod card;
 mod format;
 mod github;
+mod image;
 mod run;
 mod workspace;
 
 pub use approval::{CampaignAction, approval_batch, approve_campaign, approved, in_window};
 pub use bluesky::Bluesky;
 pub use format::{
-    ActionRecord, Approval, Asset, BlueskyIntent, Campaign, ExecutionEntry, Intent, Milestone,
-    Plan, PlanItem, RecordStatus, ReleaseIntent, RetiredIntent, Step, append_execution,
-    parse_campaign,
+    ActionRecord, Approval, AspectRatio, Asset, BlueskyImage, BlueskyIntent, BlueskyReply,
+    Campaign, ExecutionEntry, ImageIdentity, Intent, Milestone, Plan, PlanItem, RecordStatus,
+    ReleaseIntent, RetiredIntent, Step, StrongRef, append_execution, parse_campaign,
 };
 pub use github::GitHubReleases;
+pub use image::ApprovedImage;
 pub use run::{
     CampaignCredentials, CampaignResult, reconcile_absent, run_campaign,
     run_campaign_with_credentials,
