@@ -337,6 +337,7 @@ derive it server-side from the verified non-secret provider identity in §2.
 Create and rotate requests that supply `account_label` receive `400`.
 
 Bind capture to the exact authenticated owner session that started it.
+These shared capture route rules apply subject to §5, which defines when confidential OAuth requires PKCE S256 and how providers such as LinkedIn bind the callback to the initiating browser.
 Expire captures after 10 minutes and consume each once. For OAuth, generate
 an unguessable `state` from 32 CSPRNG bytes, keep the PKCE `code_verifier`
 server-side and send only its S256 challenge to the authorization endpoint.
