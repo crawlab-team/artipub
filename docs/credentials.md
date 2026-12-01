@@ -176,8 +176,9 @@ characters using lowercase letters, digits, dots and underscores. Never use
 raw secrets, bearer tokens, bearer-token prefixes or token hashes as actor IDs
 or detail codes. The server derives `account_label`, a single-line display
 label of 1–128 characters, from verified non-secret provider identity. It
-uses the normalized Bluesky handle, the GitHub login, or the verified Vercel
-project name and `project_id` in the form `project_name (project_id)`. Every
+uses the normalized Bluesky handle, the GitHub login, the verified Vercel
+project name and `project_id` in the form `project_name (project_id)`, or the
+LinkedIn member's OpenID profile as `name (sub)` with the subject as fallback. Every
 product rejects caller-supplied labels and stores only the derived value.
 Error summaries come from a fixed server mapping of codes to safe messages.
 
@@ -192,6 +193,8 @@ trimming or normalization. The examples are synthetic.
 | Kind or adapter | Fields |
 | --- | --- |
 | `oauth_token` | `{"access_token":"example","refresh_token":"example"}` with an optional `refresh_token`. |
+| LinkedIn app (`oauth_token`) | `client_id`, `client_secret`, `redirect_uri`. The app row uses the fixed label `LinkedIn OAuth app`. |
+| LinkedIn member (`oauth_token`) | `access_token`, `expires_at` (UTC RFC 3339), `person_urn` (`urn:li:person:<sub>`), optional `refresh_token`. |
 | `app_password` | `{"identifier":"example","password":"example"}` with a normalized handle as `identifier` for Bluesky. |
 | `api_token` | `{"token":"example"}` is the base form and the GitHub form. |
 | Vercel `api_token` | `{"project_id":"example","team_id":"example","token":"example"}` with `team_id` required for team projects and omitted for personal projects. |
@@ -379,10 +382,54 @@ account-label input. Keep manual paste collapsed as a secondary option
 for app passwords and API tokens such as Bluesky and Vercel. Clear sensitive
 input when submission starts, including on errors. Never persist it in
 browser storage or offer a reveal action. Expose one-click Rotate and Test
-actions and a Revoke action with confirmation. Kirzner v1 supports Bluesky
-(`app_password`), GitHub (`api_token`) and Vercel (`api_token`).
+actions and a Revoke action with confirmation. The Credentials page supports
+Bluesky (`app_password`), GitHub (`api_token`) and Vercel (`api_token`).
 Chinese-platform publishing adapters retain their visible-browser boundary
 until browser capture is approved separately for each adapter.
+
+### LinkedIn personal profile
+
+Enable **Share on LinkedIn** and **Sign In with LinkedIn using OpenID Connect**
+for the LinkedIn app. Register this exact redirect URI with LinkedIn and
+include its origin in the serving instance's `KIRZNER_ALLOWED_ORIGINS`.
+
+```text
+https://hp-code-2.tail6262a7.ts.net:4317/api/credentials/oauth/linkedin/callback
+```
+
+Pass a JSON object containing `client_id`, `client_secret`, and `redirect_uri`
+to `kirzner credentials import-linkedin-app` on piped stdin, or use
+`--file <secret-file>` with a transient secret-delivery file. Use the
+serving instance's `KIRZNER_DATA_DIR` and configured credential master key.
+Reimporting rotates the app credentials and invalidates pending grants.
+
+Send an owner bearer-authenticated POST to
+`/api/credentials/oauth/linkedin/start`. Open the returned `authorize_url`
+within ten minutes and consent on LinkedIn. The callback consumes the state,
+verifies the profile through LinkedIn UserInfo, and returns
+`{"status":"connected"}`. Find the member credential ID with
+`kirzner credentials list`. Reconnecting the same verified member replaces
+its encrypted credential version. Reconnect after expiry to obtain a fresh
+token.
+
+An operator can prepare a post JSON document with `text` and an optional
+`images` array. Each image has a `path` relative to the document and
+non-empty `alt` text. Kirzner accepts up to 3,000 characters and up to nine
+PNG, JPEG or GIF images of 5 MiB each.
+
+```sh
+kirzner publish linkedin --credential <member-id> --post post.json
+kirzner publish linkedin --credential <member-id> --post post.json \
+  --approval-hash <reviewed-sha256>
+```
+
+The first command prints the hash for review. The second checks the member
+credential ID, text, image order, image bytes, alt text, and public visibility
+against that hash before making any LinkedIn request. Save the JSON receipt
+with its LinkedIn post URN and approval hash. If publication is reported as
+unknown, check LinkedIn for the post before trying again. The CLI defaults
+to `Linkedin-Version: 202611` and accepts `--api-version <YYYYMM>` for
+publishing against another supported version.
 
 ## 6. Threat model
 

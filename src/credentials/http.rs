@@ -1,8 +1,10 @@
 use super::{
     Actor, AuditFilter, Database, Error, Payload, Provider, Result, Store,
     crypto::{Keys, random},
-    providers::{LiveVerifier, Verifier},
+    providers::{LiveVerifier, Verifier, linkedin_member_check},
+    timestamp,
 };
+use crate::linkedin::LinkedIn;
 use axum::{
     Extension, Json, Router,
     body::Bytes,
@@ -24,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
+use time::OffsetDateTime;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -33,6 +36,8 @@ struct HttpState {
     keys: KeySource,
     verifier: Arc<dyn Verifier>,
     captures: Arc<Captures>,
+    linkedin: Result<LinkedIn>,
+    linkedin_states: Arc<LinkedInStates>,
 }
 
 #[derive(Clone)]
@@ -139,16 +144,39 @@ pub(crate) fn environment_router(database: Database, verifier: Arc<dyn Verifier>
         keys: KeySource::Environment,
         verifier,
         captures: Arc::default(),
+        linkedin: LinkedIn::live(),
+        linkedin_states: Arc::default(),
     })
 }
 
 /// Build the credential routes with an explicit store and read-only verifier.
 pub fn router(database: Database, store: Store, verifier: Arc<dyn Verifier>) -> Router {
+    configured_router(database, store, verifier, LinkedIn::live())
+}
+
+/// Supply an explicit LinkedIn client for a configured credential router.
+pub fn router_with_linkedin(
+    database: Database,
+    store: Store,
+    verifier: Arc<dyn Verifier>,
+    linkedin: LinkedIn,
+) -> Router {
+    configured_router(database, store, verifier, Ok(linkedin))
+}
+
+fn configured_router(
+    database: Database,
+    store: Store,
+    verifier: Arc<dyn Verifier>,
+    linkedin: Result<LinkedIn>,
+) -> Router {
     routes(HttpState {
         database,
         keys: KeySource::Configured(store),
         verifier,
         captures: Arc::default(),
+        linkedin,
+        linkedin_states: Arc::default(),
     })
 }
 
@@ -166,6 +194,8 @@ fn routes(state: HttpState) -> Router {
         .route("/capture/start", post(capture_start))
         .route("/capture/callback", get(capture_callback))
         .route("/capture/complete", post(capture_complete))
+        .route("/oauth/linkedin/start", post(linkedin_start))
+        .route("/oauth/linkedin/callback", get(linkedin_callback))
         .fallback(unknown)
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
@@ -181,27 +211,42 @@ async fn require_owner(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let browser_only = request.uri().path().starts_with("/capture/");
+    let path = request.uri().path();
+    let browser_only = path.starts_with("/capture/");
+    let oauth_callback = path == "/oauth/linkedin/callback" && request.method() == Method::GET;
+    let oauth_start = path == "/oauth/linkedin/start";
     let session = request.extensions().get::<OwnerSession>().cloned();
-    let mut response = match authorization(
-        &database,
-        request.headers(),
-        request.method(),
-        session,
-        browser_only,
-    )
-    .await
-    {
-        Ok(owner) => {
-            request.extensions_mut().insert(owner);
-            next.run(request).await
+    let mut response = if oauth_callback {
+        next.run(request).await
+    } else if oauth_start && !request.headers().contains_key(header::AUTHORIZATION) {
+        unauthorized().into_response()
+    } else {
+        match authorization(
+            &database,
+            request.headers(),
+            request.method(),
+            session,
+            browser_only,
+        )
+        .await
+        {
+            Ok(owner) => {
+                request.extensions_mut().insert(owner);
+                next.run(request).await
+            }
+            Err(error) => error.into_response(),
         }
-        Err(error) => error.into_response(),
     };
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
     );
+    if oauth_callback {
+        response.headers_mut().insert(
+            header::REFERRER_POLICY,
+            header::HeaderValue::from_static("no-referrer"),
+        );
+    }
     response
 }
 
@@ -354,7 +399,7 @@ async fn create(
 ) -> ApiResult<impl IntoResponse> {
     let bytes = body(bytes)?;
     let input: CreateInput<'_> = request_json(&headers, &bytes)?;
-    if input.provider.kind() != input.kind {
+    if input.provider == Provider::LinkedIn || input.provider.kind() != input.kind {
         return Err(Error::Invalid.into());
     }
     let payload = Payload::parse(input.provider, input.payload.get().as_bytes())?;
@@ -382,6 +427,9 @@ async fn replace(
     let current = store.get(&id).await?;
     if current.current_version != Some(input.expected_version) {
         return Err(Error::Conflict.into());
+    }
+    if current.provider == Provider::LinkedIn.as_str() {
+        return Err(Error::Invalid.into());
     }
     let payload = Payload::parse(
         Provider::parse(&current.provider)?,
@@ -428,6 +476,131 @@ async fn audit(
 ) -> ApiResult<impl IntoResponse> {
     let Query(filter) = filter.map_err(|_| Error::Invalid)?;
     Ok(Json(state.store().await?.audit(filter).await?))
+}
+
+const LINKEDIN_TTL: Duration = Duration::from_secs(600);
+
+struct PendingLinkedIn {
+    actor: Actor,
+    app_id: String,
+    app_version: i32,
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct LinkedInStates(Mutex<HashMap<String, PendingLinkedIn>>);
+
+impl LinkedInStates {
+    fn start(
+        &self,
+        actor: Actor,
+        app_id: String,
+        app_version: i32,
+        now: Instant,
+    ) -> Result<String> {
+        let token = URL_SAFE_NO_PAD.encode(random::<32>()?);
+        let mut pending = self.0.lock().map_err(|_| Error::Database)?;
+        pending.retain(|_, state| state.expires > now);
+        pending.insert(
+            token.clone(),
+            PendingLinkedIn {
+                actor,
+                app_id,
+                app_version,
+                expires: now + LINKEDIN_TTL,
+            },
+        );
+        Ok(token)
+    }
+
+    fn consume(&self, token: &str, now: Instant) -> ApiResult<PendingLinkedIn> {
+        let mut pending = self.0.lock().map_err(|_| Error::Database)?;
+        pending
+            .remove(token)
+            .filter(|state| state.expires > now)
+            .ok_or(ApiError(
+                StatusCode::BAD_REQUEST,
+                "invalid_linkedin_state",
+                "LinkedIn authorization expired or could not be authenticated",
+            ))
+    }
+}
+
+async fn linkedin_start(
+    State(state): State<HttpState>,
+    Extension(owner): Extension<Owner>,
+) -> ApiResult<Response> {
+    let linkedin = state.linkedin.as_ref().map_err(|error| *error)?;
+    let store = state.store().await?;
+    let app = store.linkedin_app().await?;
+    let version = app.current_version.ok_or(Error::Unavailable)?;
+    let url = store
+        .use_linkedin_app(
+            &owner.actor,
+            &app.id,
+            version,
+            async |client_id, _, redirect_uri| {
+                let token = state.linkedin_states.start(
+                    owner.actor.clone(),
+                    app.id.clone(),
+                    version,
+                    Instant::now(),
+                )?;
+                Ok(linkedin.authorize_url(client_id, redirect_uri, &token))
+            },
+        )
+        .await?;
+    let expires_at = timestamp(OffsetDateTime::now_utc() + LINKEDIN_TTL);
+    Ok(Json(json!({ "authorize_url": url.as_str(), "expires_at": expires_at })).into_response())
+}
+
+#[derive(Deserialize)]
+struct LinkedInCallback {
+    state: String,
+    code: Option<String>,
+    error: Option<String>,
+}
+
+async fn linkedin_callback(
+    State(state): State<HttpState>,
+    query: std::result::Result<Query<LinkedInCallback>, QueryRejection>,
+) -> ApiResult<Response> {
+    let Query(input) = query.map_err(|_| Error::Invalid)?;
+    let pending = state
+        .linkedin_states
+        .consume(&input.state, Instant::now())?;
+    let code = input
+        .code
+        .filter(|code| !code.is_empty() && input.error.is_none())
+        .ok_or(Error::Invalid)?;
+    let code = Zeroizing::new(code);
+    let linkedin = state.linkedin.as_ref().map_err(|error| *error)?;
+    let store = state.store().await?;
+    let (payload, verified) = store
+        .use_linkedin_app(
+            &pending.actor,
+            &pending.app_id,
+            pending.app_version,
+            async |client_id, client_secret, redirect_uri| {
+                let (payload, profile) = linkedin
+                    .exchange(client_id, client_secret, redirect_uri, &code)
+                    .await?;
+                let verified = linkedin_member_check(&payload, profile)?;
+                if verified
+                    .identity
+                    .display_label(&payload)?
+                    .contains(client_secret)
+                {
+                    return Err(Error::ProviderUnavailable);
+                }
+                Ok((payload, verified))
+            },
+        )
+        .await?;
+    store
+        .save_linkedin(&pending.actor, &payload, &verified)
+        .await?;
+    Ok(Json(json!({ "status": "connected" })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -567,6 +740,24 @@ fn complete_capture(state: &HttpState, owner: &Owner, token: &str) -> ApiResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linkedin_state_is_random_single_use_and_expires() {
+        let states = LinkedInStates::default();
+        let now = Instant::now();
+        let owner = Actor::owner("owner").unwrap();
+        let token = states
+            .start(owner.clone(), "app-id".into(), 2, now)
+            .unwrap();
+        assert_eq!(URL_SAFE_NO_PAD.decode(&token).unwrap().len(), 32);
+        let pending = states.consume(&token, now).ok().unwrap();
+        assert_eq!(pending.actor.id, "owner");
+        assert_eq!(pending.app_version, 2);
+        assert!(states.consume(&token, now).is_err());
+        let token = states.start(owner, "app-id".into(), 2, now).unwrap();
+        assert!(states.consume(&token, now + LINKEDIN_TTL).is_err());
+        assert!(states.consume(&token, now).is_err());
+    }
 
     #[test]
     fn capture_state_is_bound_to_session_and_actor_expires_and_is_consumed_once() {

@@ -1,5 +1,5 @@
 use kirzner::{
-    AppState, BusinessStore, campaign, credentials,
+    AppState, BusinessStore, campaign, credentials, linkedin,
     model::{Command, DraftEvidenceKind, OverwriteCheck},
     monitoring::{Collector, Platforms},
     publish, router_with_allowed_origins,
@@ -7,7 +7,7 @@ use kirzner::{
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
-    io,
+    io::{self, IsTerminal, Read},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -39,6 +39,9 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     [--bluesky-credential <id>] [--github-credential <id>]\n  \
     kirzner monitoring collect [--platform bluesky|vercel|all] [--track-path <project_id>=<path>]...\n  \
     kirzner credentials <import-env|rotate-kek|list>\n  \
+    kirzner credentials import-linkedin-app [--file <secret-file>]\n  \
+    kirzner publish linkedin --credential <id> --post <post.json> \
+    [--approval-hash <sha256>] [--api-version <YYYYMM>]\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
 
@@ -402,6 +405,13 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
     if let [group, command, rest @ ..] = args.as_slice()
+        && group == "publish"
+        && command == "linkedin"
+    {
+        linkedin_cli(&data, rest).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [group, command, rest @ ..] = args.as_slice()
         && group == "campaign"
     {
         match (command.to_str(), rest) {
@@ -589,6 +599,33 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
         providers::LiveVerifier,
     };
     match args {
+        [verb, args @ ..] if verb == "import-linkedin-app" => {
+            let flags = flags_optional(args, &[], &["--file"])?;
+            let mut bytes = zeroize::Zeroizing::new(Vec::new());
+            const LIMIT: u64 = 64 * 1024;
+            if let Some(path) = flags.get("--file") {
+                std::fs::File::open(path)?
+                    .take(LIMIT + 1)
+                    .read_to_end(&mut bytes)?;
+            } else {
+                let stdin = io::stdin();
+                if stdin.is_terminal() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Supply LinkedIn app JSON via piped stdin or --file",
+                    )
+                    .into());
+                }
+                stdin.lock().take(LIMIT + 1).read_to_end(&mut bytes)?;
+            }
+            if bytes.len() as u64 > LIMIT {
+                return Err(credentials::Error::Invalid.into());
+            }
+            let database = open_business_store(data).await?.credential_database();
+            let store = database.open(Keys::from_env()?).await?;
+            let app = store.import_linkedin_app(&Actor::system(), &bytes).await?;
+            println!("{}", serde_json::to_string_pretty(&app)?);
+        }
         [verb, args @ ..] if verb == "issue-token" => {
             let flags = flags_optional(args, &["--scope", "--actor"], &["--capabilities"])?;
             let scope = Scope::parse(text(flags["--scope"])?)?;
@@ -625,6 +662,53 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
             }
         }
         _ => return Err(usage().into()),
+    }
+    Ok(())
+}
+
+async fn linkedin_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let flags = flags_optional(
+        args,
+        &["--credential", "--post"],
+        &["--approval-hash", "--api-version"],
+    )?;
+    let credential = text(flags["--credential"])?;
+    let path = Path::new(flags["--post"]);
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(credentials::Error::Invalid.into());
+    }
+    let mut post: linkedin::Post =
+        serde_json::from_slice(&bytes).map_err(|_| credentials::Error::Invalid)?;
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    for image in &mut post.images {
+        image.path = directory.join(&image.path);
+    }
+    if let Some(hash) = flags.get("--approval-hash") {
+        let mut linkedin = linkedin::LinkedIn::live()?;
+        if let Some(version) = flags.get("--api-version") {
+            linkedin = linkedin.with_version(text(version)?)?;
+        }
+        let store = open_business_store(data)
+            .await?
+            .credential_database()
+            .open(credentials::crypto::Keys::from_env()?)
+            .await?;
+        let receipt = linkedin
+            .publish(
+                &store,
+                &credentials::Actor::system(),
+                credential,
+                &post,
+                text(hash)?,
+            )
+            .await?;
+        println!("{}", serde_json::to_string_pretty(&receipt)?);
+    } else {
+        println!("{}", linkedin::approval_hash(credential, &post)?);
     }
     Ok(())
 }

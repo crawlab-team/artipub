@@ -2,6 +2,7 @@ pub mod campaign;
 pub mod credentials;
 pub mod handoffs;
 pub mod http;
+pub mod linkedin;
 pub mod marketing;
 pub mod model;
 pub mod monitoring;
