@@ -73,7 +73,8 @@ impl Verifier for SyntheticVerifier {
                 Payload::LinkedInApp { .. }
                 | Payload::LinkedInMember { .. }
                 | Payload::XApp { .. }
-                | Payload::XMember { .. } => {
+                | Payload::XMember { .. }
+                | Payload::BrowserSession { .. } => {
                     return Err(Error::Target);
                 }
             };
