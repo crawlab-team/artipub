@@ -115,6 +115,7 @@ enum MetricSpellings {
     Current,
     Legacy,
     Both,
+    NegativePreferred,
 }
 
 #[derive(Clone, Copy)]
@@ -444,7 +445,10 @@ async fn upstream(State(state): State<Arc<Mock>>, request: Request) -> Response 
                 MetricSpellings::Current => json!({"followers_count": 27, "post_count": 3}),
                 MetricSpellings::Legacy => json!({"followers_count": 27, "tweet_count": 4}),
                 MetricSpellings::Both => {
-                    json!({"followers_count": 27, "post_count": 6, "tweet_count": 4})
+                    json!({"followers_count": 27, "post_count": 6, "tweet_count": -4})
+                }
+                MetricSpellings::NegativePreferred => {
+                    json!({"followers_count": 27, "post_count": -6, "tweet_count": 4})
                 }
             };
             axum::Json(
@@ -521,6 +525,10 @@ async fn upstream(State(state): State<Arc<Mock>>, request: Request) -> Response 
                 MetricSpellings::Legacy => metrics["retweet_count"] = json!(5),
                 MetricSpellings::Both => {
                     metrics["repost_count"] = json!(7);
+                    metrics["retweet_count"] = json!(-5);
+                }
+                MetricSpellings::NegativePreferred => {
+                    metrics["repost_count"] = json!(-7);
                     metrics["retweet_count"] = json!(5);
                 }
             }
@@ -853,8 +861,9 @@ async fn approved_threads_upload_exact_bytes_and_collect_owned_metrics_without_t
         assert_eq!(post["text_excerpt"], Value::Null);
     }
     for (spellings, posts_count, reposts) in [
-        (MetricSpellings::Legacy, 4, 5),
-        (MetricSpellings::Both, 6, 7),
+        (MetricSpellings::Legacy, json!(4), json!(5)),
+        (MetricSpellings::Both, json!(6), json!(7)),
+        (MetricSpellings::NegativePreferred, Value::Null, Value::Null),
     ] {
         *f.mock.metric_spellings.lock().unwrap() = spellings;
         let collected = collector
