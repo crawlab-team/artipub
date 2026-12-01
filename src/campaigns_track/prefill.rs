@@ -92,7 +92,7 @@ impl PrefillItem {
     }
 }
 
-fn hold_note(line: &str) -> bool {
+pub(super) fn hold_note(line: &str) -> bool {
     static HOLD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?ix)
