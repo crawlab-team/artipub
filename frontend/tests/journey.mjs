@@ -486,6 +486,128 @@ async function verifyQueue(page, variant, fixture, index) {
   assert.equal(status.items[0].public_url, publicUrl)
 }
 
+async function verifyCampaignJourney(browser) {
+  await withOwnerFixture(async ({ origin, seedCampaign }) => {
+    const slug = 'synthetic-warmup'
+    const channelIds = ['bluesky', 'x', 'linkedin', 'wechat_oa', 'v2ex', 'juejin', 'zhihu', 'xiaohongshu']
+    const items = channelIds.map(channel => ({
+      channel,
+      mode: channel === 'bluesky' ? 'auto' : channel === 'v2ex' ? 'manual_only' : 'pack',
+      copy_text: 'SYNTHETIC · Copy prepared for this channel.',
+      tags: ['#synthetic', '#warmup'],
+      target_url: 'https://example.com/warmup',
+      assets: channel === 'xiaohongshu' ? [
+        { path: 'first.png', alt_text: 'Synthetic first slide' },
+        { path: 'second.png', alt_text: 'Synthetic second slide' },
+      ] : [],
+    }))
+    await seedCampaign({
+      slug, title: 'SYNTHETIC · Warm-up', description: 'Local campaign fixture',
+      start_date: '2026-12-02', end_date: '2026-12-07',
+      posts: [1, 2].map(seq => ({
+        seq, slug: `post-${seq}`, title: `SYNTHETIC · Campaign post ${seq}`,
+        target_date: `2026-12-0${seq + 1}`, approval_ref: 'synthetic-owner-approval',
+        channels: items,
+      })),
+    })
+    const detail = () => api(`/api/campaigns/${slug}`, undefined, 200, origin)
+    const context = await browser.newContext({ hasTouch: true, permissions: ['clipboard-read', 'clipboard-write'] })
+    try {
+      const page = await context.newPage()
+      page.setDefaultTimeout(12_000)
+      page.on('pageerror', error => browserErrors.push(error.message))
+      await page.emulateMedia({ colorScheme: 'light' })
+      const overview = page.getByRole('region', { name: 'SYNTHETIC · Warm-up', exact: true })
+      const matrix = page.getByRole('region', { name: 'Post channels', exact: true })
+      const channelNames = () => matrix.getByRole('listitem').evaluateAll(rows => rows.map(row => row.getAttribute('aria-label')))
+      const language = name => matrix.getByRole('button', { name, exact: true })
+      const xhs = matrix.getByRole('listitem', { name: '小红书', exact: true })
+      const pack = page.getByRole('dialog', { name: '小红书 Handoff Pack', exact: true })
+      for (const width of [1280, 390]) {
+        if (width === 390) {
+          await page.addInitScript(() => {
+            Object.defineProperty(navigator, 'canShare', { value: ({ files }) => files?.length > 0 })
+            Object.defineProperty(navigator, 'share', {
+              value: async ({ files }) => { window.syntheticSharedNames = files.map(file => file.name) },
+            })
+          })
+        }
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+        await visit(page, '/campaigns', 'Campaigns', origin)
+        await overview.getByText('1 / 8', { exact: true }).waitFor()
+        await matrix.getByRole('heading', { name: 'SYNTHETIC · Campaign post 1', exact: true }).waitFor()
+        await matrix.getByRole('button', { name: 'Post 2', exact: true }).click()
+        await matrix.getByRole('heading', { name: 'SYNTHETIC · Campaign post 2', exact: true }).waitFor()
+        await matrix.getByRole('button', { name: 'Post 1', exact: true }).click()
+        assert.deepEqual(await channelNames(), ['Bluesky', 'X', 'LinkedIn'])
+        await language('ZH').click()
+        assert.deepEqual(await channelNames(), ['WeChat', 'V2EX', '掘金', '知乎', '小红书'])
+        await matrix.getByRole('listitem', { name: 'WeChat', exact: true }).getByText('Pack', { exact: true }).waitFor()
+        await matrix.getByRole('listitem', { name: 'V2EX', exact: true }).getByText('Manual only', { exact: true }).waitFor()
+        await assertLayout(page, width, 'light')
+        await xhs.getByRole('button', { name: 'Handoff Pack', exact: true }).click()
+        await pack.waitFor()
+        assert.equal(await pack.getByRole('link', { name: 'Open 小红书', exact: true }).getAttribute('href'),
+          'https://creator.xiaohongshu.com/publish/publish')
+        assert.equal(await pack.locator('input, textarea, form').count(), 0)
+        assert.equal(await pack.evaluate(element => element.scrollWidth <= element.clientWidth), true)
+        await assertLayout(page, width, 'light')
+        const assets = (await detail()).posts[0].channels.at(-1).assets
+        const files = pack.getByRole('link', { name: /^Download image/ })
+        assert.deepEqual(await files.evaluateAll(links => links.map(link => link.getAttribute('href'))),
+          assets.map(asset => `/api/campaigns/${slug}/assets/${asset.id}?download=1`))
+        for (const alt of ['Synthetic first slide', 'Synthetic second slide']) {
+          const image = pack.getByRole('img', { name: alt, exact: true })
+          await image.waitFor()
+          await image.evaluate(element => element.decode())
+        }
+        if (width === 1280) {
+          await pack.getByRole('button', { name: 'Copy Copy', exact: true }).click()
+          await pack.getByText('Copy copied.', { exact: true }).waitFor()
+          assert.equal(await page.evaluate(() => navigator.clipboard.readText()), items[0].copy_text)
+          await pack.getByRole('button', { name: 'Copy Tags', exact: true }).click()
+          await pack.getByText('Tags copied.', { exact: true }).waitFor()
+          assert.equal(await page.evaluate(() => navigator.clipboard.readText()), items[0].tags.join(' '))
+          await pack.getByRole('button', { name: 'Copy Link', exact: true }).click()
+          await pack.getByText('Link copied.', { exact: true }).waitFor()
+          assert.equal(await page.evaluate(() => navigator.clipboard.readText()), items[0].target_url)
+          const [download] = await Promise.all([page.waitForEvent('download'), files.first().click()])
+          assert.equal(download.suggestedFilename(), assets[0].filename)
+        } else {
+          await pack.getByRole('button', { name: 'Save / Share Images', exact: true }).click()
+          assert.deepEqual(await page.evaluate(() => window.syntheticSharedNames),
+            assets.map((asset, index) => `0${index + 1}-${asset.filename}`))
+          const [marked] = await Promise.all([
+            page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/xiaohongshu/mark-posted')),
+            pack.getByRole('button', { name: 'Mark Posted', exact: true }).tap(),
+          ])
+          assert.equal(marked.status(), 200)
+          assert.equal(marked.request().postData(), null)
+          assert.equal((await marked.json()).owner_steps, 3)
+          await pack.getByRole('button', { name: 'Undo posted', exact: true }).waitFor()
+        }
+        await capture(page, 'campaign-pack', { width, theme: 'light' })
+        await pack.getByRole('button', { name: 'Close', exact: true }).click()
+      }
+      await xhs.getByText('Posted · Tracking', { exact: true }).waitFor()
+      await matrix.getByText(/3 owner steps$/).waitFor()
+      await overview.getByText('1 / 2', { exact: true }).waitFor()
+      await overview.getByText('1.5', { exact: true }).waitFor()
+      await page.reload()
+      await matrix.getByRole('heading', { name: 'SYNTHETIC · Campaign post 1', exact: true }).waitFor()
+      await language('ZH').click()
+      await xhs.getByText('Posted · Tracking', { exact: true }).waitFor()
+      await matrix.getByText(/3 owner steps$/).waitFor()
+      await xhs.getByRole('button', { name: 'Undo posted', exact: true }).click()
+      await xhs.getByText('Ready', { exact: true }).waitFor()
+      await matrix.getByText(/0 owner steps$/).waitFor()
+      assert.equal((await detail()).posts[0].channels.at(-1).status, 'approved')
+    } finally {
+      await context.close()
+    }
+  })
+}
+
 async function verifyOwnerJourney(browser) {
   await withOwnerFixture(async ({ origin, token, credentialId, seedMonitoring }) => {
     // Keep bearer-header and password input activity out of the exported Playwright trace.
@@ -902,8 +1024,7 @@ try {
   assert.deepEqual(await nav.getByRole('link').allTextContents(), ['Campaigns', 'Queue', 'Article Radar', 'Monitoring', 'Credentials'])
   await nav.getByRole('link', { name: 'Campaigns', exact: true }).click()
   await page.waitForURL(base + '/campaigns')
-  await main.getByText('No in-flight or published destinations yet.', { exact: true }).waitFor()
-  await main.getByRole('link', { name: '#240', exact: true }).waitFor()
+  await main.getByRole('heading', { name: 'No campaigns imported yet', exact: true }).waitFor()
   await visit(page, '/articles', 'Article Radar')
   await empty.getByRole('heading', { name: 'No articles or drafts yet', exact: true }).waitFor()
 
@@ -950,8 +1071,9 @@ try {
     await page.unroute(pattern)
   }
   await verifyOwnerJourney(browser)
+  await verifyCampaignJourney(browser)
   assert.deepEqual(browserErrors, [])
-  assert.equal(screenshots.length, 18)
+  assert.equal(screenshots.length, 20)
   console.log('PASS: synthetic agent-first journey at 1280px and 390px in light and dark.')
 } finally {
   await context.tracing.stop({ path: `${artifacts}/browser-trace.zip` })

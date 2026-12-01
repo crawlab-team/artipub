@@ -150,6 +150,27 @@ details[open] > summary { margin-bottom: 6px; }
 .drawer { display: grid; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--soft); }
 .drawer > div > * + *, .drawer form > * + * { margin-top: 7px; }
 .drawer form > .button { margin-top: 9px; }
+.campaign-overview progress { display: block; width: 100%; height: 7px; border: 0; border-radius: 999px; overflow: hidden; background: var(--soft); accent-color: var(--emerald); }
+.campaign-overview progress::-webkit-progress-bar { background: var(--soft); }
+.campaign-overview progress::-webkit-progress-value { background: var(--emerald); }
+.campaign-overview progress::-moz-progress-bar { background: var(--emerald); }
+.campaign-metrics { gap: 6px 24px; color: var(--muted); }
+.campaign-metrics strong { color: var(--foreground); margin-inline-start: 4px; }
+.campaign-toolbar { margin-top: 12px; }
+.campaign-toolbar h2 { margin-block-end: 4px; }
+.campaign-channels { list-style: none; padding: 0; }
+.campaign-line { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 1fr) minmax(0, 2fr); align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); }
+.campaign-line strong, .campaign-line .muted { display: block; }
+.campaign-line > .badge { justify-self: start; }
+.campaign-line > .inline { justify-content: end; }
+.campaign-pack { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100%, 520px); height: 100%; max-width: 100%; max-height: 100%; overflow: auto; scroll-padding-bottom: 64px; color: var(--foreground); }
+.campaign-pack::backdrop { background: rgb(0 0 0 / .45); }
+.campaign-pack > :not(:first-child) { margin-top: 14px; }
+.campaign-pack pre { font: inherit; }
+.campaign-pack-actions { position: sticky; bottom: 0; padding-block: 8px; background: var(--card); border-top: 1px solid var(--border); }
+.campaign-images { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; list-style: none; padding: 0; margin-top: 10px; }
+.campaign-images img { width: 100%; height: auto; max-height: 140px; object-fit: contain; background: var(--soft); border-radius: var(--radius-control); }
+.campaign-images a { display: inline-flex; align-items: center; min-height: var(--control-h-touch); text-decoration: underline; }
 .field { display: grid; gap: 4px; font-weight: 680; max-width: 100%; }
 .field input, .field select { padding: 8px 10px; width: min(100%, 32rem); min-width: 0; border: 1px solid var(--color-line-strong); border-radius: var(--radius-control); background: var(--card); color: var(--foreground); font-weight: 400; }
 .field select { width: 100%; }
@@ -217,6 +238,10 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   .button { min-height: var(--control-h-touch); }
 }
 @media (max-width: 560px) {
+  .campaign-line { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
+  .campaign-line > .inline { grid-column: 1 / -1; justify-content: start; }
+  .campaign-pack { inset: auto 0 0; width: 100%; height: auto; max-height: calc(100dvh - 24px); }
+  .campaign-images { grid-template-columns: minmax(0, 1fr); }
   .primary-nav { grid-template-columns: repeat(5, minmax(min-content, 1fr)); }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi:nth-child(3) { border-inline-start: 0; }

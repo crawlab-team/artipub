@@ -21,6 +21,7 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --video <path> [--cover <path>] --title <title> [--description <desc>] [--tags <csv>] --out <dir>\n  \
     kirzner publish record --experiment <id> --version <n> --package-digest <sha256> \
     --url <https-url>\n  kirzner campaign <plan|status|approve|run> <campaign.md>\n  \
+    kirzner campaign-track import <manifest.json>\n  \
     kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> \
     --overwrite-check <empty|matching_digest|populated_conflict> \
     --evidence-kind <synthetic|operator_live> \
@@ -344,6 +345,23 @@ impl Cli<'_> {
 async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let data = PathBuf::from(std::env::var("KIRZNER_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    if let [group, rest @ ..] = args.as_slice()
+        && group == "campaign-track"
+    {
+        let [verb, manifest] = rest else {
+            return Err(usage().into());
+        };
+        if verb != "import" {
+            return Err(usage().into());
+        }
+        let store = open_business_store(&data).await?;
+        let campaign = store
+            .campaign_store()
+            .import(Path::new(manifest), &data)
+            .await?;
+        println!("{}", serde_json::to_string_pretty(&campaign)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if let [group, rest @ ..] = args.as_slice()
         && group == "monitoring"
     {

@@ -1,4 +1,5 @@
 use crate::{
+    campaigns_track::{self, MarkPosted, Transition},
     credentials::{self, auth::Scope},
     handoffs, marketing,
     model::{BusinessError, Command, Mutation, Workspace},
@@ -72,6 +73,21 @@ impl From<StorageError> for ApiError {
             _ => Self(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Database operation failed; business data has not been overwritten".into(),
+            ),
+        }
+    }
+}
+
+impl From<campaigns_track::Error> for ApiError {
+    fn from(error: campaigns_track::Error) -> Self {
+        use campaigns_track::Error;
+        match error {
+            Error::Invalid(message) => Self(StatusCode::UNPROCESSABLE_ENTITY, message),
+            Error::NotFound => Self(StatusCode::NOT_FOUND, error.to_string()),
+            Error::Conflict(message) => Self(StatusCode::CONFLICT, message.into()),
+            _ => Self(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Campaign operation failed".into(),
             ),
         }
     }
@@ -199,6 +215,17 @@ pub fn router_with_allowed_origins(
         .route("/api/workspace", get(workspace).post(mutate))
         .route("/api/health", get(health))
         .route("/api/monitoring/summary", get(monitoring::summary))
+        .route("/api/campaigns", get(list_campaigns))
+        .route("/api/campaigns/{id}", get(campaign_detail))
+        .route("/api/campaigns/{id}/assets/{asset_id}", get(campaign_asset))
+        .route(
+            "/api/campaigns/{id}/posts/{post_id}/channels/{channel}/mark-posted",
+            post(mark_campaign_posted),
+        )
+        .route(
+            "/api/campaigns/{id}/posts/{post_id}/channels/{channel}/reopen",
+            post(reopen_campaign_channel),
+        )
         .route("/api/handoffs/{id}", get(handoff))
         .route("/api/handoffs/{id}/continuation", get(continuation))
         .route("/api/files", post(upload))
@@ -433,6 +460,97 @@ fn same_origin(left: &AllowedOrigin, right: &AllowedOrigin) -> bool {
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(json!({"application": "kirzner", "backend": state.store.backend()}))
+}
+
+async fn list_campaigns(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        json!({"campaigns": state.store.campaign_store().list().await?}),
+    ))
+}
+
+async fn campaign_detail(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<campaigns_track::CampaignDetail>, ApiError> {
+    Ok(Json(state.store.campaign_store().detail(&id).await?))
+}
+
+#[derive(Deserialize)]
+struct AssetQuery {
+    download: Option<u8>,
+}
+
+async fn campaign_asset(
+    State(state): State<Arc<AppState>>,
+    Path((campaign, id)): Path<(String, String)>,
+    Query(query): Query<AssetQuery>,
+) -> Result<Response, ApiError> {
+    let asset = state.store.campaign_store().asset(&campaign, &id).await?;
+    let (asset, bytes) = tokio::task::spawn_blocking(move || {
+        let bytes = asset.read(&state.data_dir, &id)?;
+        Ok::<_, campaigns_track::Error>((asset, bytes))
+    })
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not read campaign image".into(),
+        )
+    })?
+    .map_err(|_| campaigns_track::Error::NotFound)?;
+    let disposition = if query.download == Some(1) {
+        "attachment"
+    } else {
+        "inline"
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, asset.mime_type),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("{disposition}; filename=\"{}\"", asset.filename),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn mark_campaign_posted(
+    State(state): State<Arc<AppState>>,
+    Path((campaign, post, channel)): Path<(String, String, String)>,
+    body: Bytes,
+) -> Result<Json<campaigns_track::ChannelItem>, ApiError> {
+    let input = if body.is_empty() {
+        MarkPosted::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| {
+            ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Invalid publication details".into(),
+            )
+        })?
+    };
+    Ok(Json(
+        state
+            .store
+            .campaign_store()
+            .transition((&campaign, &post, &channel), Transition::MarkPosted(input))
+            .await?,
+    ))
+}
+
+async fn reopen_campaign_channel(
+    State(state): State<Arc<AppState>>,
+    Path((campaign, post, channel)): Path<(String, String, String)>,
+) -> Result<Json<campaigns_track::ChannelItem>, ApiError> {
+    Ok(Json(
+        state
+            .store
+            .campaign_store()
+            .transition((&campaign, &post, &channel), Transition::Reopen)
+            .await?,
+    ))
 }
 
 #[derive(Deserialize)]

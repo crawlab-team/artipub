@@ -1,0 +1,50 @@
+export const channels = {
+  bluesky: { name: 'Bluesky', editor: 'https://bsky.app/' },
+  x: { name: 'X', editor: 'https://x.com/compose/post' },
+  linkedin: { name: 'LinkedIn', editor: 'https://www.linkedin.com/feed/' },
+  wechat_oa: { name: 'WeChat', editor: 'https://mp.weixin.qq.com/' },
+  v2ex: { name: 'V2EX', editor: 'https://www.v2ex.com/new/create' },
+  juejin: { name: '掘金', editor: 'https://juejin.cn/editor/drafts/new' },
+  zhihu: { name: '知乎', editor: 'https://zhuanlan.zhihu.com/write' },
+  xiaohongshu: { name: '小红书', editor: 'https://creator.xiaohongshu.com/publish/publish' },
+}
+
+export type CampaignChannel = keyof typeof channels
+export type CampaignAsset = { id: string; filename: string; width: number; height: number; alt_text: string }
+export type CampaignItem = {
+  channel: CampaignChannel
+  lang: 'EN' | 'ZH'
+  mode: 'auto' | 'pack' | 'manual_only'
+  status: 'draft' | 'approved' | 'posted' | 'failed'
+  copy_text: string
+  tags: string[]
+  target_url: string | null
+  alt_text: string
+  assets: CampaignAsset[]
+  posted_url: string | null
+  owner_steps: number
+  notes: string
+}
+type CampaignPost = { id: string; seq: number; title: string; target_date: string; owner_steps: number; channels: CampaignItem[] }
+export type CampaignOverview = { id: string; title: string }
+export type Campaign = CampaignOverview & {
+  description: string
+  posts_published: number
+  posts_tracked: number
+  avg_owner_steps_per_post: number
+  automated_channels_count: number
+  posts: CampaignPost[]
+}
+
+export const campaignsPath = '/api/campaigns'
+export const campaignPath = (id: string) => `${campaignsPath}/${encodeURIComponent(id)}`
+export const campaignAssetPath = (campaign: string, id: string) => `${campaignPath(campaign)}/assets/${encodeURIComponent(id)}`
+
+export async function campaignRequest<T>(path: string, method = 'GET'): Promise<T> {
+  const response = await fetch(path, { method })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null
+    throw new Error(body?.error ?? `Campaign request failed (${response.status})`)
+  }
+  return response.json() as Promise<T>
+}

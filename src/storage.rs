@@ -75,6 +75,10 @@ impl BusinessStore {
         crate::monitoring::MonitoringStore::new(self.pool.clone())
     }
 
+    pub fn campaign_store(&self) -> crate::campaigns_track::CampaignStore {
+        crate::campaigns_track::CampaignStore::new(self.pool.clone())
+    }
+
     pub async fn connect(url: &str) -> Result<Self> {
         let options = SqliteConnectOptions::from_str(url)?
             .create_if_missing(true)
