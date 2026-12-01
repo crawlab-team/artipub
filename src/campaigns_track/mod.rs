@@ -1,6 +1,9 @@
 mod assets;
 mod manifest;
 mod prefill;
+mod preflight;
+
+pub use preflight::PreflightReport;
 
 use assets::{Asset, PublicAsset, StoredAsset, valid_digest};
 use manifest::{Manifest, validate_url};

@@ -22,6 +22,7 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     kirzner publish record --experiment <id> --version <n> --package-digest <sha256> \
     --url <https-url>\n  kirzner campaign <plan|status|approve|run> <campaign.md>\n  \
     kirzner campaign-track import [--upsert] <manifest.json>\n  \
+    kirzner campaign-track preflight <slug> [--post <post-slug>] [--json]\n  \
     kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> \
     --overwrite-check <empty|matching_digest|populated_conflict> \
     --evidence-kind <synthetic|operator_live> \
@@ -361,6 +362,11 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let [group, rest @ ..] = args.as_slice()
         && group == "campaign-track"
     {
+        if let [verb, slug, options @ ..] = rest
+            && verb == "preflight"
+        {
+            return campaign_preflight(&data, slug, options).await;
+        }
         let (manifest, upsert) = match rest {
             [verb, manifest] if verb == "import" && manifest != "--upsert" => (manifest, false),
             [verb, flag, manifest] if verb == "import" && flag == "--upsert" => (manifest, true),
@@ -634,6 +640,47 @@ async fn open_business_store(data: &Path) -> Result<BusinessStore, Box<dyn std::
     std::fs::create_dir_all(data)?;
     let url = format!("sqlite://{}", data.join("kirzner.sqlite3").display());
     Ok(BusinessStore::connect(&url).await?)
+}
+
+async fn campaign_preflight(
+    data: &Path,
+    slug: &OsStr,
+    options: &[OsString],
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let slug = text(slug)?;
+    if slug.starts_with('-') {
+        return Err(usage().into());
+    }
+    let mut post = None;
+    let mut json = false;
+    let mut remaining = options;
+    while !remaining.is_empty() {
+        remaining = match remaining {
+            [flag, rest @ ..] if flag == "--json" && !json => {
+                json = true;
+                rest
+            }
+            [flag, value, rest @ ..] if flag == "--post" && post.is_none() => {
+                post = Some(text(value)?);
+                rest
+            }
+            _ => return Err(usage().into()),
+        };
+    }
+    let database = data.join("kirzner.sqlite3");
+    let url = format!("sqlite://{}", database.display());
+    let store = BusinessStore::connect_readonly(&url).await?;
+    let report = store.campaign_store().preflight(slug, post, data).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{report}");
+    }
+    Ok(if report.has_blocking_errors() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {

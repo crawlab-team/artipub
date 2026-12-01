@@ -245,6 +245,10 @@ and slug, run `kirzner campaign-track import --upsert manifest.json`. You can
 omit unchanged posts and channels. Existing posted channels retain their
 content, assets, and publication evidence.
 
+Run `kirzner campaign-track preflight <slug> [--post <post-slug>] [--json]`
+to check staged copy, local images, and stored credential status offline.
+Readiness errors cause exit code 1 only for approved channels without a hold.
+
 - At the top level, provide `slug`, `title`, `start_date`, `end_date`, and
   `posts`. `id` defaults to the slug and `description` is optional. Use
   `YYYY-MM-DD` for calendar dates.
