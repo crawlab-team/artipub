@@ -206,9 +206,9 @@ impl Runner {
                 Ok(())
             });
         }
-        let mut child = browser.spawn().map_err(|_| Error::RunnerFailed)?;
-        let input = child.stdin.take().ok_or(Error::RunnerFailed)?;
-        let output = child.stdout.take().ok_or(Error::RunnerFailed)?;
+        let mut child = BrowserChild(browser.spawn().map_err(|_| Error::RunnerFailed)?);
+        let input = child.0.stdin.take().ok_or(Error::RunnerFailed)?;
+        let output = child.0.stdout.take().ok_or(Error::RunnerFailed)?;
         let mut line = Vec::new();
         let mut output = BufReader::new(output.take(4096));
         let read = tokio::select! {
@@ -236,14 +236,14 @@ impl Runner {
         });
         if receipt.is_err() {
             drop(input);
-            stop_child(&mut child).await;
+            child.stop().await;
             return receipt;
         }
         let status = tokio::select! {
-            status = child.wait() => status.map_err(|_| Error::RunnerFailed),
+            status = child.0.wait() => status.map_err(|_| Error::RunnerFailed),
             () = stop.recv() => {
                 drop(input);
-                stop_child(&mut child).await;
+                child.stop().await;
                 return Err(Error::Interrupted);
             }
         }?;
@@ -304,9 +304,32 @@ impl Stop {
     }
 }
 
-async fn stop_child(child: &mut Child) {
-    if timeout(Duration::from_secs(5), child.wait()).await.is_err() {
-        let _ = child.kill().await;
+struct BrowserChild(Child);
+
+impl BrowserChild {
+    async fn stop(&mut self) {
+        if !matches!(
+            timeout(Duration::from_secs(5), self.0.wait()).await,
+            Ok(Ok(_))
+        ) {
+            self.kill_group();
+            let _ = self.0.wait().await;
+        }
+    }
+
+    fn kill_group(&self) {
+        if let Some(pid) = self.0.id().and_then(|id| libc::pid_t::try_from(id).ok())
+            && pid > 0
+        {
+            // process_group(0) makes this unreaped child's PID the group ID.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+    }
+}
+
+impl Drop for BrowserChild {
+    fn drop(&mut self) {
+        self.kill_group();
     }
 }
 

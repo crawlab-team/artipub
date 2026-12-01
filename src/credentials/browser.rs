@@ -56,7 +56,7 @@ struct Origin<'a> {
     origin: String,
     #[serde(borrow)]
     local_storage: Vec<StorageEntry<'a>>,
-    #[serde(borrow, default)]
+    #[serde(rename = "indexedDB", borrow, default)]
     indexed_db: Vec<&'a RawValue>,
 }
 
@@ -144,7 +144,7 @@ fn check_value(value: &RawValue, account: &str, label: &str) -> Result<()> {
 }
 
 fn reflected(value: &str, account: &str, label: &str) -> bool {
-    !value.is_empty() && (account.contains(value) || label == value)
+    value.len() >= 8 && (account.contains(value) || label == value)
 }
 
 fn reflects_value(value: &serde_json::Value, account: &str, label: &str) -> bool {

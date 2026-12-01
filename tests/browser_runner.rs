@@ -274,7 +274,15 @@ fi
 if [ "$mode" = hold ]; then
     exec 3<"$state"
 fi
+if [ "$mode" = hang ]; then
+    # This grandchild retains the browser runner's inherited lock descriptor.
+    sleep 20 &
+    printf '%s\n' "$!" > "$release"
+fi
 printf '{"status":"ready_for_owner_confirm","platform":"%s","url":"https://juejin.cn/editor/drafts/new","steps_remaining":1}\n' "$platform"
+if [ "$mode" = hang ]; then
+    wait
+fi
 if [ "$mode" = hold ]; then
     for unused in $(seq 1 200); do
         if [ -e "$release" ]; then
@@ -303,7 +311,7 @@ impl Fixture {
         let store = scratch.store().await;
         let actor = Actor::system();
         let credential = store
-            .import_browser_session(&actor, Provider::Juejin, "owner", &session(SECRET))
+            .import_browser_session(&actor, Provider::Juejin, "owner-1", &session(SECRET))
             .await
             .unwrap();
         let draft = scratch.path("draft.json");
@@ -368,6 +376,27 @@ impl Fixture {
         assert!(!path.parent().unwrap().exists());
     }
 
+    async fn assert_browser_group_released_lock(&self) {
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .open(self.scratch.path("browser-runner.lock"))
+            .unwrap();
+        // Killing a group schedules signal delivery for each process.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(fs::TryLockError::WouldBlock) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("cannot check browser lock: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("the browser grandchild still holds the lock");
+    }
+
     async fn audit_codes(&self) -> Vec<String> {
         let page = self
             .store
@@ -397,6 +426,103 @@ impl Fixture {
         codes.sort();
         codes
     }
+}
+
+#[tokio::test]
+async fn short_flags_and_indexed_db_survive_import_and_open() {
+    let fixture = Fixture::new().await;
+    let mut state: serde_json::Value = serde_json::from_slice(&session(SECRET)).unwrap();
+    let mut flag = state["cookies"][0].clone();
+    flag["name"] = json!("enabled");
+    flag["value"] = json!("1");
+    state["cookies"].as_array_mut().unwrap().push(flag);
+    let origin = &mut state["origins"][0];
+    origin["localStorage"] = json!([
+        {"name": "enabled", "value": "on"},
+        {"name": "display", "value": "own"}
+    ]);
+    origin["indexedDB"] = json!([{"name": "preferences", "version": 1, "stores": []}]);
+    let row = fixture
+        .store
+        .import_browser_session(
+            &fixture.actor,
+            Provider::Juejin,
+            "owner-1",
+            &serde_json::to_vec(&state).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.id, fixture.id);
+    assert_eq!(row.current_version, Some(2));
+    let receipt = fixture
+        .runner("success", "exit 0")
+        .run(
+            &fixture.store,
+            &fixture.actor,
+            fixture.request(),
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.status, Status::ReadyForOwnerConfirm);
+
+    let reflected = fixture
+        .store
+        .import_browser_session(
+            &fixture.actor,
+            Provider::Juejin,
+            "owner-12345678",
+            &session("12345678"),
+        )
+        .await;
+    assert!(matches!(
+        reflected,
+        Err(kirzner::credentials::Error::Invalid)
+    ));
+}
+
+#[tokio::test]
+async fn stopping_or_dropping_the_runner_releases_the_grandchilds_lock() {
+    let fixture = Fixture::new().await;
+    let runner = fixture.runner("hang", "exit 0");
+    let result = runner
+        .run(&fixture.store, &fixture.actor, fixture.request(), |_| {
+            assert!(fixture.scratch.path("release").is_file());
+            Err(std::io::Error::other("synthetic receipt failure"))
+        })
+        .await;
+    assert!(matches!(result, Err(Error::RunnerFailed)));
+    fixture.assert_browser_group_released_lock().await;
+    fixture.removed_state();
+    fs::remove_file(fixture.scratch.path("release")).unwrap();
+
+    let (ready, receipt) = tokio::sync::oneshot::channel();
+    {
+        let run = runner.run(&fixture.store, &fixture.actor, fixture.request(), |_| {
+            ready.send(()).unwrap();
+            Ok(())
+        });
+        tokio::pin!(run);
+        tokio::select! {
+            ready = tokio::time::timeout(Duration::from_secs(5), receipt) => {
+                ready.unwrap().unwrap();
+                assert!(fixture.scratch.path("release").is_file());
+            }
+            result = &mut run => panic!("mock browser exited before cancellation: {result:?}"),
+        }
+    }
+    fixture.assert_browser_group_released_lock().await;
+    fixture.removed_state();
+    fixture
+        .runner("success", "exit 0")
+        .run(
+            &fixture.store,
+            &fixture.actor,
+            fixture.request(),
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
