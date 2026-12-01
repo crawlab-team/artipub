@@ -48,6 +48,8 @@ pub enum Error {
     XApprovalMismatch,
     #[error("X publication outcome is unknown. Check X before trying again")]
     XPublishUnknown,
+    #[error("X returned an incomplete lookup for owned posts")]
+    XIncompleteLookup,
     #[error("Set both BLUESKY_HANDLE and BLUESKY_APP_PASSWORD")]
     PartialBluesky,
 }
@@ -77,6 +79,7 @@ impl Error {
             Self::ApprovalMismatch => "approval_mismatch",
             Self::PublishUnknown | Self::XPublishUnknown => "publish_unknown",
             Self::XApprovalMismatch => "approval_mismatch",
+            Self::XIncompleteLookup => "x_incomplete_lookup",
             Self::PartialBluesky => "partial_bluesky_environment",
         }
     }

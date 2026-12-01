@@ -9,7 +9,10 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Client, RequestBuilder, Response};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{
+    Deserialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use url::Url;
@@ -56,6 +59,7 @@ pub(crate) struct User {
 #[derive(Deserialize)]
 pub(crate) struct UserMetrics {
     pub followers_count: Option<i64>,
+    #[serde(alias = "post_count")]
     pub tweet_count: Option<i64>,
 }
 
@@ -70,6 +74,7 @@ pub(crate) struct OwnedPost {
 pub(crate) struct PostMetrics {
     pub impression_count: Option<i64>,
     pub like_count: Option<i64>,
+    #[serde(alias = "repost_count")]
     pub retweet_count: Option<i64>,
     pub reply_count: Option<i64>,
     pub quote_count: Option<i64>,
@@ -241,6 +246,8 @@ impl X {
         struct Lookup {
             #[serde(default)]
             data: Vec<OwnedPost>,
+            #[serde(default)]
+            errors: Vec<IgnoredAny>,
         }
         if ids.is_empty() || ids.len() > 100 || !ids.iter().all(|id| valid_id(id)) {
             return Err(Error::Invalid);
@@ -251,14 +258,20 @@ impl X {
             .bearer_auth(token)
             .query(&[
                 ("ids", ids.join(",")),
-                ("tweet.fields", "author_id,public_metrics".into()),
+                ("post.fields", "author_id,public_metrics".into()),
             ]);
-        let Lookup { data } = response_json(send(request).await?, 2 * 1024 * 1024).await?;
+        let Lookup { data, errors } = response_json(send(request).await?, 2 * 1024 * 1024).await?;
         if data
             .iter()
             .any(|post| post.author_id != user_id || !ids.contains(&post.id.as_str()))
         {
             return Err(Error::Target);
+        }
+        if !errors.is_empty()
+            || data.len() != ids.len()
+            || ids.iter().any(|id| !data.iter().any(|post| post.id == *id))
+        {
+            return Err(Error::XIncompleteLookup);
         }
         Ok(data)
     }

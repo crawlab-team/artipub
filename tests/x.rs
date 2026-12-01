@@ -106,6 +106,16 @@ struct Mock {
     redirect_media: AtomicBool,
     browser_requests: AtomicUsize,
     foreign_post: AtomicBool,
+    legacy_metrics: AtomicBool,
+    lookup_failure: Mutex<Option<LookupFailure>>,
+}
+
+#[derive(Clone, Copy)]
+enum LookupFailure {
+    ErrorsOnly,
+    PartialWithErrors,
+    PartialWithoutErrors,
+    Duplicate,
 }
 
 impl Fixture {
@@ -145,6 +155,8 @@ impl Fixture {
             redirect_media: AtomicBool::default(),
             browser_requests: AtomicUsize::default(),
             foreign_post: AtomicBool::default(),
+            legacy_metrics: AtomicBool::default(),
+            lookup_failure: Mutex::default(),
         });
         tokio::spawn(
             axum::serve(
@@ -247,6 +259,34 @@ impl Fixture {
         Collector::loopback(self.mock.base.clone(), self.mock.base.clone())
             .unwrap()
             .with_x(self.x.clone())
+    }
+
+    async fn summary(&self) -> Value {
+        let monitoring = self
+            .database
+            .issue_token(Scope::Monitoring, "monitor", &[])
+            .await
+            .unwrap();
+        let router = kirzner::router(
+            AppState::new(self.business.clone(), self._scratch.0.clone()),
+            self._scratch.0.clone(),
+        );
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/monitoring/summary")
+                    .header(header::HOST, "127.0.0.1")
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", monitoring.as_str()),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        json_response(response).await
     }
 
     async fn assert_audit_pair(&self, member: &str, target: &str, outcome: &str) {
@@ -393,8 +433,16 @@ async fn upstream(State(state): State<Arc<Mock>>, request: Request) -> Response 
             if !query.is_empty() {
                 assert_eq!(query["user.fields"], "public_metrics");
             }
-            axum::Json(json!({"data": {"id": *state.profile_id.lock().unwrap(), "name": APP_SECRET,
-                "username": "verified_user", "public_metrics": {"followers_count": 27, "tweet_count": 3}}})).into_response()
+            let metrics = if state.legacy_metrics.load(Ordering::SeqCst) {
+                json!({"followers_count": 27, "tweet_count": 4})
+            } else {
+                json!({"followers_count": 27, "post_count": 3})
+            };
+            axum::Json(
+                json!({"data": {"id": *state.profile_id.lock().unwrap(), "name": APP_SECRET,
+                "username": "verified_user", "public_metrics": metrics}}),
+            )
+            .into_response()
         }
         (Method::POST, "/2/media/upload/initialize") => {
             if state.redirect_media.load(Ordering::SeqCst) {
@@ -450,18 +498,47 @@ async fn upstream(State(state): State<Arc<Mock>>, request: Request) -> Response 
                 .into_response()
         }
         (Method::GET, "/2/tweets") => {
-            assert_eq!(query["tweet.fields"], "author_id,public_metrics");
+            assert_eq!(query.len(), 2);
+            assert_eq!(query["post.fields"], "author_id,public_metrics");
             let author = if state.foreign_post.load(Ordering::SeqCst) {
                 "4321"
             } else {
                 OWNER_ID
             };
-            let data: Vec<_> = query["ids"].split(',').map(|id| json!({
-                "id": id, "author_id": author, "text": "synthetic-excerpt",
-                "public_metrics": {"impression_count": 100, "like_count": 17, "retweet_count": 4,
-                    "reply_count": 3, "quote_count": 2 }
-            })).collect();
-            axum::Json(json!({"data": data})).into_response()
+            let mut metrics = json!({"impression_count": 100, "like_count": 17,
+                "reply_count": 3, "quote_count": 2});
+            if state.legacy_metrics.load(Ordering::SeqCst) {
+                metrics["retweet_count"] = json!(5);
+            } else {
+                metrics["repost_count"] = json!(4);
+            }
+            let mut data: Vec<_> = query["ids"]
+                .split(',')
+                .map(|id| {
+                    json!({
+                        "id": id, "author_id": author, "text": "synthetic-excerpt",
+                        "public_metrics": metrics,
+                    })
+                })
+                .collect();
+            let errors = json!([{"title": "Invalid request", "detail": ACCESS}]);
+            let response = match *state.lookup_failure.lock().unwrap() {
+                Some(LookupFailure::ErrorsOnly) => json!({"errors": errors}),
+                Some(LookupFailure::PartialWithErrors) => {
+                    data.pop();
+                    json!({"data": data, "errors": errors})
+                }
+                Some(LookupFailure::PartialWithoutErrors) => {
+                    data.pop();
+                    json!({"data": data})
+                }
+                Some(LookupFailure::Duplicate) => {
+                    data[1] = data[0].clone();
+                    json!({"data": data})
+                }
+                None => json!({"data": data, "errors": []}),
+            };
+            axum::Json(response).into_response()
         }
         _ => panic!("unexpected provider path {path}"),
     }
@@ -749,31 +826,8 @@ async fn approved_threads_upload_exact_bytes_and_collect_owned_metrics_without_t
     );
     f.assert_audit_pair(&member, "monitoring.fetch", "ok").await;
 
-    let monitoring = f
-        .database
-        .issue_token(Scope::Monitoring, "monitor", &[])
-        .await
-        .unwrap();
-    let router = kirzner::router(
-        AppState::new(f.business.clone(), f._scratch.0.clone()),
-        f._scratch.0.clone(),
-    );
-    let response = router
-        .oneshot(
-            Request::builder()
-                .uri("/api/monitoring/summary")
-                .header(header::HOST, "127.0.0.1")
-                .header(
-                    header::AUTHORIZATION,
-                    format!("Bearer {}", monitoring.as_str()),
-                )
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let summary = json_response(response).await;
+    let summary = f.summary().await;
+    assert_eq!(summary["accounts"][0]["posts_count"], 3);
     assert_eq!(summary["accounts"][0]["followers"], 27);
     let posts = summary["posts"].as_array().unwrap();
     assert_eq!(posts.len(), 3);
@@ -786,6 +840,18 @@ async fn approved_threads_upload_exact_bytes_and_collect_owned_metrics_without_t
         assert_eq!(post["quotes"], 2);
         assert_eq!(post["text_excerpt"], Value::Null);
     }
+    f.mock.legacy_metrics.store(true, Ordering::SeqCst);
+    let legacy = collector
+        .collect(&f.business, &f.store, Platforms::X, at, &[])
+        .await
+        .unwrap();
+    assert_eq!((legacy.accounts, legacy.posts), (1, 3));
+    let summary = f.summary().await;
+    assert_eq!(summary["accounts"][0]["posts_count"], 4);
+    for post in summary["posts"].as_array().unwrap() {
+        assert_eq!(post["reposts"], 5);
+    }
+
     f.mock.foreign_post.store(true, Ordering::SeqCst);
     assert_eq!(
         collector
@@ -796,6 +862,70 @@ async fn approved_threads_upload_exact_bytes_and_collect_owned_metrics_without_t
     );
     f.assert_audit_pair(&member, "monitoring.fetch", "denied")
         .await;
+}
+
+#[tokio::test]
+async fn incomplete_owned_lookups_are_audited_without_saving_partial_snapshots() {
+    let f = Fixture::new().await;
+    let member = f.connect().await;
+    let mut work = publication("First");
+    work.posts.push(Post {
+        text: "Second".into(),
+        images: vec![],
+    });
+    let hash = x::approval_hash(&member, &work).unwrap();
+    f.x.publish(&f.store, &f.actor, &member, &work, &hash)
+        .await
+        .unwrap();
+
+    let collector = f.collector();
+    for failure in [
+        LookupFailure::ErrorsOnly,
+        LookupFailure::PartialWithErrors,
+        LookupFailure::PartialWithoutErrors,
+        LookupFailure::Duplicate,
+    ] {
+        *f.mock.lookup_failure.lock().unwrap() = Some(failure);
+        let error = collector
+            .collect(
+                &f.business,
+                &f.store,
+                Platforms::X,
+                OffsetDateTime::now_utc(),
+                &[],
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error, Error::XIncompleteLookup);
+        assert!(!error.to_string().contains(ACCESS));
+    }
+    let summary = f.summary().await;
+    assert_eq!(summary["accounts"], json!([]));
+    assert_eq!(summary["posts"], json!([]));
+    f.assert_audit_pair(&member, "monitoring.fetch", "error")
+        .await;
+    let events = f
+        .store
+        .audit(AuditFilter {
+            credential_id: Some(member),
+            ..AuditFilter::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    let errors: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.action == "use" && event.target_action.as_deref() == Some("monitoring.fetch")
+        })
+        .collect();
+    assert_eq!(errors.len(), 4);
+    assert!(
+        errors
+            .iter()
+            .all(|event| event.detail_code.as_deref() == Some("x_incomplete_lookup"))
+    );
 }
 
 #[tokio::test]
