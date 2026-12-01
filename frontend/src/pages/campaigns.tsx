@@ -16,6 +16,7 @@ const campaignKey = ['campaigns'] as const
 const modes = { auto: 'Automated', pack: 'Pack', manual_only: 'Manual only' }
 const statuses = { approved: 'Ready', draft: 'Draft', failed: 'Failed', posted: 'Posted · Tracking' }
 const tones = { approved: undefined, draft: undefined, failed: 'error', posted: 'good' }
+const browserChannels = new Set<CampaignChannel>(['zhihu', 'juejin', 'xiaohongshu', 'wechat_oa'])
 
 export function CampaignsPage() {
   const [selected, setSelected] = useState<string>()
@@ -66,6 +67,9 @@ function CampaignView({ id }: { id: string }) {
 
   const post = campaign.posts.find(post => post.id === postId) ?? campaign.posts[0]
   const pack = post.channels.find(item => item.channel === packChannel)
+  const prefillCommand = pack && pack.status !== 'posted' && browserChannels.has(pack.channel)
+    ? `kirzner browser prefill --campaign ${campaign.slug} --post ${post.slug} --channel ${pack.channel}`
+    : undefined
 
   function publicationAction(item: CampaignItem) {
     const posted = item.status === 'posted'
@@ -116,7 +120,8 @@ function CampaignView({ id }: { id: string }) {
             <div><strong>{name}</strong><span className="muted">{modes[item.mode]}</span></div>
             <span className="badge" data-tone={tones[item.status]}>{statuses[item.status]}</span>
             <div className="inline">
-              {item.mode !== 'auto' && <Button variant="outline" onClick={() => { change.reset(); setPackChannel(item.channel) }}>Handoff Pack</Button>}
+              {(item.mode !== 'auto' || (item.status !== 'posted' && browserChannels.has(item.channel))) &&
+                <Button variant="outline" onClick={() => { change.reset(); setPackChannel(item.channel) }}>Handoff Pack</Button>}
               {postedUrl && <a href={postedUrl} target="_blank" rel="noopener noreferrer">Open live</a>}
               {publicationAction(item)}
             </div>
@@ -125,12 +130,12 @@ function CampaignView({ id }: { id: string }) {
       </ul>
     </section>
     {pack && <HandoffPack campaign={id} item={pack} close={() => setPackChannel(undefined)}
-      action={publicationAction(pack)} error={change.error?.message}/>}
+      action={publicationAction(pack)} error={change.error?.message} prefillCommand={prefillCommand}/>}
   </>
 }
 
-function HandoffPack({ campaign, item, close, action, error }: {
-  campaign: string; item: CampaignItem; close: () => void; action: ReactNode; error?: string
+function HandoffPack({ campaign, item, close, action, error, prefillCommand }: {
+  campaign: string; item: CampaignItem; close: () => void; action: ReactNode; error?: string; prefillCommand?: string
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [feedback, setFeedback] = useState('')
@@ -187,6 +192,10 @@ function HandoffPack({ campaign, item, close, action, error }: {
       {tags && <Button variant="outline" onClick={() => copy(tags, 'Tags')}>Copy Tags</Button>}
       {link && <Button variant="outline" onClick={() => copy(link, 'Link')}>Copy Link</Button>}
     </div>
+    {prefillCommand && <>
+      <pre><code>{prefillCommand}</code></pre>
+      <Button variant="outline" onClick={() => copy(prefillCommand, 'Prefill command')}>Copy prefill command</Button>
+    </>}
     {item.assets.length > 0 && <section aria-label="Pack images">
       <div className="row">
         <h3>Images</h3>

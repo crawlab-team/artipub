@@ -93,9 +93,139 @@ impl PrefillItem {
 
 fn hold_note(line: &str) -> bool {
     let note = line.trim().to_ascii_lowercase();
-    let (marker, _) = note.split_once(':').unwrap_or((&note, ""));
+    let (marker, value) = note.split_once(':').unwrap_or((&note, ""));
     matches!(marker.trim(), "hold" | "held" | "on hold" | "operator hold")
-        || matches!(note.as_str(), "status: hold" | "status: held")
-        || note.starts_with("[hold]")
-        || note.starts_with("[held]")
+        || (marker.trim() == "status" && matches!(value.trim(), "hold" | "held" | "on hold"))
+        || [
+            "[hold]",
+            "[held]",
+            "hold until ",
+            "held pending ",
+            "on hold ",
+        ]
+        .into_iter()
+        .any(|prefix| note.starts_with(prefix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BusinessStore, storage::sha256};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    use std::{
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "kirzner-prefill-test-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn resolves_staged_slugs_and_detects_missing_assets() {
+        let data = Fixture::new();
+        let first = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC").unwrap();
+        let second = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaHAAAAFEAMERbpc7AAAAAElFTkSuQmCC").unwrap();
+        fs::write(data.0.join("first.png"), &first).unwrap();
+        fs::write(data.0.join("second.png"), &second).unwrap();
+        let manifest_path = data.0.join("campaign.json");
+        let channels = super::super::CHANNELS.map(|channel| {
+            let mut item = json!({
+                "channel": channel,
+                "mode": if channel == "v2ex" { "manual_only" } else { "pack" },
+                "copy_text": "Synthetic channel body",
+                "tags": ["#second", "#first"],
+            });
+            if channel == "xiaohongshu" {
+                item["assets"] = json!([{"path": "second.png"}, {"path": "first.png"}]);
+            }
+            item
+        });
+        let manifest = json!({
+            "id": "campaign-id",
+            "slug": "warmup",
+            "title": "Synthetic campaign",
+            "start_date": "2026-12-02",
+            "end_date": "2026-12-02",
+            "posts": [{
+                "id": "post-id", "slug": "first-post", "seq": 1,
+                "title": "Synthetic post", "target_date": "2026-12-02",
+                "approval_ref": "synthetic-review", "channels": channels,
+            }],
+        });
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let business = BusinessStore::connect("sqlite::memory:").await.unwrap();
+        let store = business.campaign_store();
+        store.import(&manifest_path, &data.0).await.unwrap();
+        let resolve = || {
+            store.prefill_draft(
+                "warmup",
+                "first-post",
+                Provider::Xiaohongshu,
+                &data.0,
+                false,
+                false,
+            )
+        };
+
+        let draft = resolve().await.unwrap();
+        assert_eq!(draft.title, "Synthetic post");
+        assert_eq!(draft.body, "Synthetic channel body");
+        assert_eq!(draft.tags, ["#second", "#first"]);
+        let files = std::path::absolute(&data.0).unwrap().join("files");
+        let missing = files.join(sha256(&first));
+        assert_eq!(draft.images, [files.join(sha256(&second)), missing.clone()]);
+
+        fs::remove_file(&missing).unwrap();
+        let error = resolve().await.err().expect("missing asset must fail");
+        assert!(error.to_string().contains("Campaign asset is missing"));
+        assert!(error.to_string().contains(missing.to_str().unwrap()));
+    }
+
+    #[test]
+    fn guards_apply_to_the_selected_channel() {
+        let resolve = |status: &str, notes: &str, allow_draft, allow_held| {
+            PrefillItem {
+                title: "Synthetic post".into(),
+                copy_text: "Synthetic body".into(),
+                tags_json: "[]".into(),
+                assets_json: "[]".into(),
+                status: status.into(),
+                notes: notes.into(),
+            }
+            .into_draft(Path::new("."), allow_draft, allow_held)
+        };
+
+        assert!(
+            matches!(resolve("posted", "", true, true), Err(Error::Invalid(message)) if message.contains("posted"))
+        );
+        assert!(
+            matches!(resolve("draft", "", false, true), Err(Error::Invalid(message)) if message.contains("--allow-draft"))
+        );
+        assert!(
+            matches!(resolve("draft", "Operator hold: review", true, false), Err(Error::Invalid(message)) if message.contains("--allow-held"))
+        );
+        assert!(resolve("draft", "Status: held", true, true).is_ok());
+        assert!(resolve("approved", "Review held yesterday", false, false).is_ok());
+    }
 }

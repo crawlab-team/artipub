@@ -177,6 +177,19 @@ the run and release its lock. Supported platforms are 掘金 (`juejin`), 知乎
 (`zhihu`), 小红书 (`xiaohongshu`), and WeChat OA (`wechat_oa`). Use the
 manual handoff for V2EX.
 
+For a staged campaign post, copy the command from its channel's Handoff
+Pack, or run `kirzner browser prefill --campaign <slug> --post <post-slug>
+--channel <platform>`. It loads the tracked title, copy, tags and images in
+upload order. The command uses the only active browser session for the
+channel when one is available. If several match, add `--credential <id>`.
+You can omit `--channel` when the credential identifies the platform.
+Review the draft and rerun with `--approval-hash <sha256>` to open the browser.
+
+Posted channels are refused. Drafts require `--allow-draft`, and explicit
+hold markers in the notes such as `Hold: awaiting review` require
+`--allow-held`. For an inline draft, supply `--title` and `--body` in place
+of the JSON file and repeat `--image <path>` for each image in upload order.
+
 ## Approved campaigns
 
 Campaigns use a standalone Markdown file. Run these commands from its directory.

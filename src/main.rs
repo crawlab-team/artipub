@@ -48,8 +48,10 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --account <id> [--file <storage-state.json>]\n  \
     kirzner browser prefill --platform <juejin|zhihu|xiaohongshu|wechat_oa> \
     --credential <id> --post <draft.json> [--approval-hash <sha256>]\n  \
-    kirzner browser prefill --campaign <slug> --post <post-slug> --channel <platform> \
-    --credential <id> [--approval-hash <sha256>]\n  \
+    kirzner browser prefill --platform <platform> --credential <id> --title <title> --body <body> \
+    [--image <path>]... [--approval-hash <sha256>]\n  \
+    kirzner browser prefill --campaign <slug> --post <post-slug> [--channel <platform>] \
+    [--credential <id>] [--allow-draft] [--allow-held] [--approval-hash <sha256>]\n  \
     kirzner publish x --credential <id> --post <publication.json> [--approval-hash <sha256>]\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
@@ -750,64 +752,110 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
 }
 
 #[cfg(unix)]
+#[derive(Default)]
+struct BrowserFlags<'a> {
+    values: BTreeMap<&'a str, &'a OsStr>,
+    images: Vec<PathBuf>,
+    allow_draft: bool,
+    allow_held: bool,
+}
+
+#[cfg(unix)]
+impl<'a> BrowserFlags<'a> {
+    fn parse(mut args: &'a [OsString]) -> io::Result<Self> {
+        let mut flags = Self::default();
+        while let Some((flag, rest)) = args.split_first() {
+            args = rest;
+            match text(flag)? {
+                "--allow-draft" if !flags.allow_draft => flags.allow_draft = true,
+                "--allow-held" if !flags.allow_held => flags.allow_held = true,
+                key @ ("--campaign" | "--post" | "--channel" | "--platform" | "--credential"
+                | "--title" | "--body" | "--image" | "--approval-hash") => {
+                    let (value, rest) = args.split_first().ok_or_else(usage)?;
+                    args = rest;
+                    if key == "--image" {
+                        flags.images.push(std::path::absolute(value)?);
+                    } else if flags.values.insert(key, value).is_some() {
+                        return Err(usage());
+                    }
+                }
+                _ => return Err(usage()),
+            }
+        }
+        Ok(flags)
+    }
+
+    fn get(&self, key: &str) -> io::Result<Option<&'a str>> {
+        self.values.get(key).copied().map(text).transpose()
+    }
+
+    fn require(&self, key: &str) -> io::Result<&'a str> {
+        self.get(key)?.ok_or_else(usage)
+    }
+}
+
+#[cfg(unix)]
 async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    if args.chunks_exact(2).any(|pair| pair[0] == "--campaign") {
-        let flags = flags_optional(
-            args,
-            &["--campaign", "--post", "--channel", "--credential"],
-            &["--approval-hash"],
-        )?;
-        let channel = text(flags["--channel"])?;
-        let provider = browser_runner::platform(if channel == "wechat" {
-            "wechat_oa"
-        } else {
-            channel
-        })?;
-        let credential_id = text(flags["--credential"])?;
-        let approved = flags
-            .get("--approval-hash")
-            .copied()
-            .map(text)
+    let flags = BrowserFlags::parse(args)?;
+    let approved = flags.get("--approval-hash")?;
+    let has_inline = flags.values.contains_key("--title")
+        || flags.values.contains_key("--body")
+        || !flags.images.is_empty();
+
+    if let Some(campaign) = flags.get("--campaign")? {
+        if has_inline || flags.values.contains_key("--platform") {
+            return Err(usage().into());
+        }
+        let post = flags.require("--post")?;
+        let provider = flags
+            .get("--channel")?
+            .map(|channel| {
+                browser_runner::platform(if channel == "wechat" {
+                    "wechat_oa"
+                } else {
+                    channel
+                })
+            })
             .transpose()?;
-        let store = open_business_store(data).await?;
-        let draft = store
+        let business = open_business_store(data).await?;
+        let (provider, credential_id) = match (provider, flags.get("--credential")?) {
+            (Some(provider), Some(id)) => (provider, id.to_owned()),
+            (provider, id) => campaign_browser_credential(&business, provider, id).await?,
+        };
+        let draft = business
             .campaign_store()
             .prefill_draft(
-                text(flags["--campaign"])?,
-                text(flags["--post"])?,
+                campaign,
+                post,
                 provider,
                 data,
-                false,
-                false,
+                flags.allow_draft,
+                flags.allow_held,
             )
             .await?;
-        if let Some(approval_hash) = approved {
-            let post = TempBrowserDraft::write(&draft)?;
-            run_browser(browser_runner::Prefill {
-                data_dir: data,
-                provider,
-                credential_id,
-                post_path: &post.0,
-                approval_hash,
-            })
-            .await?;
-        } else {
-            println!(
-                "{}",
-                browser_runner::approval_hash(provider, credential_id, &draft, Path::new("."))?
-            );
-        }
-        return Ok(());
+        return prefill_browser_draft(data, provider, &credential_id, &draft, approved).await;
     }
-    let flags = flags_optional(
-        args,
-        &["--platform", "--credential", "--post"],
-        &["--approval-hash"],
-    )?;
-    let provider = browser_runner::platform(text(flags["--platform"])?)?;
-    let credential_id = text(flags["--credential"])?;
-    let post_path = Path::new(flags["--post"]);
-    let Some(approved) = flags.get("--approval-hash") else {
+
+    if flags.allow_draft || flags.allow_held || flags.values.contains_key("--channel") {
+        return Err(usage().into());
+    }
+    let provider = browser_runner::platform(flags.require("--platform")?)?;
+    let credential_id = flags.require("--credential")?;
+    if has_inline {
+        if flags.values.contains_key("--post") {
+            return Err(usage().into());
+        }
+        let draft = browser_runner::Draft {
+            title: flags.require("--title")?.into(),
+            body: flags.require("--body")?.into(),
+            tags: Vec::new(),
+            images: flags.images,
+        };
+        return prefill_browser_draft(data, provider, credential_id, &draft, approved).await;
+    }
+
+    let post_path = Path::new(flags.values.get("--post").copied().ok_or_else(usage)?);
+    let Some(approval_hash) = approved else {
         let draft = browser_runner::Draft::read(post_path)?;
         let base = post_path
             .parent()
@@ -818,13 +866,79 @@ async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::
         );
         return Ok(());
     };
-
     run_browser(browser_runner::Prefill {
         data_dir: data,
         provider,
         credential_id,
         post_path,
-        approval_hash: text(approved)?,
+        approval_hash,
+    })
+    .await
+}
+
+#[cfg(unix)]
+async fn campaign_browser_credential(
+    business: &BusinessStore,
+    provider: Option<credentials::Provider>,
+    id: Option<&str>,
+) -> Result<(credentials::Provider, String), Box<dyn std::error::Error>> {
+    let store = business
+        .credential_database()
+        .open(credentials::crypto::Keys::from_env()?)
+        .await?;
+    if let Some(id) = id {
+        let credential = store.get(id).await?;
+        return Ok((
+            browser_runner::platform(&credential.provider)?,
+            credential.id,
+        ));
+    }
+    let credentials = store.list().await?;
+    let mut matches = credentials.into_iter().filter(|credential| {
+        credential.kind == "browser_session"
+            && matches!(credential.status.as_str(), "valid" | "expiring")
+            && credential.current_version.is_some()
+            && provider.is_none_or(|provider| credential.provider == provider.as_str())
+    });
+    let credential = matches.next().ok_or(
+        "No active browser session matches. Import a browser session or supply --credential.",
+    )?;
+    if matches.next().is_some() {
+        return Err(if provider.is_some() {
+            "Multiple browser sessions match this channel. Supply --credential."
+        } else {
+            "Multiple browser sessions match. Supply --channel or --credential."
+        }
+        .into());
+    }
+    Ok((
+        browser_runner::platform(&credential.provider)?,
+        credential.id,
+    ))
+}
+
+#[cfg(unix)]
+async fn prefill_browser_draft(
+    data: &Path,
+    provider: credentials::Provider,
+    credential_id: &str,
+    draft: &browser_runner::Draft,
+    approved: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(approval_hash) = approved else {
+        println!(
+            "{}",
+            browser_runner::approval_hash(provider, credential_id, draft, Path::new("."))?
+        );
+        return Ok(());
+    };
+    let post = TempBrowserDraft::write(draft)?;
+    run_browser(browser_runner::Prefill {
+        data_dir: data,
+        provider,
+        credential_id,
+        post_path: &post.0,
+        approval_hash,
     })
     .await
 }
@@ -1052,4 +1166,31 @@ fn print_publish_status(
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_flags_keep_inline_values_and_image_order() {
+        let args = [
+            "--body",
+            "--allow-held",
+            "--image",
+            "second.png",
+            "--image",
+            "first.png",
+            "--allow-draft",
+        ]
+        .map(OsString::from);
+        let flags = BrowserFlags::parse(&args).unwrap();
+        assert_eq!(flags.get("--body").unwrap(), Some("--allow-held"));
+        assert!(!flags.allow_held);
+        assert!(flags.allow_draft);
+        assert_eq!(
+            flags.images,
+            ["second.png", "first.png"].map(|path| std::path::absolute(path).unwrap())
+        );
+    }
 }
