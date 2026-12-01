@@ -171,7 +171,8 @@ Changes to image bytes, alt text, or aspect ratio require renewed approval.
 To make a thread, list the posts in order with the same Bluesky handle. Run
 `kirzner campaign plan campaign.md` to get a post's `request_key`, then put it
 in the next item's `reply_to_request_key` field. A reply waits for Bluesky to
-confirm the root and parent records. The runner checks for existing posts
+confirm the root and parent records against their saved receipts. Each post
+can have one direct reply. The runner checks for existing posts
 before writing and records public success after AppView readback.
 
 The runner exits with status 1 if any result is still unresolved or held. For

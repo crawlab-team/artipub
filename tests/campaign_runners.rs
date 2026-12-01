@@ -51,7 +51,9 @@ const JWT: &str = "mock-secret-jwt";
 const TOKEN: &str = "mock-github-token";
 const COLLECTION: &str = "app.bsky.feed.post";
 const SAVED_KEY: &str = "3222222222222";
-const CID: &str = "bafyreicampaign";
+const CID: &str = "bafyreigy2wqawvymflwthpowixbuwnef7uju2d2iuuvq4x3barxbxc5cde";
+const PARENT_CID: &str = "bafyreicenrqh3fvn2fl7rf3ilm3rgv2l52jscqktf7wanbsijjgeeh4eiu";
+const THIRD_CID: &str = "bafyreihnrj6xsbh7qfxve2dig5vlahu3xjh4bs7eelg2fif4f4zwq7f4mm";
 const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LINK_TEXT: &str = "世界 🌎 (HTTPS://card.test/page), unchanged";
 const PNG_CID: &str = "bafkreibfvxi565votd5cf2kxhwthg2x55mhfdt2wvwsjgfqe6fasx37xsm";
@@ -309,6 +311,7 @@ struct Bsky {
     wrong_session_did: bool,
     record: Option<Value>,
     lookup_error: Option<(u16, &'static str)>,
+    lookup_error_key: Option<String>,
     create_error: Option<(u16, Value)>,
     image_len: Option<usize>,
     image_redirect: bool,
@@ -366,11 +369,17 @@ impl Bsky {
                 assert_eq!(call.auth(), None);
                 assert_eq!(call.param("repo"), DID);
                 assert_eq!(call.param("collection"), COLLECTION);
-                if let Some((status, body)) = self.lookup_error {
+                let key = call.param("rkey");
+                if let Some((status, body)) = self.lookup_error
+                    && self
+                        .lookup_error_key
+                        .as_ref()
+                        .is_none_or(|failed| failed == &key)
+                {
                     return (StatusCode::from_u16(status).unwrap(), body).into_response();
                 }
                 let record = if let Some(thread) = &self.thread {
-                    thread.get(&call.param("rkey"))
+                    thread.get(&key)
                 } else {
                     self.record.as_ref()
                 };
@@ -440,8 +449,8 @@ impl Bsky {
                 assert_eq!(request["collection"], COLLECTION);
                 let key = request["rkey"].as_str().unwrap();
                 let mut ack = receipt(key);
-                if self.thread.is_some() {
-                    ack["cid"] = json!(format!("bafyreithread{key}"));
+                if let Some(thread) = &self.thread {
+                    ack["cid"] = json!([CID, PARENT_CID, THIRD_CID][thread.len()]);
                 }
                 let mut record = ack.clone();
                 record["value"] = request["record"].clone();
@@ -1195,7 +1204,7 @@ fn append_reply(workspace: &Workspace, item: &str, parent: &str, text: &str) {
     workspace.write(&format!("{source}\n## {item}\n\n{text}\n"));
 }
 
-fn thread_plan() -> (Workspace, String, String) {
+fn thread_prefix() -> (Workspace, String, String) {
     let workspace = Workspace::new(&bluesky_plan("hello 🌎"));
     let root = campaign_plan(&workspace.0, FILE).unwrap()["actions"][0]["request_key"]
         .as_str()
@@ -1206,6 +1215,11 @@ fn thread_plan() -> (Workspace, String, String) {
         .as_str()
         .unwrap()
         .to_owned();
+    (workspace, root, parent)
+}
+
+fn thread_plan() -> (Workspace, String, String) {
+    let (workspace, root, parent) = thread_prefix();
     append_reply(&workspace, "d3", &parent, "third post");
     (workspace, root, parent)
 }
@@ -1217,7 +1231,7 @@ fn bluesky_reply_approval_requires_an_earlier_post_for_the_same_handle() {
     let original = review().unwrap();
     let source = workspace.text();
 
-    workspace.write(&source.replace(&parent, &root));
+    workspace.write(&source.replace(&format!("    reply_to_request_key: {parent}\n"), ""));
     let changed = review().unwrap();
     assert_ne!(original["digest"], changed["digest"]);
     assert_ne!(
@@ -1229,6 +1243,151 @@ fn bluesky_reply_approval_requires_an_earlier_post_for_the_same_handle() {
     assert!(review().unwrap_err().contains("same account"));
     workspace.write(&source.replace(&root, &parent));
     assert!(review().unwrap_err().contains("earlier post"));
+}
+
+#[test]
+fn campaign_rejects_combined_dependency_cycles_and_branched_threads() {
+    let (workspace, root, parent) = thread_plan();
+    let source = workspace.text();
+    let digest = campaign_plan(&workspace.0, FILE).unwrap()["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (invalid, expected) in [
+        (
+            source.replacen(
+                "    steps: [publish]\n",
+                "    steps: [publish]\n    after: d3\n",
+                1,
+            ),
+            "dependency cycle",
+        ),
+        (source.replace(&parent, &root), "thread branches"),
+    ] {
+        workspace.write(&invalid);
+        assert!(
+            campaign_plan(&workspace.0, FILE)
+                .unwrap_err()
+                .contains(expected)
+        );
+        assert!(
+            campaign_approve(&workspace.0, FILE, &digest)
+                .unwrap_err()
+                .contains(expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn bluesky_holds_a_reply_when_pds_cannot_confirm_saved_thread_receipts() {
+    for (issue, role) in [
+        ("missing", "root"),
+        ("changed cid", "parent"),
+        ("unverified", "parent"),
+        ("changed uri", "root"),
+    ] {
+        let (workspace, _, parent) = thread_prefix();
+        approve(&workspace);
+        let (mock, state) = bsky_mock(Bsky {
+            public: true,
+            thread: Some(HashMap::new()),
+            ..Bsky::default()
+        })
+        .await;
+        let initial = mock.run(&workspace).await;
+        assert_eq!(initial.len(), 2);
+        assert!(initial.iter().all(|result| result.status == "public"));
+        append_reply(&workspace, "d3", &parent, "third post");
+        approve(&workspace);
+        let key = initial[usize::from(role == "parent")]
+            .native_id
+            .as_deref()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap();
+        let good_records = {
+            let mut state = state.lock().unwrap();
+            let records = state.thread.as_mut().unwrap();
+            let good = records.clone();
+            match issue {
+                "missing" => {
+                    records.remove(key).unwrap();
+                }
+                "changed cid" => records.get_mut(key).unwrap()["cid"] = json!(THIRD_CID),
+                "changed uri" => {
+                    records.get_mut(key).unwrap()["uri"] = json!(receipt(SAVED_KEY)["uri"])
+                }
+                "unverified" => {
+                    state.lookup_error = Some((503, r#"{"error":"UpstreamFailure"}"#));
+                    state.lookup_error_key = Some(key.to_owned());
+                }
+                _ => unreachable!(),
+            }
+            good
+        };
+        let results = mock.run(&workspace).await;
+        assert_eq!(results[2].status, "hold", "{issue}");
+        assert!(
+            results[2].reason.as_deref().unwrap().ends_with(role),
+            "{issue}"
+        );
+        assert_eq!(
+            mock.calls()
+                .iter()
+                .filter(|call| call.path.ends_with(".createRecord"))
+                .count(),
+            2
+        );
+        {
+            let mut state = state.lock().unwrap();
+            state.thread = Some(good_records);
+            state.lookup_error = None;
+        }
+        assert_eq!(mock.run(&workspace).await[2].status, "public", "{issue}");
+    }
+}
+
+#[tokio::test]
+async fn bluesky_never_persists_a_malformed_provider_cid() {
+    const KEY: &str = "5j7nsnpreeqnn";
+    for malformed in [
+        "secret with spaces",
+        "did:plc:unexpected",
+        "bafy",
+        "bafyreigy2wqawvymflwthpowixbuwnef7uju2d2iuuvq4x3barxbxc5cdf",
+    ] {
+        for from_create in [true, false] {
+            let workspace = Workspace::approved(&bluesky_plan("hello 🌎"));
+            let mut preexisting = post("hello 🌎", KEY);
+            let mut ack = receipt(KEY);
+            ack["cid"] = json!(malformed);
+            preexisting["cid"] = json!(malformed);
+            let (mock, state) = bsky_mock(Bsky {
+                record: (!from_create).then_some(preexisting),
+                create_error: from_create.then_some((200, ack)),
+                ..Bsky::default()
+            })
+            .await;
+            let result = mock.run(&workspace).await;
+            assert_eq!(
+                result[0].status,
+                if from_create { "unknown" } else { "blocked" }
+            );
+            assert!(result[0].cid.is_none());
+            assert!(
+                workspace
+                    .records()
+                    .iter()
+                    .all(|record| record.cid.is_none())
+            );
+            assert!(!result[0].reason.as_deref().unwrap().contains(malformed));
+            if from_create {
+                state.lock().unwrap().record = Some(post("hello 🌎", KEY));
+                assert_eq!(mock.run(&workspace).await[0].cid.as_deref(), Some(CID));
+            }
+        }
+    }
 }
 
 #[tokio::test]

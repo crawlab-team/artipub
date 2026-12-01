@@ -42,10 +42,11 @@ impl CampaignResult {
     }
 
     fn public(record: &ActionRecord) -> Self {
+        let cid = record.cid.as_ref().filter(|cid| bluesky::valid_cid(cid));
         Self {
             url: record.url.clone(),
-            native_id: record.cid.as_ref().and(record.native_id.clone()),
-            cid: record.cid.clone(),
+            native_id: cid.and(record.native_id.clone()),
+            cid: cid.cloned(),
             ..Self::new(&record.item, "public", None)
         }
     }
@@ -104,6 +105,17 @@ fn append(store: &mut CampaignStore, mut record: ActionRecord) -> Result<(), Str
     })
 }
 
+fn clear_invalid_bluesky_receipt(record: &mut ActionRecord) {
+    if record
+        .cid
+        .as_deref()
+        .is_some_and(|cid| !bluesky::valid_cid(cid))
+    {
+        record.cid = None;
+        record.native_id = None;
+    }
+}
+
 fn record_public(
     store: &mut CampaignStore,
     mut record: ActionRecord,
@@ -129,6 +141,7 @@ fn record_bluesky(
     let old_reason = record.reason.clone();
     let old_cid = record.cid.clone();
     let old_native_id = record.native_id.clone();
+    clear_invalid_bluesky_receipt(&mut record);
     let (status, label, reason) = match lookup {
         bluesky::Lookup::Public(evidence) => {
             record.native_id = Some(evidence.receipt.uri);
@@ -366,9 +379,10 @@ async fn execute_bluesky(
                     .as_ref()
                     .is_some_and(|reply| !reply.valid_for_did(&intent.did))
                 {
-                    return Ok(blocked(
+                    return Ok(CampaignResult::new(
                         &action.item,
-                        "Bluesky reply receipts are for a different account DID",
+                        "hold",
+                        Some("Bluesky reply receipts do not match the resolved account DID".into()),
                     ));
                 }
                 intent.images = images;
@@ -440,6 +454,19 @@ async fn execute_bluesky(
     } else {
         images_embed
     };
+    if let Some(reply) = &intent.reply {
+        if let Err(reason) = bluesky.verify_reply_refs(&intent, reply).await {
+            let result = CampaignResult::new(&action.item, "hold", Some(reason.clone()));
+            record.status = Some(RecordStatus::Blocked);
+            record.reason = Some(reason);
+            append(store, record)?;
+            return Ok(result);
+        }
+        store.assert_unchanged()?;
+        if let Some(result) = before_dispatch(store, &record.item)? {
+            return stop_reserved(store, &record, result);
+        }
+    }
     match bluesky.create(&intent, &token, embed).await {
         Ok(receipt) => {
             let lookup = bluesky.lookup(&intent, Some(&receipt.cid)).await;
@@ -741,7 +768,11 @@ fn confirmed_post(
     })?;
     Some(StrongRef {
         uri: record.native_id.clone()?,
-        cid: record.cid.clone()?,
+        cid: record
+            .cid
+            .as_ref()
+            .filter(|cid| bluesky::valid_cid(cid))?
+            .clone(),
     })
 }
 
@@ -784,6 +815,7 @@ pub async fn reconcile_absent(
     record.reason =
         Some("Operator verified HTTP 400 RecordNotFound at the saved Bluesky record key".into());
     record.extra.clear();
+    clear_invalid_bluesky_receipt(&mut record);
     append(&mut store, record.clone())?;
     Ok(record)
 }

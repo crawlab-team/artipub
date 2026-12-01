@@ -4,7 +4,10 @@ use super::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 use time::OffsetDateTime;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -264,8 +267,8 @@ pub fn approval_batch(
     c: &Campaign,
 ) -> Result<(Vec<CampaignAction>, String, Option<String>), String> {
     let mut actions: Vec<CampaignAction> = Vec::new();
-    let mut remotes = std::collections::HashSet::new();
-    let mut bluesky_requests = std::collections::HashSet::new();
+    let mut remotes = HashSet::new();
+    let mut bluesky_requests = HashSet::new();
     for i in &c.plan.items {
         if let Some(mut a) = action(i, c)? {
             if a.kind == "github" && !remotes.insert(a.remote_key.clone()) {
@@ -298,6 +301,7 @@ pub fn approval_batch(
             actions.push(a)
         }
     }
+    validate_dependencies(&c.plan.items, &actions)?;
     let rows: Vec<_> = actions
         .iter()
         .map(|a| json!([a.item, a.version, a.after]))
@@ -312,6 +316,57 @@ pub fn approval_batch(
     let expires = c.plan.window_utc.as_ref().map(|w| w[1].clone());
     Ok((actions, digest, expires))
 }
+
+fn validate_dependencies(items: &[PlanItem], actions: &[CampaignAction]) -> Result<(), String> {
+    let indices: HashMap<_, _> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (item.id.as_str(), i))
+        .collect();
+    let requests: HashMap<_, _> = actions
+        .iter()
+        .filter(|action| action.kind == "bluesky")
+        .map(|action| (action.request_key.as_str(), indices[action.item.as_str()]))
+        .collect();
+    let mut dependents = vec![Vec::new(); items.len()];
+    let mut remaining = vec![0; items.len()];
+    let mut ready = Vec::new();
+    let mut reply_parents = HashSet::new();
+    for (item_index, item) in items.iter().enumerate() {
+        if let Some(parent) = item.reply_to_request_key.as_deref()
+            && !reply_parents.insert(parent)
+        {
+            return Err(format!("Bluesky thread branches at reply {}", item.id));
+        }
+        let after = item.after.as_deref().and_then(|after| indices.get(after));
+        let reply = item
+            .reply_to_request_key
+            .as_deref()
+            .and_then(|key| requests.get(key));
+        for &dependency in [after, reply].into_iter().flatten() {
+            dependents[dependency].push(item_index);
+            remaining[item_index] += 1;
+        }
+        if remaining[item_index] == 0 {
+            ready.push(item_index);
+        }
+    }
+    let mut visited = 0;
+    while let Some(index) = ready.pop() {
+        visited += 1;
+        for &dependent in &dependents[index] {
+            remaining[dependent] -= 1;
+            if remaining[dependent] == 0 {
+                ready.push(dependent);
+            }
+        }
+    }
+    if visited != items.len() {
+        return Err("Campaign dependency cycle involving after or reply_to_request_key".into());
+    }
+    Ok(())
+}
+
 pub fn approve_campaign(c: &Campaign, reviewed: &str) -> Result<Approval, String> {
     let (a, d, e) = approval_batch(c)?;
     if a.is_empty() {

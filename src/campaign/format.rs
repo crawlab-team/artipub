@@ -6,7 +6,10 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use super::approval::{bluesky_handle, repo_syntax};
+use super::{
+    approval::{bluesky_handle, repo_syntax},
+    bluesky::valid_cid,
+};
 
 // An omitted field defaults to None. Explicit YAML null is outside the schema.
 fn defined<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -167,6 +170,15 @@ pub struct StrongRef {
     pub cid: String,
 }
 
+impl StrongRef {
+    pub(super) fn record_key(&self, did: &str) -> Option<&str> {
+        let prefix = format!("at://{did}/{}/", BlueskyIntent::COLLECTION);
+        self.uri
+            .strip_prefix(prefix.as_str())
+            .filter(|key| BlueskyIntent::valid_rkey(key) && valid_cid(&self.cid))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlueskyReply {
@@ -176,14 +188,9 @@ pub struct BlueskyReply {
 
 impl BlueskyReply {
     pub(super) fn valid_for_did(&self, did: &str) -> bool {
-        let prefix = format!("at://{did}/{}/", BlueskyIntent::COLLECTION);
-        [&self.root, &self.parent].iter().all(|reference| {
-            !reference.cid.is_empty()
-                && reference
-                    .uri
-                    .strip_prefix(prefix.as_str())
-                    .is_some_and(BlueskyIntent::valid_rkey)
-        })
+        [&self.root, &self.parent]
+            .iter()
+            .all(|reference| reference.record_key(did).is_some())
     }
 }
 

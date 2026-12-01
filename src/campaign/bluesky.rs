@@ -1,8 +1,8 @@
 // Portions ported from ArtiPub, Copyright (c) 2019 Crawlab Team.
 // Licensed under the BSD-3-Clause License; see THIRD_PARTY_NOTICES.md.
 use super::{
-    ApprovedImage, BlueskyIntent, BodyError, ImageIdentity, approval::bluesky_handle, bounded_body,
-    card, provider_client, timestamp,
+    ApprovedImage, BlueskyIntent, BlueskyReply, BodyError, ImageIdentity, approval::bluesky_handle,
+    bounded_body, card, provider_client, timestamp,
 };
 use regex::Regex;
 use reqwest::{Client, ClientBuilder, Proxy, Response, StatusCode, header};
@@ -447,7 +447,11 @@ impl Bluesky {
     }
 
     // Only the repository's explicit XRPC error is absence evidence.
-    async fn repository(&self, intent: &BlueskyIntent) -> Result<Option<RepoRecord>, ApiError> {
+    async fn repository(
+        &self,
+        intent: &BlueskyIntent,
+        rkey: &str,
+    ) -> Result<Option<RepoRecord>, ApiError> {
         let result = self
             .read(self.query(
                 &intent.pds,
@@ -455,7 +459,7 @@ impl Bluesky {
                 &[
                     ("repo", &intent.did),
                     ("collection", intent.collection()),
-                    ("rkey", &intent.rkey),
+                    ("rkey", rkey),
                 ],
             ))
             .await;
@@ -469,11 +473,32 @@ impl Bluesky {
     }
 
     pub(super) async fn verify_absent(&self, intent: &BlueskyIntent) -> Result<(), String> {
-        match self.repository(intent).await {
+        match self.repository(intent, &intent.rkey).await {
             Ok(None) => Ok(()),
             Ok(Some(_)) => Err("Bluesky PDS already has a record at the saved key".into()),
             Err(error) => Err(self.diagnostic(&error, "record lookup")),
         }
+    }
+
+    pub(super) async fn verify_reply_refs(
+        &self,
+        intent: &BlueskyIntent,
+        reply: &BlueskyReply,
+    ) -> Result<(), String> {
+        for (role, reference) in [("root", &reply.root), ("parent", &reply.parent)] {
+            if role == "parent" && reply.parent == reply.root {
+                continue;
+            }
+            let unconfirmed = || format!("Bluesky PDS could not confirm the saved thread {role}");
+            let key = reference.record_key(&intent.did).ok_or_else(unconfirmed)?;
+            match self.repository(intent, key).await {
+                Ok(Some(record))
+                    if record.receipt.uri == reference.uri
+                        && record.receipt.cid == reference.cid => {}
+                _ => return Err(unconfirmed()),
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn lookup(
@@ -481,7 +506,7 @@ impl Bluesky {
         intent: &BlueskyIntent,
         expected_cid: Option<&str>,
     ) -> Lookup {
-        let repo = match self.repository(intent).await {
+        let repo = match self.repository(intent, &intent.rkey).await {
             Ok(None) => return Lookup::Missing,
             Ok(Some(record)) => record,
             Err(ApiError::Json(status)) if status.is_success() => {
@@ -493,8 +518,7 @@ impl Bluesky {
         };
         let uri = at_uri(intent);
         let expected_facets = facets(&intent.text);
-        if repo.receipt.uri != uri
-            || repo.receipt.cid.is_empty()
+        if !valid_receipt(&repo.receipt, intent)
             || expected_cid.is_some_and(|cid| cid != repo.receipt.cid)
             || !matches(&repo.value, intent, &expected_facets)
         {
@@ -680,7 +704,64 @@ fn at_uri(intent: &BlueskyIntent) -> String {
 }
 
 fn valid_receipt(receipt: &Receipt, intent: &BlueskyIntent) -> bool {
-    !receipt.cid.is_empty() && receipt.uri == at_uri(intent)
+    valid_cid(&receipt.cid) && receipt.uri == at_uri(intent)
+}
+
+pub(super) fn valid_cid(cid: &str) -> bool {
+    if cid.starts_with("Qm") {
+        return cid.len() == 46
+            && cid.bytes().all(|b| {
+                matches!(b, b'1'..=b'9' | b'A'..=b'H' | b'J'..=b'N'
+                | b'P'..=b'Z' | b'a'..=b'k' | b'm'..=b'z')
+            });
+    }
+    let Some(encoded) = cid.strip_prefix('b').filter(|cid| cid.len() <= 127) else {
+        return false;
+    };
+    // AT Protocol encodes CIDv1 using unpadded lowercase base32.
+    let mut bytes = Vec::with_capacity(encoded.len() * 5 / 8);
+    let mut buffer = 0u16;
+    let mut bits = 0;
+    for byte in encoded.bytes() {
+        let digit = match byte {
+            b'a'..=b'z' => byte - b'a',
+            b'2'..=b'7' => byte - b'2' + 26,
+            _ => return false,
+        };
+        buffer = (buffer << 5) | u16::from(digit);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((buffer >> bits) as u8);
+        }
+    }
+    if bits >= 5 || buffer & ((1 << bits) - 1) != 0 {
+        return false;
+    }
+    let Some([1, rest @ ..]) = bytes.as_slice() else {
+        return false;
+    };
+    let Some((codec, multihash)) = cid_varint(rest) else {
+        return false;
+    };
+    let Some((_, length_and_digest)) = cid_varint(multihash) else {
+        return false;
+    };
+    codec != 0
+        && cid_varint(length_and_digest).is_some_and(|(length, digest)| {
+            length != 0 && usize::try_from(length).ok() == Some(digest.len())
+        })
+}
+
+fn cid_varint(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let mut value = 0;
+    for (index, byte) in bytes.iter().copied().take(9).enumerate() {
+        value |= u64::from(byte & 0x7f) << (index * 7);
+        if byte < 0x80 {
+            return (index == 0 || byte != 0).then_some((value, &bytes[index + 1..]));
+        }
+    }
+    None
 }
 
 fn record_key(request_key: &str) -> String {
