@@ -1,9 +1,12 @@
 pub mod auth;
+mod browser;
 pub mod crypto;
 pub mod http;
 pub mod providers;
 mod store;
 
+pub use browser::STORAGE_STATE_LIMIT;
+pub(crate) use store::BrowserUse;
 pub use store::{AuditFilter, AuditPage, Credential, Database, ImportResult, Store};
 
 use serde::{Deserialize, Serialize};
@@ -95,6 +98,10 @@ pub enum Provider {
     LinkedIn,
     Vercel,
     X,
+    Juejin,
+    Zhihu,
+    Xiaohongshu,
+    WechatOa,
 }
 
 impl Provider {
@@ -105,6 +112,10 @@ impl Provider {
             Self::LinkedIn => "linkedin",
             Self::Vercel => "vercel",
             Self::X => "x",
+            Self::Juejin => "juejin",
+            Self::Zhihu => "zhihu",
+            Self::Xiaohongshu => "xiaohongshu",
+            Self::WechatOa => "wechat_oa",
         }
     }
 
@@ -113,16 +124,28 @@ impl Provider {
             Self::Bluesky => "app_password",
             Self::GitHub | Self::Vercel => "api_token",
             Self::LinkedIn | Self::X => "oauth_token",
+            Self::Juejin | Self::Zhihu | Self::Xiaohongshu | Self::WechatOa => "browser_session",
         }
     }
 
-    fn parse(value: &str) -> Result<Self> {
+    pub fn is_browser_session(self) -> bool {
+        matches!(
+            self,
+            Self::Juejin | Self::Zhihu | Self::Xiaohongshu | Self::WechatOa
+        )
+    }
+
+    pub(crate) fn parse(value: &str) -> Result<Self> {
         match value {
             "bluesky" => Ok(Self::Bluesky),
             "github" => Ok(Self::GitHub),
             "linkedin" => Ok(Self::LinkedIn),
             "vercel" => Ok(Self::Vercel),
             "x" => Ok(Self::X),
+            "juejin" => Ok(Self::Juejin),
+            "zhihu" => Ok(Self::Zhihu),
+            "xiaohongshu" => Ok(Self::Xiaohongshu),
+            "wechat_oa" => Ok(Self::WechatOa),
             _ => Err(Error::Invalid),
         }
     }
@@ -165,6 +188,7 @@ pub enum TargetAction {
     LinkedInVerify,
     XOAuth,
     XVerify,
+    BrowserPrefill,
 }
 
 impl TargetAction {
@@ -179,6 +203,7 @@ impl TargetAction {
             Self::LinkedInVerify => "linkedin.verify",
             Self::XOAuth => "x.oauth",
             Self::XVerify => "x.verify",
+            Self::BrowserPrefill => "browser.prefill",
         }
     }
 }
@@ -262,12 +287,18 @@ pub enum Payload {
         user_id: String,
         username: String,
     },
+    BrowserSession {
+        site: String,
+        account_id: String,
+        storage_state_json: String,
+        captured_at: String,
+    },
 }
 
 impl std::fmt::Debug for Payload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Payload")
-            .field("provider", &self.provider())
+            .field("provider", &self.provider().ok())
             .finish_non_exhaustive()
     }
 }
@@ -275,6 +306,9 @@ impl std::fmt::Debug for Payload {
 impl Drop for Payload {
     fn drop(&mut self) {
         match self {
+            Self::BrowserSession {
+                storage_state_json, ..
+            } => storage_state_json.zeroize(),
             Self::Bluesky { password, .. } => password.zeroize(),
             Self::GitHub { token } | Self::Vercel { token, .. } => token.zeroize(),
             Self::LinkedInApp { client_secret, .. } | Self::XApp { client_secret, .. } => {
@@ -388,14 +422,15 @@ fn present_string<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 impl Payload {
-    pub fn provider(&self) -> Provider {
-        match self {
+    pub fn provider(&self) -> Result<Provider> {
+        Ok(match self {
             Self::Bluesky { .. } => Provider::Bluesky,
             Self::GitHub { .. } => Provider::GitHub,
             Self::Vercel { .. } => Provider::Vercel,
             Self::LinkedInApp { .. } | Self::LinkedInMember { .. } => Provider::LinkedIn,
             Self::XApp { .. } | Self::XMember { .. } => Provider::X,
-        }
+            Self::BrowserSession { site, .. } => browser::session_provider(site)?,
+        })
     }
 
     pub fn parse(provider: Provider, bytes: &[u8]) -> Result<Self> {
@@ -450,7 +485,20 @@ impl Payload {
                     username: input.username,
                 },
             },
+            Provider::Juejin | Provider::Zhihu | Provider::Xiaohongshu | Provider::WechatOa => {
+                let input: browser::SessionPayload<String> =
+                    serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+                Self::BrowserSession {
+                    site: input.site,
+                    account_id: input.account_id,
+                    storage_state_json: input.storage_state_json,
+                    captured_at: input.captured_at,
+                }
+            }
         };
+        if payload.provider()? != provider {
+            return Err(Error::Invalid);
+        }
         payload.validate()?;
         Ok(payload)
     }
@@ -516,6 +564,14 @@ impl Payload {
                     && crate::x::valid_id(user_id)
                     && crate::x::valid_username(username)
             }
+            Self::BrowserSession {
+                site,
+                account_id,
+                storage_state_json,
+                captured_at,
+            } => {
+                browser::validate_session(site, account_id, storage_state_json, captured_at).is_ok()
+            }
         };
         valid.then_some(()).ok_or(Error::Invalid)
     }
@@ -580,12 +636,23 @@ impl Payload {
                 user_id,
                 username,
             }),
+            Self::BrowserSession {
+                site,
+                account_id,
+                storage_state_json,
+                captured_at,
+            } => serde_json::to_vec(&browser::SessionPayload {
+                account_id,
+                captured_at,
+                site,
+                storage_state_json,
+            }),
         };
         bytes.map(Zeroizing::new).map_err(|_| Error::Invalid)
     }
 
-    fn secret(&self) -> &str {
-        match self {
+    fn secret(&self) -> Option<&str> {
+        Some(match self {
             Self::Bluesky { password, .. } => password,
             Self::GitHub { token } | Self::Vercel { token, .. } => token,
             Self::LinkedInApp { client_secret, .. } => client_secret,
@@ -593,7 +660,8 @@ impl Payload {
                 access_token
             }
             Self::XApp { client_secret, .. } => client_secret,
-        }
+            Self::BrowserSession { .. } => return None,
+        })
     }
 }
 

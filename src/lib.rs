@@ -1,8 +1,10 @@
+pub mod browser_runner;
 pub mod campaign;
 pub mod campaigns_track;
 pub mod credentials;
 pub mod handoffs;
 pub mod http;
+mod image;
 pub mod linkedin;
 pub mod marketing;
 pub mod model;

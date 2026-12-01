@@ -7,9 +7,8 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
-const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
 const SEGMENT_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -366,39 +365,8 @@ fn inspect_image(image: &Image) -> Result<ApprovedImage<'_>, Error> {
     {
         return Err(Error::Invalid);
     }
-    if !std::fs::metadata(&image.path)
-        .map_err(|_| Error::Invalid)?
-        .is_file()
-    {
-        return Err(Error::Invalid);
-    }
-    let mut bytes = Vec::new();
-    File::open(&image.path)
-        .map_err(|_| Error::Invalid)?
-        .take((IMAGE_LIMIT + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Error::Invalid)?;
-    let mime = match bytes.as_slice() {
-        _ if bytes.len() > IMAGE_LIMIT => return Err(Error::Invalid),
-        bytes if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
-        bytes if bytes.starts_with(b"\xff\xd8\xff") => "image/jpeg",
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] if bytes.len() >= 16 => "image/webp",
-        _ => return Err(Error::Invalid),
-    };
+    let crate::image::Image { bytes, mime } =
+        crate::image::read(&image.path).ok_or(Error::Invalid)?;
     Ok(ApprovedImage {
         bytes,
         mime,

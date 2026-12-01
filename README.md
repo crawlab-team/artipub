@@ -136,6 +136,39 @@ and review the rendered post before publishing. Then record the published URL
 using the package digest and the same experiment version. In the experiment's
 Results view, review the recorded action against the original success criteria
 and add the observed outcome; Kirzner keeps that evidence with the experiment.
+## Supervised browser pre-fill
+
+On a Unix desktop with Node, installed frontend dependencies, and visible Chromium,
+run these commands from a trusted Kirzner checkout. The operator supplies a
+Playwright `storageState` export through piped stdin or `--file`. Remove any
+plaintext export after confirming import. Reimporting the same provider and
+account rotates the credential in place. Use the existing
+`KIRZNER_MASTER_KEY` setup and the same `KIRZNER_DATA_DIR` for both commands.
+
+```sh
+kirzner credentials import-browser-session --provider juejin --account my-account \
+  --file /path/to/private/storage-state.json
+kirzner browser prefill --platform juejin --credential <id> --post draft.json
+kirzner browser prefill --platform juejin --credential <id> --post draft.json \
+  --approval-hash <sha256>
+```
+
+Draft JSON has `title`, `body` (or `caption`), optional `tags` as strings, and
+optional `images` as PNG, JPEG, or WebP paths relative to the JSON file.
+The first pre-fill command prints a hash for review. The approved run checks
+the hash against the selected credential, platform, fields and image bytes,
+then checks `agent-workbench ops thermal gate` before opening Chromium. Set
+`CHROMIUM_PATH` if using a system Chromium executable.
+
+The receipt is printed while the browser is open. On `needs_human_verification`,
+handle the prompt in the browser. On `needs_owner_input`, inspect any filled
+fields and finish unsupported editor steps manually. On
+`ready_for_owner_confirm`, review the draft and use the editor's final action
+yourself. WeChat OA supports draft save. Close the window to let Kirzner finish
+the run and release its lock. Supported platforms are 掘金 (`juejin`), 知乎
+(`zhihu`), 小红书 (`xiaohongshu`), and WeChat OA (`wechat_oa`). Use the
+manual handoff for V2EX.
+
 ## Approved campaigns
 
 Campaigns use a standalone Markdown file. Run these commands from its directory.

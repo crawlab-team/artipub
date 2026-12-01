@@ -82,6 +82,17 @@ publish approved Bluesky posts and GitHub releases. It reserves each write in
 the campaign ledger and verifies public readback before recording success.
 External executors still own scheduling and credentials.
 
+The optional browser pre-fill CLI runs beside this manual workflow. Browser
+session credentials use the existing AES-256-GCM envelope store. The runner
+checks the approval hash, acquires a data-directory lock and checks the host's
+thermal gate before unsealing. Chromium receives a private temporary
+storage-state file, preferably in the user runtime directory or tmpfs. The
+runner overwrites and removes the file when the child reports its status or
+exits, and retains the lock while the owner reviews the visible editor.
+The audit log records the start and outcome of each attempt. The runner
+leaves publishing, verification prompts, and unsupported editor steps to the
+owner.
+
 ## Founder workspace and return protocol
 
 The aggregate and command boundary serve the founder workspace. Product,

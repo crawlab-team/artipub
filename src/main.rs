@@ -1,5 +1,5 @@
 use kirzner::{
-    AppState, BusinessStore, campaign, credentials, linkedin,
+    AppState, BusinessStore, browser_runner, campaign, credentials, linkedin,
     model::{Command, DraftEvidenceKind, OverwriteCheck},
     monitoring::{Collector, Platforms},
     publish, router_with_allowed_origins, x,
@@ -44,6 +44,10 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     kirzner publish linkedin --credential <id> --post <post.json> \
     [--approval-hash <sha256>] [--api-version <YYYYMM>]\n  \
     kirzner credentials import-x-app [--file <secret-file>]\n  \
+    kirzner credentials import-browser-session --provider <juejin|zhihu|xiaohongshu|wechat_oa> \
+    --account <id> [--file <storage-state.json>]\n  \
+    kirzner browser prefill --platform <juejin|zhihu|xiaohongshu|wechat_oa> \
+    --credential <id> --post <draft.json> [--approval-hash <sha256>]\n  \
     kirzner publish x --credential <id> --post <publication.json> [--approval-hash <sha256>]\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
@@ -419,6 +423,14 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string(&collected)?);
         return Ok(ExitCode::SUCCESS);
     }
+    #[cfg(unix)]
+    if let [group, verb, rest @ ..] = args.as_slice()
+        && group == "browser"
+        && verb == "prefill"
+    {
+        browser_cli(&data, rest).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let [group, rest @ ..] = args.as_slice()
         && group == "credentials"
     {
@@ -627,6 +639,41 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
         providers::LiveVerifier,
     };
     match args {
+        [verb, args @ ..] if verb == "import-browser-session" => {
+            let flags = flags_optional(args, &["--provider", "--account"], &["--file"])?;
+            let provider = browser_runner::platform(text(flags["--provider"])?)?;
+            let account = text(flags["--account"])?;
+            let mut bytes = zeroize::Zeroizing::new(Vec::new());
+            let limit = credentials::STORAGE_STATE_LIMIT as u64 + 1;
+            if let Some(path) = flags.get("--file") {
+                std::fs::File::open(path)
+                    .and_then(|file| file.take(limit).read_to_end(&mut bytes))
+                    .map_err(|_| credentials::Error::Invalid)?;
+            } else {
+                let stdin = io::stdin();
+                if stdin.is_terminal() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Supply Playwright storageState via piped stdin or --file",
+                    )
+                    .into());
+                }
+                stdin
+                    .lock()
+                    .take(limit)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| credentials::Error::Invalid)?;
+            }
+            let database = open_business_store(data).await?.credential_database();
+            let store = database.open(Keys::from_env()?).await?;
+            let credential = store
+                .import_browser_session(&Actor::system(), provider, account, &bytes)
+                .await?;
+            if flags.contains_key("--file") {
+                eprintln!("Remove the plaintext storageState source after verifying the import.");
+            }
+            println!("{}", serde_json::to_string_pretty(&credential)?);
+        }
         [verb, args @ ..] if verb == "import-linkedin-app" || verb == "import-x-app" => {
             let flags = flags_optional(args, &[], &["--file"])?;
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
@@ -696,6 +743,53 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
         }
         _ => return Err(usage().into()),
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    use io::Write;
+
+    let flags = flags_optional(
+        args,
+        &["--platform", "--credential", "--post"],
+        &["--approval-hash"],
+    )?;
+    let provider = browser_runner::platform(text(flags["--platform"])?)?;
+    let credential_id = text(flags["--credential"])?;
+    let post_path = Path::new(flags["--post"]);
+    let Some(approved) = flags.get("--approval-hash") else {
+        let draft = browser_runner::Draft::read(post_path)?;
+        let base = post_path
+            .parent()
+            .ok_or(browser_runner::Error::InvalidDraft)?;
+        println!(
+            "{}",
+            browser_runner::approval_hash(provider, credential_id, &draft, base)?
+        );
+        return Ok(());
+    };
+
+    let store = open_business_store(data)
+        .await?
+        .credential_database()
+        .open(credentials::crypto::Keys::from_env()?)
+        .await?;
+    let request = browser_runner::Prefill {
+        data_dir: data,
+        provider,
+        credential_id,
+        post_path,
+        approval_hash: text(approved)?,
+    };
+    browser_runner::Runner::default()
+        .run(&store, &credentials::Actor::system(), request, |receipt| {
+            let mut out = io::stdout().lock();
+            serde_json::to_writer(&mut out, receipt)?;
+            writeln!(out)?;
+            out.flush()
+        })
+        .await?;
     Ok(())
 }
 
