@@ -738,7 +738,7 @@ pub(super) fn valid_cid(cid: &str) -> bool {
     if bits >= 5 || buffer & ((1 << bits) - 1) != 0 {
         return false;
     }
-    let Some([1, rest @ ..]) = bytes.as_slice() else {
+    let [1, rest @ ..] = bytes.as_slice() else {
         return false;
     };
     let Some((codec, multihash)) = cid_varint(rest) else {
