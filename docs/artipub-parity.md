@@ -1,12 +1,31 @@
-Current status: UI 6/6 live at 39fde05b (CI run 46376357014), backend 22/22 (31 dropped on purpose). UI redesign mockups are in progress. Owner screenshot acceptance and `legacy/artipub` retirement remain pending.
+Verified source baseline: `origin/main` at `64d6d3f` (2026-12-01). The
+historical live deployment evidence below is from `39fde05b`; it does not
+verify the current baseline or the newer external publishing flows. The
+standalone `tikazyq/artipub` repository has a continuation pointer and awaits
+the owner's Archive click. Per owner decision, `legacy/artipub`,
+`extensions`, `artipub-legacy-final`, legacy npm packages, and Docker Hub images
+remain untouched.
 
 # ArtiPub parity checklist
 
-Audit baseline (2026-11-30): Kirzner `origin/main` at `4819357`, ArtiPub
+Audit baseline (2026-12-01): Kirzner `origin/main` at `64d6d3f`, ArtiPub
 `origin/legacy/artipub` at `c67d6006`, and the distinct TypeScript campaign
 predecessor `origin/next` at `7403fef`. Source paths in the tables are relative
 to the named branch. UI PR 1 ([#227]) added the article APIs. UI PR 2 ([#229])
-adds the shell, library, and editor. Dates are delivery targets.
+adds the shell, library, and editor. The baseline also includes:
+
+- [#245] Bluesky images and reply threads.
+- [#246] Magpie UI redesign and standalone monitoring.
+- [#247] LinkedIn personal publishing and encrypted OAuth.
+- [#248] Campaign handoff packs and tracking.
+- [#249] X Pay-Per-Use API and owned metrics.
+- [#251] Campaign-track import `--upsert`.
+- [#252] Encrypted `browser_session` store and thermal-gated browser pre-fill runner.
+
+These merges establish implementation, not live external validation. LinkedIn
+publishing awaits LinkedIn API product approval; X publishing awaits owner
+console credentials; a live creator-editor browser pre-fill run awaits
+`playwright-core` runtime setup. Dates are delivery targets.
 
 Each row counts once. Active items are the `done` and `planned` rows. A
 `done` row means the named capability landed or the named operational baseline
@@ -23,10 +42,9 @@ The screenshots below record the live deployment and synthetic populated CI walk
    `legacy/artipub` screen or workflow, with screenshots of Kirzner on the live
    tailnet deployment. Include both editor modes and use the Classic task and
    publish dialogs as the comparison for their dashboard replacements.
-3. Once active parity reaches 100% and the screenshots are verified, retire
-   `legacy/artipub`. Preserve the immutable tag `artipub-legacy-final` and
-   update the branch README to point directly to Kirzner `main` as the sole
-   maintained product.
+3. Preserve historical source and artifacts according to the owner's
+   2026-12-01 decision. Do not retire, edit, or delete `legacy/artipub` as part
+   of parity work.
 
 ## 1. UI screens and shell
 
@@ -136,7 +154,7 @@ behavior. See [validation](validation.md).
 | DATA-04 | SQLite `articles` table for browser-authored articles | Classic `backend/src/models/article.ts`. | done | [#227]. Persistent browser-authored article CRUD distinct from imported Markdown artifacts. |
 | DATA-05 | Classic MongoDB/Express, Nginx/Compose and extension cookie store, plus the separate v2 Next.js runtime | `backend/src/models/`, `backend/src/server.ts`, `nginx/`, `docker-compose.yaml`, `extensions/`, `next.config.ts`. | dropped | Kirzner keeps one Rust crate with embedded SQLite and one frontend. The operator owns browser session state. |
 
-## Live verification screenshots (39fde05b)
+## Historical live verification screenshots (39fde05b)
 
 - [Live articles view](verification/live-hp-code-2-articles-39fde05b.png): captured directly from the live tailnet deployment at `hp-code-2:4317`, using an empty SQLite database; 0 console errors.
 - Synthetic populated article-to-draft walkthrough screenshots from exact deployed commit `39fde05b` ([CI run 46376357014](https://github.com/onsager-ai/kirzner/actions/runs/46376357014)):
@@ -145,18 +163,23 @@ behavior. See [validation](validation.md).
   - [Platforms, 1280px light](verification/ci-39fde05b-platforms-1280-light.png)
   - [Editor, 1280px dark](verification/ci-39fde05b-editor-1280-dark.png)
 
-The two historical screenshot URLs embedded in `origin/legacy/artipub:README.md` (`8708b705-...` and `f50d7f25-...`) returned HTTP 404 after repository transfer. Therefore, no archived screenshot comparison is claimed. Parity was checked directly against `origin/legacy/artipub` at `c67d6006`, including `src/components/article-editor.tsx`, `publishing-dashboard.tsx`, `layout/*`, `frontend/src/pages/ArticleList`, and `PlatformList`. Owner acceptance of the screenshots remains pending.
+The two historical screenshot URLs embedded in `origin/legacy/artipub:README.md` (`8708b705-...` and `f50d7f25-...`) returned HTTP 404 after repository transfer. Therefore, no archived screenshot comparison is claimed. Parity was checked directly against `origin/legacy/artipub` at `c67d6006`, including `src/components/article-editor.tsx`, `publishing-dashboard.tsx`, `layout/*`, `frontend/src/pages/ArticleList`, and `PlatformList`. Owner acceptance of the screenshots remains pending. These screenshots and deployment checks are historical evidence for `39fde05b`, not verification of `64d6d3f` or later external flows.
 
-## Retire `legacy/artipub` after parity
+## ArtiPub lineage and archive status
 
-1. Verify the checklist shows 100% active parity and retain the side-by-side
-   live tailnet screenshots for every active UI screen and workflow.
-2. Update the `legacy/artipub` branch README to point directly to
-   [Kirzner `main`](https://github.com/onsager-ai/kirzner/tree/main).
-   Preserve the existing immutable [`artipub-legacy-final` tag][legacy-tag],
-   which resolves to `c67d6006`.
-3. Mark `legacy/artipub` retired and archived. Direct product development,
-   distribution and user documentation to Kirzner.
+`crawlab-team/artipub` was transferred and renamed to
+[`onsager-ai/kirzner`](https://github.com/onsager-ai/kirzner); the former URL
+redirects there (HTTP 301). There is no separate primary ArtiPub repository to
+archive. The standalone [`tikazyq/artipub`](https://github.com/tikazyq/artipub)
+repository received continuation pointer commit
+`361d2f97486b29fd4fc89cbfceb36bb3c53b514a` on `master`:
+“This project continues as Kirzner: https://github.com/onsager-ai/kirzner”.
+It awaits the owner's Archive click.
+
+Per owner decision `3cbc4675:933`, leave `legacy/artipub`, `extensions`, the
+[`artipub-legacy-final` tag][legacy-tag], legacy npm packages (`artipub`,
+`artipub-backend`, `artipub-frontend`), and Docker Hub images untouched. Do not
+recommend retiring, editing, or deleting `legacy/artipub`.
 
 [#219]: https://github.com/onsager-ai/kirzner/pull/219
 [#220]: https://github.com/onsager-ai/kirzner/pull/220
@@ -167,4 +190,11 @@ The two historical screenshot URLs embedded in `origin/legacy/artipub:README.md`
 [#225]: https://github.com/onsager-ai/kirzner/pull/225
 [#227]: https://github.com/onsager-ai/kirzner/pull/227
 [#229]: https://github.com/onsager-ai/kirzner/pull/229
+[#245]: https://github.com/onsager-ai/kirzner/pull/245
+[#246]: https://github.com/onsager-ai/kirzner/pull/246
+[#247]: https://github.com/onsager-ai/kirzner/pull/247
+[#248]: https://github.com/onsager-ai/kirzner/pull/248
+[#249]: https://github.com/onsager-ai/kirzner/pull/249
+[#251]: https://github.com/onsager-ai/kirzner/pull/251
+[#252]: https://github.com/onsager-ai/kirzner/pull/252
 [legacy-tag]: https://github.com/onsager-ai/kirzner/tree/artipub-legacy-final
