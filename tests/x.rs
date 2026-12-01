@@ -106,8 +106,15 @@ struct Mock {
     redirect_media: AtomicBool,
     browser_requests: AtomicUsize,
     foreign_post: AtomicBool,
-    legacy_metrics: AtomicBool,
+    metric_spellings: Mutex<MetricSpellings>,
     lookup_failure: Mutex<Option<LookupFailure>>,
+}
+
+#[derive(Clone, Copy)]
+enum MetricSpellings {
+    Current,
+    Legacy,
+    Both,
 }
 
 #[derive(Clone, Copy)]
@@ -155,7 +162,7 @@ impl Fixture {
             redirect_media: AtomicBool::default(),
             browser_requests: AtomicUsize::default(),
             foreign_post: AtomicBool::default(),
-            legacy_metrics: AtomicBool::default(),
+            metric_spellings: Mutex::new(MetricSpellings::Current),
             lookup_failure: Mutex::default(),
         });
         tokio::spawn(
@@ -433,10 +440,12 @@ async fn upstream(State(state): State<Arc<Mock>>, request: Request) -> Response 
             if !query.is_empty() {
                 assert_eq!(query["user.fields"], "public_metrics");
             }
-            let metrics = if state.legacy_metrics.load(Ordering::SeqCst) {
-                json!({"followers_count": 27, "tweet_count": 4})
-            } else {
-                json!({"followers_count": 27, "post_count": 3})
+            let metrics = match *state.metric_spellings.lock().unwrap() {
+                MetricSpellings::Current => json!({"followers_count": 27, "post_count": 3}),
+                MetricSpellings::Legacy => json!({"followers_count": 27, "tweet_count": 4}),
+                MetricSpellings::Both => {
+                    json!({"followers_count": 27, "post_count": 6, "tweet_count": 4})
+                }
             };
             axum::Json(
                 json!({"data": {"id": *state.profile_id.lock().unwrap(), "name": APP_SECRET,
@@ -507,10 +516,13 @@ async fn upstream(State(state): State<Arc<Mock>>, request: Request) -> Response 
             };
             let mut metrics = json!({"impression_count": 100, "like_count": 17,
                 "reply_count": 3, "quote_count": 2});
-            if state.legacy_metrics.load(Ordering::SeqCst) {
-                metrics["retweet_count"] = json!(5);
-            } else {
-                metrics["repost_count"] = json!(4);
+            match *state.metric_spellings.lock().unwrap() {
+                MetricSpellings::Current => metrics["repost_count"] = json!(4),
+                MetricSpellings::Legacy => metrics["retweet_count"] = json!(5),
+                MetricSpellings::Both => {
+                    metrics["repost_count"] = json!(7);
+                    metrics["retweet_count"] = json!(5);
+                }
             }
             let mut data: Vec<_> = query["ids"]
                 .split(',')
@@ -840,16 +852,21 @@ async fn approved_threads_upload_exact_bytes_and_collect_owned_metrics_without_t
         assert_eq!(post["quotes"], 2);
         assert_eq!(post["text_excerpt"], Value::Null);
     }
-    f.mock.legacy_metrics.store(true, Ordering::SeqCst);
-    let legacy = collector
-        .collect(&f.business, &f.store, Platforms::X, at, &[])
-        .await
-        .unwrap();
-    assert_eq!((legacy.accounts, legacy.posts), (1, 3));
-    let summary = f.summary().await;
-    assert_eq!(summary["accounts"][0]["posts_count"], 4);
-    for post in summary["posts"].as_array().unwrap() {
-        assert_eq!(post["reposts"], 5);
+    for (spellings, posts_count, reposts) in [
+        (MetricSpellings::Legacy, 4, 5),
+        (MetricSpellings::Both, 6, 7),
+    ] {
+        *f.mock.metric_spellings.lock().unwrap() = spellings;
+        let collected = collector
+            .collect(&f.business, &f.store, Platforms::X, at, &[])
+            .await
+            .unwrap();
+        assert_eq!((collected.accounts, collected.posts), (1, 3));
+        let summary = f.summary().await;
+        assert_eq!(summary["accounts"][0]["posts_count"], posts_count);
+        for post in summary["posts"].as_array().unwrap() {
+            assert_eq!(post["reposts"], reposts);
+        }
     }
 
     f.mock.foreign_post.store(true, Ordering::SeqCst);

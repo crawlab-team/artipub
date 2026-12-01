@@ -8,7 +8,7 @@ use crate::{
     credentials::{self, Credential, Error, Payload, Provider, providers::check_status},
     publish,
     storage::LOCAL_WORKSPACE_ID,
-    x::X,
+    x::{PostMetrics, UserMetrics, X},
 };
 use reqwest::{Client, Proxy, RequestBuilder};
 use serde::{Serialize, de::DeserializeOwned};
@@ -273,7 +273,7 @@ async fn collect_x(
                     posts_count: user
                         .public_metrics
                         .as_ref()
-                        .and_then(|m| count(m.tweet_count)),
+                        .and_then(UserMetrics::post_count),
                     snapshot_date: snapshot_date.clone(),
                     collected_at: total.collected_at.clone(),
                 };
@@ -302,7 +302,7 @@ async fn collect_x(
                                 collected_at: total.collected_at.clone(),
                                 views: metrics.and_then(|m| count(m.impression_count)),
                                 likes: metrics.and_then(|m| count(m.like_count)),
-                                reposts: metrics.and_then(|m| count(m.retweet_count)),
+                                reposts: metrics.and_then(PostMetrics::repost_count),
                                 replies: metrics.and_then(|m| count(m.reply_count)),
                                 quotes: metrics.and_then(|m| count(m.quote_count)),
                                 unreplied_comments_count: None,

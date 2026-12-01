@@ -59,8 +59,14 @@ pub(crate) struct User {
 #[derive(Deserialize)]
 pub(crate) struct UserMetrics {
     pub followers_count: Option<i64>,
-    #[serde(alias = "post_count")]
-    pub tweet_count: Option<i64>,
+    post_count: Option<u64>,
+    tweet_count: Option<u64>,
+}
+
+impl UserMetrics {
+    pub(crate) fn post_count(&self) -> Option<i64> {
+        i64::try_from(self.post_count.or(self.tweet_count)?).ok()
+    }
 }
 
 #[derive(Deserialize)]
@@ -74,10 +80,16 @@ pub(crate) struct OwnedPost {
 pub(crate) struct PostMetrics {
     pub impression_count: Option<i64>,
     pub like_count: Option<i64>,
-    #[serde(alias = "repost_count")]
-    pub retweet_count: Option<i64>,
+    repost_count: Option<u64>,
+    retweet_count: Option<u64>,
     pub reply_count: Option<i64>,
     pub quote_count: Option<i64>,
+}
+
+impl PostMetrics {
+    pub(crate) fn repost_count(&self) -> Option<i64> {
+        i64::try_from(self.repost_count.or(self.retweet_count)?).ok()
+    }
 }
 
 impl X {
