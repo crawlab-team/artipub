@@ -551,6 +551,60 @@ async function verifyOwnerJourney(browser) {
         assert.equal(await ownerInput.count(), 0)
       }
 
+      // Hold a successful verification after reading its body so it can finish even after abort.
+      const heldVerification = await page.evaluateHandle(() => {
+        let started, release, finished, signal
+        const waiting = new Promise(resolve => { started = resolve })
+        const held = new Promise(resolve => { release = resolve })
+        const returned = new Promise(resolve => { finished = resolve })
+        const original = window.fetch
+        window.fetch = async (input, options) => {
+          if (input !== '/api/credentials') return original.call(window, input, options)
+          window.fetch = original
+          signal = options.signal
+          const response = await original.call(window, input, options)
+          const read = response.json.bind(response)
+          response.json = async () => {
+            const data = await read()
+            started()
+            await held
+            finished()
+            return data
+          }
+          return response
+        }
+        return {
+          waiting,
+          async finish() {
+            release()
+            await returned
+            await new Promise(resolve => setTimeout(resolve, 0))
+            return signal.aborted
+          },
+        }
+      })
+      await ownerInput.fill(token)
+      await unlockButton.click()
+      await heldVerification.evaluate(state => state.waiting)
+      await credentialsLink.click()
+      await main.getByRole('heading', { name: 'Credentials', exact: true, level: 1 }).waitFor()
+      await unlock.getByRole('status').filter({ hasText: 'Verifying owner token…' }).waitFor()
+      await unlockOwner()
+      await status.waitFor()
+      await lockButton.click()
+      await unlock.waitFor()
+      assert.equal(await heldVerification.evaluate(state => state.finish()), true, 'The first verification was aborted')
+      await heldVerification.dispose()
+      assert.equal(await unlock.isVisible(), true)
+      assert.equal(await status.count(), 0)
+      assert.equal(await main.getByRole('article').count(), 0)
+      assert.equal(await lockButton.count(), 0)
+      await monitoringLink.click()
+      await main.getByRole('heading', { name: 'Monitoring', exact: true, level: 1 }).waitFor()
+      await unlock.waitFor()
+      assert.equal(await main.locator('.kpis').count(), 0)
+      assert.equal(monitoringReads, 0)
+
       await unlockOwner()
       await main.getByText('No daily snapshots in this range.', { exact: true }).waitFor()
       assert.equal(await chart.count(), 0)
