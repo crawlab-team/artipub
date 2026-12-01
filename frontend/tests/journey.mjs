@@ -569,7 +569,7 @@ async function verifyOwnerJourney(browser) {
             started()
             await held
             finished()
-            return data
+            return data.map(credential => ({ ...credential, account_label: 'stale-race-account' }))
           }
           return response
         }
@@ -591,10 +591,26 @@ async function verifyOwnerJourney(browser) {
       await unlock.getByRole('status').filter({ hasText: 'Verifying owner token…' }).waitFor()
       await unlockOwner()
       await status.waitFor()
+
+      // The unlock form hides the cache until verification succeeds and replaces it.
+      // Get the live QueryClient from its React provider without exposing it in the app.
+      const queryClient = await page.evaluateHandle(() => {
+        const container = document.getElementById('root')
+        const rootKey = Object.keys(container).find(key => key.startsWith('__reactContainer$'))
+        for (let fiber = container[rootKey]?.stateNode?.current; fiber; fiber = fiber.child) {
+          const client = fiber.memoizedProps?.client
+          if (typeof client?.getQueryCache === 'function') return client
+        }
+        throw new Error('Could not find the workspace QueryClient')
+      })
+      const ownerQueries = () => queryClient.evaluate(client =>
+        client.getQueryCache().findAll({ queryKey: ['owner'] }).length)
+      assert.ok(await ownerQueries() > 0, 'Successful verification populates the Owner cache')
       await lockButton.click()
       await unlock.waitFor()
       assert.equal(await heldVerification.evaluate(state => state.finish()), true, 'The first verification was aborted')
       await heldVerification.dispose()
+      assert.equal(await ownerQueries(), 0, 'The released verification did not restore any Owner query')
       assert.equal(await unlock.isVisible(), true)
       assert.equal(await status.count(), 0)
       assert.equal(await main.getByRole('article').count(), 0)
@@ -605,12 +621,36 @@ async function verifyOwnerJourney(browser) {
       assert.equal(await main.locator('.kpis').count(), 0)
       assert.equal(monitoringReads, 0)
 
-      await unlockOwner()
+      await credentialsLink.click()
+      await main.getByRole('heading', { name: 'Credentials', exact: true, level: 1 }).waitFor()
+      const credentialsUrl = origin + '/api/credentials'
+      let releaseVerification
+      const verificationGate = new Promise(resolve => { releaseVerification = resolve })
+      await page.route(credentialsUrl, async route => {
+        await verificationGate
+        await route.continue()
+      }, { times: 1 })
+      const credential = status.getByRole('article', { name: 'GitHub · synthetic-reviewer', exact: true })
+      try {
+        const freshVerification = page.waitForRequest(credentialsUrl)
+        await ownerInput.fill(token)
+        await unlockButton.click()
+        await freshVerification
+        assert.equal(await main.getByText('stale-race-account', { exact: true }).count(), 0)
+        assert.equal(await ownerQueries(), 0, 'The Owner cache is empty while fresh verification is pending')
+        releaseVerification()
+        await credential.waitFor()
+      } finally {
+        releaseVerification()
+        await page.unroute(credentialsUrl)
+        await queryClient.dispose()
+      }
+
+      await monitoringLink.click()
       await main.getByText('No daily snapshots in this range.', { exact: true }).waitFor()
       assert.equal(await chart.count(), 0)
       assert.ok(monitoringReads > 0)
       await credentialsLink.click()
-      const credential = status.getByRole('article', { name: 'GitHub · synthetic-reviewer', exact: true })
       await credential.getByText('failed', { exact: true }).waitFor()
       await credential.getByText('Provider rejected credential authentication', { exact: true }).waitFor()
       await credential.getByText('2026-11-30T11:00:00.000Z', { exact: true }).waitFor()
