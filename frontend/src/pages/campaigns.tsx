@@ -18,6 +18,12 @@ const statuses = { approved: 'Ready', draft: 'Draft', failed: 'Failed', posted: 
 const tones = { approved: undefined, draft: undefined, failed: 'error', posted: 'good' }
 const browserChannels = new Set<CampaignChannel>(['zhihu', 'juejin', 'xiaohongshu', 'wechat_oa'])
 
+function quoteShellValue(value: string) {
+  return value === '' || /[^A-Za-z0-9_.-]/.test(value)
+    ? `'${value.replaceAll("'", "'\"'\"'")}'`
+    : value
+}
+
 export function CampaignsPage() {
   const [selected, setSelected] = useState<string>()
   const list = useQuery({
@@ -68,7 +74,7 @@ function CampaignView({ id }: { id: string }) {
   const post = campaign.posts.find(post => post.id === postId) ?? campaign.posts[0]
   const pack = post.channels.find(item => item.channel === packChannel)
   const prefillCommand = pack && pack.status !== 'posted' && browserChannels.has(pack.channel)
-    ? `kirzner browser prefill --campaign ${campaign.slug} --post ${post.slug} --channel ${pack.channel}`
+    ? `kirzner browser prefill --campaign ${quoteShellValue(campaign.slug)} --post ${quoteShellValue(post.slug)} --channel ${quoteShellValue(pack.channel)}`
     : undefined
 
   function publicationAction(item: CampaignItem) {

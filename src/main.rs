@@ -792,6 +792,19 @@ impl<'a> BrowserFlags<'a> {
     fn require(&self, key: &str) -> io::Result<&'a str> {
         self.get(key)?.ok_or_else(usage)
     }
+
+    fn campaign_provider(
+        &self,
+    ) -> Result<Option<credentials::Provider>, Box<dyn std::error::Error>> {
+        let provider = self
+            .get("--channel")?
+            .map(|channel| match channel {
+                "wechat" => Ok(credentials::Provider::WechatOa),
+                channel => browser_runner::platform(channel),
+            })
+            .transpose()?;
+        Ok(provider)
+    }
 }
 
 #[cfg(unix)]
@@ -807,20 +820,17 @@ async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::
             return Err(usage().into());
         }
         let post = flags.require("--post")?;
-        let provider = flags
-            .get("--channel")?
-            .map(|channel| {
-                browser_runner::platform(if channel == "wechat" {
-                    "wechat_oa"
-                } else {
-                    channel
-                })
-            })
-            .transpose()?;
+        let provider = flags.campaign_provider()?;
         let business = open_business_store(data).await?;
         let (provider, credential_id) = match (provider, flags.get("--credential")?) {
             (Some(provider), Some(id)) => (provider, id.to_owned()),
-            (provider, id) => campaign_browser_credential(&business, provider, id).await?,
+            (provider, id) => {
+                let store = business
+                    .credential_database()
+                    .open(credentials::crypto::Keys::from_env()?)
+                    .await?;
+                campaign_browser_credential(&store, provider, id).await?
+            }
         };
         let draft = business
             .campaign_store()
@@ -878,14 +888,10 @@ async fn browser_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::
 
 #[cfg(unix)]
 async fn campaign_browser_credential(
-    business: &BusinessStore,
+    store: &credentials::Store,
     provider: Option<credentials::Provider>,
     id: Option<&str>,
 ) -> Result<(credentials::Provider, String), Box<dyn std::error::Error>> {
-    let store = business
-        .credential_database()
-        .open(credentials::crypto::Keys::from_env()?)
-        .await?;
     if let Some(id) = id {
         let credential = store.get(id).await?;
         return Ok((
@@ -1171,6 +1177,68 @@ fn print_publish_status(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use credentials::{
+        Actor, Provider,
+        crypto::{Keys, MasterKey},
+    };
+
+    #[test]
+    fn campaign_channel_accepts_wechat_alias() {
+        for channel in ["wechat", "wechat_oa"] {
+            let args = ["--channel", channel].map(OsString::from);
+            let flags = BrowserFlags::parse(&args).unwrap();
+            assert_eq!(flags.campaign_provider().unwrap(), Some(Provider::WechatOa));
+        }
+    }
+
+    #[tokio::test]
+    async fn campaign_credential_requires_a_unique_active_session_or_explicit_id() {
+        let key = MasterKey::parse(&"01".repeat(32)).unwrap();
+        let store = BusinessStore::connect("sqlite::memory:")
+            .await
+            .unwrap()
+            .credential_database()
+            .open(Keys::new(key, None).unwrap())
+            .await
+            .unwrap();
+        let provider = Some(Provider::Zhihu);
+        let actor = Actor::system();
+        let session = br#"{
+            "cookies":[{"name":"synthetic","value":"fixture","domain":".zhihu.com",
+                "path":"/","expires":-1,"httpOnly":true,"secure":true,"sameSite":"Lax"}],
+            "origins":[]
+        }"#;
+        let empty = campaign_browser_credential(&store, provider, None)
+            .await
+            .unwrap_err();
+        assert!(empty.to_string().contains("No active browser session"));
+
+        let first = store
+            .import_browser_session(&actor, Provider::Zhihu, "first", session)
+            .await
+            .unwrap();
+        let select = || campaign_browser_credential(&store, provider, None);
+        assert_eq!(select().await.unwrap(), (Provider::Zhihu, first.id.clone()));
+
+        let second = store
+            .import_browser_session(&actor, Provider::Zhihu, "second", session)
+            .await
+            .unwrap();
+        assert!(
+            select()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Multiple browser sessions")
+        );
+        let inferred = campaign_browser_credential(&store, None, Some(&second.id))
+            .await
+            .unwrap();
+        assert_eq!(inferred, (Provider::Zhihu, second.id.clone()));
+
+        store.revoke(&actor, &second.id).await.unwrap();
+        assert_eq!(select().await.unwrap(), (Provider::Zhihu, first.id));
+    }
 
     #[test]
     fn browser_flags_keep_inline_values_and_image_order() {

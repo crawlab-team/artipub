@@ -1,6 +1,7 @@
 use super::{CampaignStore, Error, Result, assets::Asset, valid_digest};
 use crate::{browser_runner::Draft, credentials::Provider};
-use std::{fs, path::Path};
+use regex::Regex;
+use std::{fs, path::Path, sync::LazyLock};
 
 impl CampaignStore {
     pub async fn prefill_draft(
@@ -92,19 +93,22 @@ impl PrefillItem {
 }
 
 fn hold_note(line: &str) -> bool {
-    let note = line.trim().to_ascii_lowercase();
-    let (marker, value) = note.split_once(':').unwrap_or((&note, ""));
-    matches!(marker.trim(), "hold" | "held" | "on hold" | "operator hold")
-        || (marker.trim() == "status" && matches!(value.trim(), "hold" | "held" | "on hold"))
-        || [
-            "[hold]",
-            "[held]",
-            "hold until ",
-            "held pending ",
-            "on hold ",
-        ]
-        .into_iter()
-        .any(|prefix| note.starts_with(prefix))
+    static HOLD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)
+            ^status\s*:\s*(?:hold|held|on\s+hold)(?:$|[^\p{Alphabetic}\p{N}])
+            | ^(?:hold|held|on\s+hold|operator\s+hold)
+                (?:$|\s*[:(—–-]|\s+(?:until|pending|for)(?:$|[^\p{Alphabetic}\p{N}]))
+            | ^on\s+hold\s+
+            | (?:^|[.!?,;:。！？、，；—–]|\s-\s)\s*(?:\[(?:hold|held)\]|(?:hold|held)\s*:)",
+        )
+        .expect("hold note pattern")
+    });
+    let note = line
+        .trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '-' | '*' | '•'))
+        .trim_end()
+        .replace('：', ":");
+    HOLD.is_match(&note)
 }
 
 #[cfg(test)]
@@ -200,6 +204,61 @@ mod tests {
         let error = resolve().await.err().expect("missing asset must fail");
         assert!(error.to_string().contains("Campaign asset is missing"));
         assert!(error.to_string().contains(missing.to_str().unwrap()));
+    }
+
+    #[test]
+    fn explicit_hold_notes_are_detected() {
+        for note in [
+            "Status: hold",
+            "Status: held — waiting for review",
+            "Status: on hold (pending screenshots)",
+            "Status：held",
+            "Hold pending review",
+            "Held until 2026-12-05",
+            "Hold - awaiting review",
+            "Hold — do not post",
+            "Hold for review",
+            "Hold：等待审核",
+            "- Hold: awaiting review",
+            "* On hold – awaiting review",
+            "On hold because screenshots are missing",
+            "• Operator hold (legal review)",
+            "Operator hold until tomorrow",
+            "Updated cover. Hold: await sign-off",
+            "Updated cover; held: awaiting review",
+            "Updated cover. [Hold] awaiting approval",
+            "Updated cover。 [Held] awaiting approval",
+            "Updated cover - [hold] awaiting approval",
+        ] {
+            assert!(hold_note(note), "missed hold note {note:?}");
+        }
+        for note in [
+            "Review held yesterday",
+            "Threshold passed",
+            "Status: holder",
+            "Holdings pending review",
+            "Hold format instructions",
+            "Updated cover. Review held yesterday",
+        ] {
+            assert!(!hold_note(note), "normal note treated as a hold: {note:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn prefill_rejects_non_browser_provider() {
+        let business = BusinessStore::connect("sqlite::memory:").await.unwrap();
+        let result = business
+            .campaign_store()
+            .prefill_draft(
+                "warmup",
+                "first-post",
+                Provider::Bluesky,
+                Path::new("."),
+                false,
+                false,
+            )
+            .await;
+        assert!(matches!(result, Err(Error::Invalid(message)) if message.contains("Unsupported")));
     }
 
     #[test]
