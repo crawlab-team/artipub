@@ -139,6 +139,7 @@ and review the rendered post before publishing. Then record the published URL
 using the package digest and the same experiment version. In the experiment's
 Results view, review the recorded action against the original success criteria
 and add the observed outcome; Kirzner keeps that evidence with the experiment.
+
 ## Supervised browser pre-fill
 
 The encrypted `browser_session` store and pre-fill runner are implemented;
