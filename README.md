@@ -12,11 +12,14 @@ writes. Research can stand alone; founders can self-prepare.
 
 ## Formerly ArtiPub
 
-Kirzner is the rewritten successor to [ArtiPub](https://github.com/crawlab-team/artipub).
-The final pre-rewrite ArtiPub codebase, an unmaintained 2019–2021 publisher
-built with Express, MongoDB, Puppeteer, and a Chrome extension, is preserved
-on the `legacy/artipub` branch and `artipub-legacy-final` tag at commit
-`c67d6006`. Kirzner replaces it with a local-first SQLite workspace,
+Kirzner is the transferred and renamed continuation of
+[ArtiPub](https://github.com/onsager-ai/kirzner) (formerly
+`crawlab-team/artipub`). The standalone legacy repository
+[`tikazyq/artipub`](https://github.com/tikazyq/artipub) points to Kirzner as its
+continuation. The final pre-rewrite ArtiPub codebase, an unmaintained
+2019–2021 publisher built with Express, MongoDB, Puppeteer, and a Chrome
+extension, is preserved on the `legacy/artipub` branch and
+`artipub-legacy-final` tag at commit `c67d6006`. Kirzner replaces it with a local-first SQLite workspace,
 deterministic manual handoff bundles for Chinese developer platforms (掘金,
 知乎, CSDN, 思否, 博客园, V2EX, 简书, 开源中国), and a standalone
 `kirzner campaign` CLI for hash-approved Bluesky and GitHub Releases publishing
@@ -136,7 +139,12 @@ and review the rendered post before publishing. Then record the published URL
 using the package digest and the same experiment version. In the experiment's
 Results view, review the recorded action against the original success criteria
 and add the observed outcome; Kirzner keeps that evidence with the experiment.
+
 ## Supervised browser pre-fill
+
+The encrypted `browser_session` store and pre-fill runner are implemented;
+live creator-editor runs remain unverified pending `playwright-core` runtime
+setup. Pre-fill ends with the operator reviewing and confirming the draft.
 
 On a Unix desktop with Node, installed frontend dependencies, and visible Chromium,
 run these commands from a trusted Kirzner checkout. The operator supplies a

@@ -1,19 +1,40 @@
-Current status: UI 6/6 live at 39fde05b (CI run 46376357014), backend 22/22 (31 dropped on purpose). UI redesign mockups are in progress. Owner screenshot acceptance and `legacy/artipub` retirement remain pending.
+Verified source baseline: `origin/main` at `64d6d3f` (2026-12-01). The
+historical live deployment evidence below is from `39fde05b`; it does not
+verify the current baseline or the newer external publishing flows. The
+standalone `tikazyq/artipub` repository has a continuation pointer and awaits
+the owner's Archive click. Per owner decision, `legacy/artipub`,
+`extensions`, `artipub-legacy-final`, legacy npm packages, and Docker Hub images
+remain untouched.
 
 # ArtiPub parity checklist
 
-Audit baseline (2026-11-30): Kirzner `origin/main` at `4819357`, ArtiPub
+Audit baseline (2026-12-01): Kirzner `origin/main` at `64d6d3f`, ArtiPub
 `origin/legacy/artipub` at `c67d6006`, and the distinct TypeScript campaign
 predecessor `origin/next` at `7403fef`. Source paths in the tables are relative
 to the named branch. UI PR 1 ([#227]) added the article APIs. UI PR 2 ([#229])
-adds the shell, library, and editor. Dates are delivery targets.
+adds the shell, library, and editor. The baseline also includes:
+
+- [#245] Bluesky images and reply threads.
+- [#246] Magpie UI redesign and standalone monitoring.
+- [#247] LinkedIn personal publishing and encrypted OAuth.
+- [#248] Campaign handoff packs and tracking.
+- [#249] X Pay-Per-Use API and owned metrics.
+- [#251] Campaign-track import `--upsert`.
+- [#252] Encrypted `browser_session` store and thermal-gated browser pre-fill runner.
+
+These merges establish implementation, not live external validation. LinkedIn
+publishing awaits LinkedIn API product approval; X publishing awaits owner
+console credentials; a live creator-editor browser pre-fill run awaits
+`playwright-core` runtime setup.
 
 Each row counts once. Active items are the `done` and `planned` rows. A
 `done` row means the named capability landed or the named operational baseline
 was reported. The Handoffs row credits only the existing panel. A supervised
 platform row credits its Rust bundle and operator contract. Browser publishing
 screens and live screenshot acceptance have their own requirements below.
-The screenshots below record the live deployment and synthetic populated CI walkthroughs. Owner screenshot acceptance and legacy retirement remain pending.
+The screenshots below record the historical live deployment and synthetic
+populated CI walkthroughs. Only owner screenshot acceptance and the owner's
+`tikazyq/artipub` archive click remain pending.
 
 ## Definition of Done
 
@@ -23,10 +44,9 @@ The screenshots below record the live deployment and synthetic populated CI walk
    `legacy/artipub` screen or workflow, with screenshots of Kirzner on the live
    tailnet deployment. Include both editor modes and use the Classic task and
    publish dialogs as the comparison for their dashboard replacements.
-3. Once active parity reaches 100% and the screenshots are verified, retire
-   `legacy/artipub`. Preserve the immutable tag `artipub-legacy-final` and
-   update the branch README to point directly to Kirzner `main` as the sole
-   maintained product.
+3. Preserve historical source and artifacts according to the owner's
+   2026-12-01 decision. Do not retire, edit, or delete `legacy/artipub` as part
+   of parity work.
 
 ## 1. UI screens and shell
 
@@ -38,16 +58,16 @@ Umi routes in `frontend/config/routes.ts`. Classic page paths below are under
 | --- | --- | --- | --- | --- |
 | UI-01 | Supervised draft verification panel in Handoffs | Classic `ArticleList/ArticleList.tsx` task details and v2 `src/components/publishing-dashboard.tsx` are workflow references. | done | [Handoffs panel](../frontend/src/pages/handoffs.tsx) records preparation, read-back, unknown outcomes and reconciliation. Foundation only. [#220], [#221], [#225]. |
 | UI-02 | ArtiPub v2 shell with a collapsible sidebar, topbar and light/dark theme | `src/app/layout.tsx`, `src/components/layout/`, `src/components/theme-provider.tsx`, `src/components/theme-toggle.tsx`; Classic `frontend/src/layouts/BasicLayout.tsx`, `404.tsx`. | done | [#229]. [Tailwind 4 and shadcn shell](../frontend/src/components/shell.tsx) with a desktop icon rail, phone drawer, system-aware theme and all five founder views in secondary navigation. |
-| UI-03 | Article Library at `/` and `/articles` | Classic `ArticleList/ArticleList.tsx`. | done | [#229]. [Article Library](../frontend/src/pages/articles.tsx) with search, edit, delete, package links and live platform badges. |
-| UI-04 | Markdown Article Editor with preview, metadata and platform selection | v2 `src/components/article-editor.tsx` (Create Article and platform selector); Classic `ArticleEdit/ArticleEdit.tsx` at `/articles/new` and `/articles/edit/:id` (live preview). | done | [#229]. [Editor](../frontend/src/pages/article-editor.tsx) at `/articles/new` and `/articles/:id` with live Markdown preview, SQLite persistence, packaging and bundle inspection. |
-| UI-05 | Publishing Dashboard and draft equivalents of Classic task and publish dialogs | v2 `src/components/publishing-dashboard.tsx`; Classic `ArticleList/ArticleList.tsx` (per-platform task modal and publish selection modal). | done | UI PR 3 (`feat/artipub-v2-publishing-platforms`). `/publishing` shows persisted per-platform status, bundle preview and copy, supervised draft controls and reconciliation, and operator-recorded public URLs. |
+| UI-03 | Article Radar at `/articles` | Classic `ArticleList/ArticleList.tsx`. | done | [#229], reorganized in [#234] and [#246]. [Article Radar](../frontend/src/pages/articles.tsx) lists articles with search/filter, status, decisions, and publication activity; `/` now opens the Exception Queue. |
+| UI-04 | Article details and package review | v2 `src/components/article-editor.tsx` (Create Article and platform selector); Classic `ArticleEdit/ArticleEdit.tsx` at `/articles/new` and `/articles/edit/:id` (live preview). | done | [#229], reorganized in [#234]. The [Article Radar detail view](../frontend/src/pages/articles.tsx) reviews article packages, decisions, and activity. `/articles/new` redirects to `/articles`; article editing is not a standalone editor screen in the current agent-first UI. |
+| UI-05 | Exception Queue and supervised publishing workflow | v2 `src/components/publishing-dashboard.tsx`; Classic `ArticleList/ArticleList.tsx` (per-platform task modal and publish selection modal). | done | Reorganized by [#234], with monitoring redesigned in [#246]. The [Exception Queue](../frontend/src/pages/exception-queue.tsx) surfaces pending decisions and exceptions; [Handoffs](../frontend/src/pages/handoffs.tsx) handles draft review and reconciliation. `/publishing` redirects to `/`; campaign tracking and standalone monitoring are in [Campaigns](../frontend/src/pages/campaigns.tsx) and [Monitoring](../frontend/src/pages/monitoring.tsx). |
 | UI-06 | Platforms Overview at `/platforms` | Classic `PlatformList/PlatformList.tsx`; v2 platform selector and `src/lib/types.ts`. | done | UI PR 3 (`feat/artipub-v2-publishing-platforms`). `/platforms` shows live counts, editor links, and policy for eight supervised CN platforms and two manual-only targets. |
 | UI-07 | Mock AI Features tab and simulated article optimization, scheduling, publishing and task cancellation | `src/components/ai-features-page.tsx`, `src/lib/ai-processor.ts`, `src/lib/ai-publishing-service.ts`, `README.md`. | dropped | The processor and simulated publishing results supply mock evidence. Kirzner uses explicit external-agent research and handoffs. A real ambiguous outcome is recorded and reconciled through the supervised lifecycle. |
 | UI-08 | AI workflow discovery, specifications, code generation, guardian, execution and monitoring | `src/lib/ai-spec-discovery.ts`, `ai-workflow-generator.ts`, `ai-workflow-guardian.ts`, `workflow-engine.ts`, `workflow-management.ts` in `src/lib/`; `WORKFLOW_GUIDE.md`, `docs/automation-workflow/`. | dropped | Executors own tool use, schedules, retries and workflow changes. Kirzner keeps versioned founder decisions, handoffs and recorded outcomes. |
-| UI-09 | Settings tab, platform connection controls, AI keys, profile, notifications and reports | v2 `src/components/settings-page.tsx` and account menu in `src/components/layout/topbar.tsx`. | dropped | The local workspace uses the operator's visible logged-in browser session. Credentials and notifications belong to external executors, and the profile and notification controls were placeholders. |
+| UI-09 | Settings tab, platform connection controls, AI keys, profile, notifications and reports | v2 `src/components/settings-page.tsx` and account menu in `src/components/layout/topbar.tsx`. | dropped | The ArtiPub v2 credential and notification controls do not carry over: its settings were placeholders and its credential model is not used. Kirzner provides an encrypted `/credentials` store ([#235], [#238]) and operator-owned credentials; profile and notification settings remain outside the local workspace. |
 | UI-10 | Classic platform account modal, cookie status and refresh, and Chrome extension helper at `/helper` | `PlatformList/PlatformList.tsx`, `Helper/Helper.tsx`, `extensions/source/Popup/Popup.tsx`, `extensions/README.md`. | dropped | No cookie export, scraping, stored platform passwords or stored platform cookies. Operators sign in in their visible browser. |
 | UI-11 | Classic remote article import and progress dialogs | `PlatformList/PlatformList.tsx`. | dropped | Remote scraping is outside the local workspace boundary. The CLI imports local Markdown. |
-| UI-12 | Classic engagement counters and simulated v2 publishing analytics | `ArticleList/ArticleList.tsx`, `PlatformList/PlatformList.tsx`, `src/components/publishing-dashboard.tsx`. | dropped | The dashboard uses real draft status. Founders record business outcomes in Results, without scrape-based stats or simulated metrics. |
+| UI-12 | Classic engagement counters and simulated v2 publishing analytics | `ArticleList/ArticleList.tsx`, `PlatformList/PlatformList.tsx`, `src/components/publishing-dashboard.tsx`. | dropped | ArtiPub's scraped counters and simulated analytics are not retained. Kirzner has standalone monitoring ([#246]) and owned X metrics ([#249]); founders record business outcomes in Results rather than relying on scraped ArtiPub counters. |
 | UI-13 | Classic login and authenticated shell at `/user/login` | `User/login/index.tsx`, `frontend/src/layouts/UserLayout.tsx`, `SecurityLayout.tsx` and `pages/Authorized.tsx` under `frontend/src/`. | dropped | The local workspace uses the loopback and configured-origin boundary instead of multi-user accounts. |
 | UI-14 | Classic environments screen at `/environments` | `Environment/EnvironmentList.tsx`. | dropped | Chrome debug flags and WeChat app secrets belong outside Kirzner. |
 | UI-15 | Classic paste utility at `/paste` | `Paste/Paste.tsx`. | dropped | The separate textarea utility is superseded by article editing and manual bundle copy. |
@@ -124,7 +144,7 @@ behavior. See [validation](validation.md).
 | PLAT-17 | Hashnode | v2 `src/lib/spec-discovery-examples.ts`. | dropped | Discovery example without a catalog adapter. Use Generic for manual publishing. |
 | PLAT-18 | WeChat Channels (`wechat_channels`) | `next:README.md` (视频号 roadmap); distinct from Classic `wechat`. | done | [Video-only draft contract and checklist](supervised-publishing.md#phase-2-wechat-channels-video-only). Live persistence remains unverified. |
 | PLAT-19 | Generic manual Markdown bundle | Kirzner replacement for ad-hoc destinations outside Classic and v2 catalogs. | done | `generic` in the Rust [platform registry](../src/publish/platforms/mod.rs) and [bundle builder](../src/publish/bundle.rs). The owner can prioritize new supervised adapters separately. |
-| PLAT-20 | X, LinkedIn and Xiaohongshu | `next:README.md` roadmap only. | dropped | Roadmap ideas without implemented adapters are outside this port. Generic covers ad-hoc manual handoffs. |
+| PLAT-20 | X, LinkedIn and Xiaohongshu | `next:README.md` roadmap only. | done | X Pay-Per-Use publishing ([#249]), LinkedIn personal publishing ([#247]), and supervised Xiaohongshu browser pre-fill ([#252]) are implemented. Live validation remains pending: LinkedIn API product approval, owner X console credentials, and a `playwright-core` runtime for the browser pre-fill run. |
 
 ## 5. Data, storage and deployment
 
@@ -136,7 +156,7 @@ behavior. See [validation](validation.md).
 | DATA-04 | SQLite `articles` table for browser-authored articles | Classic `backend/src/models/article.ts`. | done | [#227]. Persistent browser-authored article CRUD distinct from imported Markdown artifacts. |
 | DATA-05 | Classic MongoDB/Express, Nginx/Compose and extension cookie store, plus the separate v2 Next.js runtime | `backend/src/models/`, `backend/src/server.ts`, `nginx/`, `docker-compose.yaml`, `extensions/`, `next.config.ts`. | dropped | Kirzner keeps one Rust crate with embedded SQLite and one frontend. The operator owns browser session state. |
 
-## Live verification screenshots (39fde05b)
+## Historical live verification screenshots (39fde05b)
 
 - [Live articles view](verification/live-hp-code-2-articles-39fde05b.png): captured directly from the live tailnet deployment at `hp-code-2:4317`, using an empty SQLite database; 0 console errors.
 - Synthetic populated article-to-draft walkthrough screenshots from exact deployed commit `39fde05b` ([CI run 46376357014](https://github.com/onsager-ai/kirzner/actions/runs/46376357014)):
@@ -145,18 +165,23 @@ behavior. See [validation](validation.md).
   - [Platforms, 1280px light](verification/ci-39fde05b-platforms-1280-light.png)
   - [Editor, 1280px dark](verification/ci-39fde05b-editor-1280-dark.png)
 
-The two historical screenshot URLs embedded in `origin/legacy/artipub:README.md` (`8708b705-...` and `f50d7f25-...`) returned HTTP 404 after repository transfer. Therefore, no archived screenshot comparison is claimed. Parity was checked directly against `origin/legacy/artipub` at `c67d6006`, including `src/components/article-editor.tsx`, `publishing-dashboard.tsx`, `layout/*`, `frontend/src/pages/ArticleList`, and `PlatformList`. Owner acceptance of the screenshots remains pending.
+The two historical screenshot URLs embedded in `origin/legacy/artipub:README.md` (`8708b705-...` and `f50d7f25-...`) returned HTTP 404 after repository transfer. Therefore, no archived screenshot comparison is claimed. Parity was checked directly against `origin/legacy/artipub` at `c67d6006`, including `src/components/article-editor.tsx`, `publishing-dashboard.tsx`, `layout/*`, `frontend/src/pages/ArticleList`, and `PlatformList`. Owner acceptance of the screenshots remains pending. These screenshots and deployment checks are historical evidence for `39fde05b`, not verification of `64d6d3f` or later external flows.
 
-## Retire `legacy/artipub` after parity
+## ArtiPub lineage and archive status
 
-1. Verify the checklist shows 100% active parity and retain the side-by-side
-   live tailnet screenshots for every active UI screen and workflow.
-2. Update the `legacy/artipub` branch README to point directly to
-   [Kirzner `main`](https://github.com/onsager-ai/kirzner/tree/main).
-   Preserve the existing immutable [`artipub-legacy-final` tag][legacy-tag],
-   which resolves to `c67d6006`.
-3. Mark `legacy/artipub` retired and archived. Direct product development,
-   distribution and user documentation to Kirzner.
+`crawlab-team/artipub` was transferred and renamed to
+[`onsager-ai/kirzner`](https://github.com/onsager-ai/kirzner); the former URL
+redirects there (HTTP 301). There is no separate primary ArtiPub repository to
+archive. The standalone [`tikazyq/artipub`](https://github.com/tikazyq/artipub)
+repository received continuation pointer commit
+`361d2f97486b29fd4fc89cbfceb36bb3c53b514a` on `master`:
+“This project continues as Kirzner: https://github.com/onsager-ai/kirzner”.
+It awaits the owner's Archive click.
+
+Per the owner's 2026-12-01 decision, leave `legacy/artipub`, `extensions`, the
+[`artipub-legacy-final` tag][legacy-tag], legacy npm packages (`artipub`,
+`artipub-backend`, `artipub-frontend`), and Docker Hub images untouched. Do not
+recommend retiring, editing, or deleting `legacy/artipub`.
 
 [#219]: https://github.com/onsager-ai/kirzner/pull/219
 [#220]: https://github.com/onsager-ai/kirzner/pull/220
@@ -167,4 +192,14 @@ The two historical screenshot URLs embedded in `origin/legacy/artipub:README.md`
 [#225]: https://github.com/onsager-ai/kirzner/pull/225
 [#227]: https://github.com/onsager-ai/kirzner/pull/227
 [#229]: https://github.com/onsager-ai/kirzner/pull/229
+[#234]: https://github.com/onsager-ai/kirzner/pull/234
+[#235]: https://github.com/onsager-ai/kirzner/pull/235
+[#245]: https://github.com/onsager-ai/kirzner/pull/245
+[#246]: https://github.com/onsager-ai/kirzner/pull/246
+[#247]: https://github.com/onsager-ai/kirzner/pull/247
+[#248]: https://github.com/onsager-ai/kirzner/pull/248
+[#249]: https://github.com/onsager-ai/kirzner/pull/249
+[#251]: https://github.com/onsager-ai/kirzner/pull/251
+[#252]: https://github.com/onsager-ai/kirzner/pull/252
+[#238]: https://github.com/onsager-ai/kirzner/pull/238
 [legacy-tag]: https://github.com/onsager-ai/kirzner/tree/artipub-legacy-final
