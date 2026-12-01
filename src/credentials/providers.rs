@@ -2,10 +2,11 @@ use super::{
     Actor, Error, ImportResult, Payload, Provider, Result, Store, TargetAction, target_segment,
 };
 use crate::campaign::{Bluesky, GitHubReleases, provider_client};
+use crate::linkedin::LinkedIn;
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use std::{future::Future, pin::Pin};
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -21,6 +22,10 @@ pub enum VerifiedIdentity {
     GitHub {
         login: String,
     },
+    LinkedInApp,
+    LinkedInMember {
+        sub: String,
+    },
     Vercel {
         project_name: String,
         project_id: String,
@@ -32,6 +37,8 @@ impl VerifiedIdentity {
         match self {
             Self::Bluesky { handle } => Some(handle),
             Self::GitHub { login } => Some(login),
+            Self::LinkedInApp => Some("oauth:app"),
+            Self::LinkedInMember { sub, .. } => Some(sub),
             Self::Vercel { .. } => None,
         }
     }
@@ -56,6 +63,23 @@ impl VerifiedIdentity {
                 if safe(login) && login.chars().count() <= MAX =>
             {
                 Ok(login.clone())
+            }
+            (Self::LinkedInApp, Payload::LinkedInApp { .. }) => Ok("LinkedIn OAuth app".into()),
+            (
+                Self::LinkedInMember { sub },
+                Payload::LinkedInMember {
+                    person_urn,
+                    refresh_token,
+                    ..
+                },
+            ) if person_urn.strip_prefix("urn:li:person:") == Some(sub.as_str())
+                && super::valid_linkedin_subject(sub)
+                && safe(sub)
+                && refresh_token
+                    .as_ref()
+                    .is_none_or(|token| !sub.contains(token)) =>
+            {
+                Ok(person_urn.clone())
             }
             (
                 Self::Vercel {
@@ -118,6 +142,8 @@ impl Verifier for LiveVerifier {
                         project_id: project.id,
                     }
                 }
+                Payload::LinkedInApp { .. } => VerifiedIdentity::LinkedInApp,
+                Payload::LinkedInMember { .. } => return LinkedIn::live()?.verify(payload).await,
             };
             Ok(Verification {
                 identity,
@@ -125,6 +151,49 @@ impl Verifier for LiveVerifier {
             })
         })
     }
+}
+
+impl Verifier for LinkedIn {
+    fn verify<'a>(
+        &'a self,
+        payload: &'a Payload,
+    ) -> Pin<Box<dyn Future<Output = Result<Verification>> + Send + 'a>> {
+        Box::pin(async move {
+            payload.validate()?;
+            match payload {
+                Payload::LinkedInApp { .. } => Ok(Verification {
+                    identity: VerifiedIdentity::LinkedInApp,
+                    expires_at: None,
+                }),
+                Payload::LinkedInMember {
+                    access_token,
+                    expires_at,
+                    ..
+                } => {
+                    let expires =
+                        OffsetDateTime::parse(expires_at, &Rfc3339).map_err(|_| Error::Invalid)?;
+                    if expires <= OffsetDateTime::now_utc() {
+                        return Err(Error::ProviderExpired);
+                    }
+                    linkedin_member_check(payload, self.userinfo(access_token).await?)
+                }
+                _ => Err(Error::Target),
+            }
+        })
+    }
+}
+
+pub(super) fn linkedin_member_check(payload: &Payload, sub: String) -> Result<Verification> {
+    let Payload::LinkedInMember { expires_at, .. } = payload else {
+        return Err(Error::Target);
+    };
+    let identity = VerifiedIdentity::LinkedInMember { sub };
+    identity.display_label(payload)?;
+    let expires = OffsetDateTime::parse(expires_at, &Rfc3339).map_err(|_| Error::Invalid)?;
+    Ok(Verification {
+        identity,
+        expires_at: Some(expires),
+    })
 }
 
 pub(crate) fn check_status(status: StatusCode) -> Result<()> {
@@ -136,6 +205,71 @@ pub(crate) fn check_status(status: StatusCode) -> Result<()> {
 }
 
 impl Store {
+    pub(crate) async fn publish_linkedin<T>(
+        &self,
+        actor: &Actor,
+        id: &str,
+        run: impl AsyncFnOnce(&str, &str) -> Result<T>,
+    ) -> Result<T> {
+        let admitted = self
+            .admit(actor, id, TargetAction::PublishPost, |payload| {
+                matches!(payload, Payload::LinkedInMember { .. })
+            })
+            .await?;
+        let result = match &admitted.payload {
+            Payload::LinkedInMember {
+                person_urn,
+                access_token,
+                ..
+            } => run(person_urn, access_token).await,
+            _ => Err(Error::Target),
+        };
+        if let Err(error) = self
+            .finish(
+                &admitted,
+                result.as_ref().map(|_| ()).map_err(|error| *error),
+            )
+            .await
+        {
+            return Err(
+                if result.is_ok() || matches!(result, Err(Error::PublishUnknown)) {
+                    Error::PublishUnknown
+                } else {
+                    error
+                },
+            );
+        }
+        result
+    }
+
+    pub(super) async fn use_linkedin_app<T>(
+        &self,
+        actor: &Actor,
+        id: &str,
+        version: i32,
+        run: impl AsyncFnOnce(&str, &str, &str) -> Result<T>,
+    ) -> Result<T> {
+        let admitted = self
+            .admit(actor, id, TargetAction::LinkedInOAuth, |payload| {
+                matches!(payload, Payload::LinkedInApp { .. })
+            })
+            .await?;
+        let result = match &admitted.payload {
+            Payload::LinkedInApp {
+                client_id,
+                client_secret,
+                redirect_uri,
+            } if admitted.version == version => run(client_id, client_secret, redirect_uri).await,
+            _ => Err(Error::Target),
+        };
+        self.finish(
+            &admitted,
+            result.as_ref().map(|_| ()).map_err(|error| *error),
+        )
+        .await?;
+        result
+    }
+
     pub(crate) async fn use_monitoring<T>(
         &self,
         id: &str,

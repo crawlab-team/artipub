@@ -40,6 +40,10 @@ pub enum Error {
     ProviderExpired,
     #[error("Provider verification failed temporarily")]
     ProviderUnavailable,
+    #[error("LinkedIn approval hash does not match the post")]
+    ApprovalMismatch,
+    #[error("LinkedIn publication outcome is unknown. Check LinkedIn before trying again")]
+    PublishUnknown,
     #[error("Set both BLUESKY_HANDLE and BLUESKY_APP_PASSWORD")]
     PartialBluesky,
 }
@@ -66,6 +70,8 @@ impl Error {
             Self::ProviderAuthentication => "provider_authentication",
             Self::ProviderExpired => "provider_expired",
             Self::ProviderUnavailable => "provider_unavailable",
+            Self::ApprovalMismatch => "approval_mismatch",
+            Self::PublishUnknown => "publish_unknown",
             Self::PartialBluesky => "partial_bluesky_environment",
         }
     }
@@ -77,6 +83,8 @@ pub enum Provider {
     Bluesky,
     #[serde(rename = "github")]
     GitHub,
+    #[serde(rename = "linkedin")]
+    LinkedIn,
     Vercel,
 }
 
@@ -85,6 +93,7 @@ impl Provider {
         match self {
             Self::Bluesky => "bluesky",
             Self::GitHub => "github",
+            Self::LinkedIn => "linkedin",
             Self::Vercel => "vercel",
         }
     }
@@ -93,6 +102,7 @@ impl Provider {
         match self {
             Self::Bluesky => "app_password",
             Self::GitHub | Self::Vercel => "api_token",
+            Self::LinkedIn => "oauth_token",
         }
     }
 
@@ -100,6 +110,7 @@ impl Provider {
         match value {
             "bluesky" => Ok(Self::Bluesky),
             "github" => Ok(Self::GitHub),
+            "linkedin" => Ok(Self::LinkedIn),
             "vercel" => Ok(Self::Vercel),
             _ => Err(Error::Invalid),
         }
@@ -139,6 +150,8 @@ pub enum TargetAction {
     ReadProject,
     PublishDraft,
     MonitoringFetch,
+    LinkedInOAuth,
+    LinkedInVerify,
 }
 
 impl TargetAction {
@@ -149,6 +162,8 @@ impl TargetAction {
             Self::ReadProject => "vercel.read_project",
             Self::PublishDraft => "publish.draft",
             Self::MonitoringFetch => "monitoring.fetch",
+            Self::LinkedInOAuth => "linkedin.oauth",
+            Self::LinkedInVerify => "linkedin.verify",
         }
     }
 }
@@ -210,6 +225,17 @@ pub enum Payload {
         team_id: Option<String>,
         token: String,
     },
+    LinkedInApp {
+        client_id: String,
+        client_secret: String,
+        redirect_uri: String,
+    },
+    LinkedInMember {
+        access_token: String,
+        expires_at: String,
+        person_urn: String,
+        refresh_token: Option<String>,
+    },
 }
 
 impl std::fmt::Debug for Payload {
@@ -225,6 +251,15 @@ impl Drop for Payload {
         match self {
             Self::Bluesky { password, .. } => password.zeroize(),
             Self::GitHub { token } | Self::Vercel { token, .. } => token.zeroize(),
+            Self::LinkedInApp { client_secret, .. } => client_secret.zeroize(),
+            Self::LinkedInMember {
+                access_token,
+                refresh_token,
+                ..
+            } => {
+                access_token.zeroize();
+                refresh_token.zeroize();
+            }
         }
     }
 }
@@ -257,6 +292,35 @@ struct VercelPayload<T> {
     token: T,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LinkedInAppPayload<T> {
+    client_id: T,
+    client_secret: T,
+    redirect_uri: T,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LinkedInMemberPayload<T> {
+    access_token: T,
+    expires_at: T,
+    person_urn: T,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "present_string"
+    )]
+    refresh_token: Option<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LinkedInPayload {
+    App(LinkedInAppPayload<String>),
+    Member(LinkedInMemberPayload<String>),
+}
+
 fn present_string<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Option<T>, D::Error> {
@@ -269,6 +333,7 @@ impl Payload {
             Self::Bluesky { .. } => Provider::Bluesky,
             Self::GitHub { .. } => Provider::GitHub,
             Self::Vercel { .. } => Provider::Vercel,
+            Self::LinkedInApp { .. } | Self::LinkedInMember { .. } => Provider::LinkedIn,
         }
     }
 
@@ -296,12 +361,27 @@ impl Payload {
                     token: input.token,
                 }
             }
+            Provider::LinkedIn => {
+                match serde_json::from_slice(bytes).map_err(|_| Error::Invalid)? {
+                    LinkedInPayload::App(input) => Self::LinkedInApp {
+                        client_id: input.client_id,
+                        client_secret: input.client_secret,
+                        redirect_uri: input.redirect_uri,
+                    },
+                    LinkedInPayload::Member(input) => Self::LinkedInMember {
+                        access_token: input.access_token,
+                        expires_at: input.expires_at,
+                        person_urn: input.person_urn,
+                        refresh_token: input.refresh_token,
+                    },
+                }
+            }
         };
         payload.validate()?;
         Ok(payload)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let valid = match self {
             Self::Bluesky {
                 identifier,
@@ -316,6 +396,34 @@ impl Payload {
                 target_segment(project_id)
                     && team_id.as_deref().is_none_or(target_segment)
                     && !token.is_empty()
+            }
+            Self::LinkedInApp {
+                client_id,
+                client_secret,
+                redirect_uri,
+            } => {
+                target_segment(client_id)
+                    && !client_secret.trim().is_empty()
+                    && redirect_uri == crate::linkedin::REDIRECT_URI
+            }
+            Self::LinkedInMember {
+                access_token,
+                expires_at,
+                person_urn,
+                refresh_token,
+            } => {
+                !access_token.trim().is_empty()
+                    && OffsetDateTime::parse(
+                        expires_at,
+                        &time::format_description::well_known::Rfc3339,
+                    )
+                    .is_ok()
+                    && person_urn
+                        .strip_prefix("urn:li:person:")
+                        .is_some_and(valid_linkedin_subject)
+                    && refresh_token
+                        .as_ref()
+                        .is_none_or(|token| !token.trim().is_empty())
             }
         };
         valid.then_some(()).ok_or(Error::Invalid)
@@ -341,6 +449,26 @@ impl Payload {
                 team_id: team_id.as_ref(),
                 token,
             }),
+            Self::LinkedInApp {
+                client_id,
+                client_secret,
+                redirect_uri,
+            } => serde_json::to_vec(&LinkedInAppPayload {
+                client_id,
+                client_secret,
+                redirect_uri,
+            }),
+            Self::LinkedInMember {
+                access_token,
+                expires_at,
+                person_urn,
+                refresh_token,
+            } => serde_json::to_vec(&LinkedInMemberPayload {
+                access_token,
+                expires_at,
+                person_urn,
+                refresh_token: refresh_token.as_ref(),
+            }),
         };
         bytes.map(Zeroizing::new).map_err(|_| Error::Invalid)
     }
@@ -349,8 +477,14 @@ impl Payload {
         match self {
             Self::Bluesky { password, .. } => password,
             Self::GitHub { token } | Self::Vercel { token, .. } => token,
+            Self::LinkedInApp { client_secret, .. } => client_secret,
+            Self::LinkedInMember { access_token, .. } => access_token,
         }
     }
+}
+
+pub(crate) fn valid_linkedin_subject(value: &str) -> bool {
+    value.len() <= 128 && target_segment(value)
 }
 
 fn target_segment(value: &str) -> bool {
@@ -360,7 +494,7 @@ fn target_segment(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-fn timestamp(at: OffsetDateTime) -> String {
+pub(crate) fn timestamp(at: OffsetDateTime) -> String {
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
         at.year(),
@@ -379,7 +513,12 @@ mod tests {
 
     #[test]
     fn all_provider_wire_names_round_trip() {
-        for provider in [Provider::Bluesky, Provider::GitHub, Provider::Vercel] {
+        for provider in [
+            Provider::Bluesky,
+            Provider::GitHub,
+            Provider::LinkedIn,
+            Provider::Vercel,
+        ] {
             let wire = serde_json::to_value(provider).unwrap();
             assert_eq!(wire, provider.as_str());
             assert_eq!(serde_json::from_value::<Provider>(wire).unwrap(), provider);

@@ -1,6 +1,6 @@
 use super::{
     Action, Actor, Error, Payload, Provider, Result, TargetAction, crypto,
-    providers::{Verification, Verifier},
+    providers::{Verification, VerifiedIdentity, Verifier},
     timestamp, valid_actor_id,
 };
 use crypto::{ALGORITHM, Keys, MasterKey, PRODUCT, aad, uuid, valid_id};
@@ -303,6 +303,9 @@ impl Store {
         payload: &Payload,
         verified: &Verification,
     ) -> Result<Credential> {
+        if payload.provider() == Provider::LinkedIn {
+            return Err(Error::Invalid);
+        }
         payload.validate()?;
         if expired(verified.expires_at) {
             return Err(Error::ProviderExpired);
@@ -323,32 +326,74 @@ impl Store {
         payload: &Payload,
         verified: &Verification,
     ) -> Result<Credential> {
+        if payload.provider() == Provider::LinkedIn {
+            return Err(Error::Invalid);
+        }
         payload.validate()?;
         if expired(verified.expires_at) {
             return Err(Error::ProviderExpired);
         }
-        let label = verified.identity.display_label(payload)?;
         check_replace(&self.get(id).await?, expected, payload)?;
         let key = self.reserve(1).await?;
         let mut tx = self.database.write().await?;
         self.confirm_reservation(&mut tx, key).await?;
         check_replace(&metadata(&mut tx, id).await?, expected, payload)?;
-        let version = expected.checked_add(1).ok_or(Error::Conflict)?;
-        let now = timestamp(OffsetDateTime::now_utc());
-        retire(&mut tx, id, expected, &now).await?;
-        insert_version(&mut tx, key, id, version, payload, &now).await?;
-        sqlx::query("UPDATE credentials SET current_version = ?, account_label = ?, updated_at = ?, last_checked_at = ?,
-            expires_at = ?, status = ?, last_error_code = NULL, last_error_summary = NULL WHERE id = ?")
-            .bind(version).bind(label).bind(&now).bind(&now).bind(verified.expires_at.map(timestamp))
-            .bind(status(verified.expires_at)).bind(id).execute(&mut *tx).await?;
-        record_binding(&mut tx, id, payload.provider(), verified).await?;
-        invariant(&mut tx, id).await?;
-        Event::ok(Action::Rotate, Some(id))
-            .insert(&mut tx, actor)
-            .await?;
-        let updated = metadata(&mut tx, id).await?;
+        let updated =
+            replace_credential(&mut tx, key, actor, id, expected, payload, verified).await?;
         tx.commit().await?;
         Ok(updated)
+    }
+
+    /// Import a JSON document supplied by the operator from stdin or a secret file.
+    pub async fn import_linkedin_app(&self, actor: &Actor, bytes: &[u8]) -> Result<Credential> {
+        let payload = Payload::parse(Provider::LinkedIn, bytes)?;
+        if !matches!(payload, Payload::LinkedInApp { .. }) {
+            return Err(Error::Invalid);
+        }
+        let checked = Verification {
+            identity: VerifiedIdentity::LinkedInApp,
+            expires_at: None,
+        };
+        self.save_linkedin(actor, &payload, &checked).await
+    }
+
+    pub(super) async fn linkedin_app(&self) -> Result<Credential> {
+        let mut conn = self.database.pool.acquire().await?;
+        self.active(&mut conn).await?;
+        let id = active_linkedin_binding(&mut conn, "oauth:app")
+            .await?
+            .ok_or(Error::NotFound)?;
+        metadata(&mut conn, &id).await
+    }
+
+    pub(super) async fn save_linkedin(
+        &self,
+        actor: &Actor,
+        payload: &Payload,
+        checked: &Verification,
+    ) -> Result<Credential> {
+        if payload.provider() != Provider::LinkedIn {
+            return Err(Error::Invalid);
+        }
+        payload.validate()?;
+        if expired(checked.expires_at) {
+            return Err(Error::ProviderExpired);
+        }
+        let account = checked.identity.import_account().ok_or(Error::Invalid)?;
+        let key = self.reserve(1).await?;
+        let mut tx = self.database.write().await?;
+        self.confirm_reservation(&mut tx, key).await?;
+        let credential = if let Some(id) = active_linkedin_binding(&mut tx, account).await? {
+            let version = metadata(&mut tx, &id)
+                .await?
+                .current_version
+                .ok_or(Error::Conflict)?;
+            replace_credential(&mut tx, key, actor, &id, version, payload, checked).await?
+        } else {
+            insert_credential(&mut tx, key, actor, payload, checked).await?
+        };
+        tx.commit().await?;
+        Ok(credential)
     }
 
     pub async fn revoke(&self, actor: &Actor, id: &str) -> Result<Credential> {
@@ -513,39 +558,75 @@ impl Store {
         id: &str,
         verifier: &dyn Verifier,
     ) -> Result<Credential> {
-        let mut tx = self.database.pool.begin().await?;
+        let mut tx = self.database.write().await?;
         self.active(&mut tx).await?;
         let version = metadata(&mut tx, id)
             .await?
             .current_version
             .ok_or(Error::Unavailable)?;
         let payload = load_envelope(&mut tx, id).await?.open(&self.keys)?;
+        let operation = if matches!(payload, Payload::LinkedInMember { .. }) {
+            Some(
+                Event {
+                    target: Some(TargetAction::LinkedInVerify),
+                    ..Event::ok(Action::UseStarted, Some(id))
+                }
+                .insert(&mut tx, actor)
+                .await?,
+            )
+        } else {
+            None
+        };
         tx.commit().await?;
-        let result = verifier.verify(&payload).await;
+        let result = verifier.verify(&payload).await.and_then(|check| {
+            let label = if operation.is_some() {
+                Some(check.identity.display_label(&payload)?)
+            } else {
+                None
+            };
+            Ok((check.expires_at, label))
+        });
         let mut tx = self.database.write().await?;
-        self.active(&mut tx).await?;
+        if operation.is_none() {
+            self.active(&mut tx).await?;
+        }
         let credential = metadata(&mut tx, id).await?;
+        let (expires, label, state, error) = match result {
+            Ok((expires, _)) if expired(expires) => (
+                expires.map(timestamp),
+                None,
+                "failed",
+                Some(Error::ProviderExpired),
+            ),
+            Ok((expires, label)) => (expires.map(timestamp), label, status(expires), None),
+            Err(error) => (
+                credential.expires_at.clone(),
+                None,
+                "failed",
+                Some(check_error(error)),
+            ),
+        };
+        if let Some(operation) = operation.as_deref() {
+            Event {
+                operation: Some(operation),
+                target: Some(TargetAction::LinkedInVerify),
+                outcome: if error.is_some() { "error" } else { "ok" },
+                code: error.map(Error::code),
+                ..Event::ok(Action::Use, Some(id))
+            }
+            .insert(&mut tx, actor)
+            .await?;
+        }
         if credential.current_version != Some(version) {
             tx.commit().await?;
             return Ok(credential);
         }
-        let (expires, state, error) = match result {
-            Ok(check) if expired(check.expires_at) => (
-                check.expires_at.map(timestamp),
-                "failed",
-                Some(Error::ProviderExpired),
-            ),
-            Ok(check) => (
-                check.expires_at.map(timestamp),
-                status(check.expires_at),
-                None,
-            ),
-            Err(error) => (credential.expires_at, "failed", Some(check_error(error))),
-        };
         let now = timestamp(OffsetDateTime::now_utc());
         sqlx::query("UPDATE credentials SET status = ?, expires_at = ?, last_checked_at = ?, updated_at = ?,
+            account_label = COALESCE(?, account_label), last_used_at = COALESCE(?, last_used_at),
             last_error_code = ?, last_error_summary = ? WHERE id = ?")
-            .bind(state).bind(expires).bind(&now).bind(&now)
+            .bind(state).bind(expires).bind(&now).bind(&now).bind(label)
+            .bind((operation.is_some() && error.is_none()).then_some(&now))
             .bind(error.map(|error| error.code())).bind(error.map(|error| error.to_string()))
             .bind(id).execute(&mut *tx).await?;
         let mut event = Event::ok(Action::HealthCheck, Some(id));
@@ -797,7 +878,7 @@ fn import_result(provider: Provider, row: Credential, imported: bool) -> Result<
     let names: &[_] = match provider {
         Provider::Bluesky => &["BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD"],
         Provider::GitHub => &["GITHUB_TOKEN"],
-        Provider::Vercel => return Err(Error::Invalid),
+        Provider::Vercel | Provider::LinkedIn => return Err(Error::Invalid),
     };
     let env_vars = if matches!(row.status.as_str(), "valid" | "expiring") {
         names
@@ -815,7 +896,7 @@ fn import_result(provider: Provider, row: Credential, imported: bool) -> Result<
 
 pub(super) struct Admission {
     id: String,
-    version: i32,
+    pub(super) version: i32,
     operation: String,
     target: TargetAction,
     actor: Actor,
@@ -892,6 +973,45 @@ async fn envelopes(conn: &mut SqliteConnection) -> Result<Vec<Envelope>> {
     )
     .fetch_all(conn)
     .await?)
+}
+
+async fn active_linkedin_binding(
+    conn: &mut SqliteConnection,
+    account: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT c.id FROM credentials c JOIN credential_account_bindings b ON b.credential_id = c.id
+         WHERE b.provider = 'linkedin' AND b.account = ? AND c.current_version IS NOT NULL",
+    )
+    .bind(account)
+    .fetch_optional(conn)
+    .await?)
+}
+
+async fn replace_credential(
+    conn: &mut SqliteConnection,
+    key: &MasterKey,
+    actor: &Actor,
+    id: &str,
+    expected: i32,
+    payload: &Payload,
+    verified: &Verification,
+) -> Result<Credential> {
+    let label = verified.identity.display_label(payload)?;
+    let version = expected.checked_add(1).ok_or(Error::Conflict)?;
+    let now = timestamp(OffsetDateTime::now_utc());
+    retire(conn, id, expected, &now).await?;
+    insert_version(conn, key, id, version, payload, &now).await?;
+    sqlx::query("UPDATE credentials SET current_version = ?, account_label = ?, updated_at = ?, last_checked_at = ?,
+        expires_at = ?, status = ?, last_error_code = NULL, last_error_summary = NULL WHERE id = ?")
+        .bind(version).bind(label).bind(&now).bind(&now).bind(verified.expires_at.map(timestamp))
+        .bind(status(verified.expires_at)).bind(id).execute(&mut *conn).await?;
+    record_binding(conn, id, payload.provider(), verified).await?;
+    invariant(conn, id).await?;
+    Event::ok(Action::Rotate, Some(id))
+        .insert(conn, actor)
+        .await?;
+    metadata(conn, id).await
 }
 
 async fn insert_credential(

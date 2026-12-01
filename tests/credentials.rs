@@ -70,6 +70,9 @@ impl Verifier for SyntheticVerifier {
                     project_name: "kirzner-staging".into(),
                     project_id: project_id.clone(),
                 },
+                Payload::LinkedInApp { .. } | Payload::LinkedInMember { .. } => {
+                    return Err(Error::Target);
+                }
             };
             Ok(Verification {
                 identity,

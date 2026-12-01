@@ -173,7 +173,9 @@ impl Collector {
                             .collect_vercel(&monitoring, target, at.date(), &mut total, paths)
                             .await
                     }
-                    Payload::GitHub { .. } => Err(Error::Target),
+                    Payload::GitHub { .. }
+                    | Payload::LinkedInApp { .. }
+                    | Payload::LinkedInMember { .. } => Err(Error::Target),
                 })
                 .await;
             if let Err(error) = result {
