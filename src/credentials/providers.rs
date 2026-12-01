@@ -23,6 +23,10 @@ pub enum VerifiedIdentity {
         login: String,
     },
     LinkedInApp,
+    XApp,
+    XMember {
+        user_id: String,
+    },
     LinkedInMember {
         sub: String,
     },
@@ -39,6 +43,8 @@ impl VerifiedIdentity {
             Self::GitHub { login } => Some(login),
             Self::LinkedInApp => Some("oauth:app"),
             Self::LinkedInMember { sub, .. } => Some(sub),
+            Self::XApp => Some("oauth:app"),
+            Self::XMember { user_id } => Some(user_id),
             Self::Vercel { .. } => None,
         }
     }
@@ -80,6 +86,21 @@ impl VerifiedIdentity {
                     .is_none_or(|token| !sub.contains(token)) =>
             {
                 Ok(person_urn.clone())
+            }
+            (Self::XApp, Payload::XApp { .. }) => Ok("X OAuth app".into()),
+            (
+                Self::XMember { user_id },
+                Payload::XMember {
+                    user_id: expected,
+                    refresh_token,
+                    ..
+                },
+            ) if user_id == expected && crate::x::valid_id(user_id) => {
+                let label = format!("x:{user_id}");
+                if !safe(&label) || label.contains(refresh_token.as_str()) {
+                    return Err(Error::ProviderUnavailable);
+                }
+                Ok(label)
             }
             (
                 Self::Vercel {
@@ -143,6 +164,7 @@ impl Verifier for LiveVerifier {
                     }
                 }
                 Payload::LinkedInApp { .. } => VerifiedIdentity::LinkedInApp,
+                Payload::XApp { .. } | Payload::XMember { .. } => return Err(Error::Target),
                 Payload::LinkedInMember { .. } => return LinkedIn::live()?.verify(payload).await,
             };
             Ok(Verification {

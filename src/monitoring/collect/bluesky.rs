@@ -107,7 +107,7 @@ impl Endpoint {
                 comments,
             ));
         }
-        monitoring.save_bluesky(&account, &posts).await?;
+        monitoring.save_social(&account, &posts).await?;
         total.accounts += 1;
         total.posts += posts.len();
         total.attention += posts
