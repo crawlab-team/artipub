@@ -68,6 +68,12 @@ impl Default for Runner {
 }
 
 impl Runner {
+    pub fn configured() -> Result<Self> {
+        Ok(Self::new(
+            CommandSpec::new("agent-workbench", ["ops", "thermal", "gate", "--", "true"]),
+            CommandSpec::new("node", [super::script_path()?.into_os_string()]),
+        ))
+    }
     /// Both executable specs are trusted local programs. The runner receives a short-lived state file.
     pub fn new(thermal_gate: CommandSpec, browser: CommandSpec) -> Self {
         Self {
@@ -184,6 +190,7 @@ impl Runner {
                 "LC_ALL",
                 "CHROMIUM_PATH",
                 "PLAYWRIGHT_BROWSERS_PATH",
+                "KIRZNER_PLAYWRIGHT_CORE_PATH",
             ],
         );
         browser
@@ -265,6 +272,7 @@ impl Error {
             Self::Lock => ("error", "lock_unavailable"),
             Self::ThermalGate => ("error", "thermal_gate_error"),
             Self::RuntimeFiles => ("error", "runtime_files_error"),
+            Self::ScriptMissing(_) => ("error", "runner_script_missing"),
             Self::RunnerFailed => ("error", "runner_failed"),
             Self::Interrupted => ("error", "runner_interrupted"),
             Self::Credential(error) => {
