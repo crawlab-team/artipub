@@ -27,9 +27,10 @@ export type CampaignItem = {
   owner_steps: number
   notes: string
 }
-type CampaignPost = { id: string; seq: number; title: string; target_date: string; owner_steps: number; channels: CampaignItem[] }
+type CampaignPost = { id: string; slug: string; seq: number; title: string; target_date: string; owner_steps: number; channels: CampaignItem[] }
 export type CampaignOverview = { id: string; title: string }
 export type Campaign = CampaignOverview & {
+  slug: string
   description: string
   posts_published: number
   posts_tracked: number

@@ -1,5 +1,6 @@
 mod assets;
 mod manifest;
+mod prefill;
 
 use assets::{Asset, PublicAsset, StoredAsset, valid_digest};
 use manifest::{Manifest, validate_url};

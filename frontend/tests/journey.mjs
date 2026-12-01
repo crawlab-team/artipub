@@ -488,6 +488,7 @@ async function verifyQueue(page, variant, fixture, index) {
 
 async function verifyCampaignJourney(browser) {
   await withOwnerFixture(async ({ origin, seedCampaign }) => {
+    const id = 'synthetic-campaign-id'
     const slug = 'synthetic-warmup'
     const channelIds = ['bluesky', 'x', 'linkedin', 'wechat_oa', 'v2ex', 'juejin', 'zhihu', 'xiaohongshu']
     const items = channelIds.map(channel => ({
@@ -502,15 +503,15 @@ async function verifyCampaignJourney(browser) {
       ] : [],
     }))
     await seedCampaign({
-      slug, title: 'SYNTHETIC · Warm-up', description: 'Local campaign fixture',
+      id, slug, title: 'SYNTHETIC · Warm-up', description: 'Local campaign fixture',
       start_date: '2026-12-02', end_date: '2026-12-07',
       posts: [1, 2].map(seq => ({
-        seq, slug: `post-${seq}`, title: `SYNTHETIC · Campaign post ${seq}`,
+        seq, id: `synthetic-post-id-${seq}`, slug: `post-${seq}`, title: `SYNTHETIC · Campaign post ${seq}`,
         target_date: `2026-12-0${seq + 1}`, approval_ref: 'synthetic-owner-approval',
         channels: items,
       })),
     })
-    const detail = () => api(`/api/campaigns/${slug}`, undefined, 200, origin)
+    const detail = () => api(`/api/campaigns/${id}`, undefined, 200, origin)
     const context = await browser.newContext({ hasTouch: true, permissions: ['clipboard-read', 'clipboard-write'] })
     try {
       const page = await context.newPage()
@@ -545,8 +546,24 @@ async function verifyCampaignJourney(browser) {
         await matrix.getByRole('listitem', { name: 'WeChat', exact: true }).getByText('Pack', { exact: true }).waitFor()
         await matrix.getByRole('listitem', { name: 'V2EX', exact: true }).getByText('Manual only', { exact: true }).waitFor()
         await assertLayout(page, width, 'light')
+        const prefillCommand = channel => `kirzner browser prefill --campaign ${slug} --post post-1 --channel ${channel}`
+        if (width === 1280) {
+          for (const [name, channel] of [['WeChat', 'wechat_oa'], ['掘金', 'juejin'], ['知乎', 'zhihu'], ['V2EX', null]]) {
+            await matrix.getByRole('listitem', { name, exact: true }).getByRole('button', { name: 'Handoff Pack', exact: true }).click()
+            const handoff = page.getByRole('dialog', { name: `${name} Handoff Pack`, exact: true })
+            await handoff.waitFor()
+            if (channel) {
+              await handoff.getByText(prefillCommand(channel), { exact: true }).waitFor()
+            } else {
+              assert.equal(await handoff.getByRole('button', { name: 'Copy prefill command', exact: true }).count(), 0)
+            }
+            await handoff.getByRole('button', { name: 'Close', exact: true }).click()
+            await page.locator('dialog.campaign-pack').waitFor({ state: 'detached' })
+          }
+        }
         await xhs.getByRole('button', { name: 'Handoff Pack', exact: true }).click()
         await pack.waitFor()
+        await pack.getByText(prefillCommand('xiaohongshu'), { exact: true }).waitFor()
         assert.equal(await pack.getByRole('link', { name: 'Open 小红书', exact: true }).getAttribute('href'),
           'https://creator.xiaohongshu.com/publish/publish')
         assert.equal(await pack.locator('input, textarea, form').count(), 0)
@@ -555,13 +572,17 @@ async function verifyCampaignJourney(browser) {
         const assets = (await detail()).posts[0].channels.at(-1).assets
         const files = pack.getByRole('link', { name: /^Download image/ })
         assert.deepEqual(await files.evaluateAll(links => links.map(link => link.getAttribute('href'))),
-          assets.map(asset => `/api/campaigns/${slug}/assets/${asset.id}?download=1`))
+          assets.map(asset => `/api/campaigns/${id}/assets/${asset.id}?download=1`))
         for (const alt of ['Synthetic first slide', 'Synthetic second slide']) {
           const image = pack.getByRole('img', { name: alt, exact: true })
           await image.waitFor()
           await image.evaluate(element => element.decode())
         }
+        await capture(page, 'campaign-pack', { width, theme: 'light' })
         if (width === 1280) {
+          await pack.getByRole('button', { name: 'Copy prefill command', exact: true }).click()
+          await pack.getByText('Prefill command copied.', { exact: true }).waitFor()
+          assert.equal(await page.evaluate(() => navigator.clipboard.readText()), prefillCommand('xiaohongshu'))
           await pack.getByRole('button', { name: 'Copy Copy', exact: true }).click()
           await pack.getByText('Copy copied.', { exact: true }).waitFor()
           assert.equal(await page.evaluate(() => navigator.clipboard.readText()), items[0].copy_text)
@@ -585,8 +606,8 @@ async function verifyCampaignJourney(browser) {
           assert.equal(marked.request().postData(), null)
           assert.equal((await marked.json()).owner_steps, 3)
           await pack.getByRole('button', { name: 'Undo posted', exact: true }).waitFor()
+          assert.equal(await pack.getByRole('button', { name: 'Copy prefill command', exact: true }).count(), 0)
         }
-        await capture(page, 'campaign-pack', { width, theme: 'light' })
         await pack.getByRole('button', { name: 'Close', exact: true }).click()
       }
       await xhs.getByText('Posted · Tracking', { exact: true }).waitFor()
