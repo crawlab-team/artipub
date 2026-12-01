@@ -173,8 +173,21 @@ impl CampaignStore {
     }
 
     pub async fn import(&self, manifest_path: &Path, data_dir: &Path) -> Result<CampaignDetail> {
+        self.import_manifest(manifest_path, data_dir, false).await
+    }
+
+    pub async fn upsert(&self, manifest_path: &Path, data_dir: &Path) -> Result<CampaignDetail> {
+        self.import_manifest(manifest_path, data_dir, true).await
+    }
+
+    async fn import_manifest(
+        &self,
+        manifest_path: &Path,
+        data_dir: &Path,
+        upsert: bool,
+    ) -> Result<CampaignDetail> {
         let manifest: Manifest = serde_json::from_slice(&fs::read(manifest_path)?)?;
-        manifest.validate()?;
+        manifest.validate(upsert)?;
         let path = manifest_path.canonicalize()?;
         let directory = path
             .parent()
@@ -182,9 +195,13 @@ impl CampaignStore {
         let id = manifest.id.as_deref().unwrap_or(&manifest.slug);
         let now = now();
         let mut tx = self.pool.begin().await?;
-        let inserted = sqlx::query(
+        let written = sqlx::query(
             "INSERT INTO campaigns (id, slug, title, description, start_date, end_date, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, description = excluded.description,
+                 start_date = excluded.start_date, end_date = excluded.end_date
+             WHERE ? AND campaigns.slug = excluded.slug
+             ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(&manifest.slug)
@@ -193,16 +210,23 @@ impl CampaignStore {
         .bind(&manifest.start_date)
         .bind(&manifest.end_date)
         .bind(&now)
+        .bind(upsert)
         .execute(&mut *tx)
         .await?;
-        if inserted.rows_affected() == 0 {
+        if written.rows_affected() == 0 {
             return Err(Error::Conflict("Campaign ID or slug already exists"));
+        }
+        if upsert {
+            prepare_post_updates(&mut tx, id, &manifest).await?;
         }
         for post in &manifest.posts {
             let post_id = post.id.as_deref().unwrap_or(&post.slug);
             sqlx::query(
                 "INSERT INTO campaign_posts (campaign_id, id, seq, slug, title, target_date, approval_ref, status)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')
+                 ON CONFLICT(campaign_id, id) DO UPDATE SET seq = excluded.seq,
+                     title = excluded.title, target_date = excluded.target_date,
+                     approval_ref = excluded.approval_ref",
             )
             .bind(id)
             .bind(post_id)
@@ -212,8 +236,29 @@ impl CampaignStore {
             .bind(&post.target_date)
             .bind(&post.approval_ref)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|error| match &error {
+                sqlx::Error::Database(db) if db.is_unique_violation() => {
+                    Error::Conflict("Post slug or sequence already exists")
+                }
+                _ => Error::from(error),
+            })?;
             for input in &post.channels {
+                if upsert
+                    && sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (
+                            SELECT 1 FROM campaign_channel_items
+                            WHERE campaign_id = ? AND post_id = ? AND channel = ? AND status = 'posted'
+                         )",
+                    )
+                    .bind(id)
+                    .bind(post_id)
+                    .bind(&input.channel)
+                    .fetch_one(&mut *tx)
+                    .await?
+                {
+                    continue;
+                }
                 let mut assets = Vec::with_capacity(input.assets.len());
                 for source in &input.assets {
                     let asset = Asset::import(source, directory, data_dir)?;
@@ -241,7 +286,14 @@ impl CampaignStore {
                     "INSERT INTO campaign_channel_items (campaign_id, post_id, channel, id, lang, mode, status,
                      copy_text, tags_json, target_url, alt_text, assets_json, posted_url, posted_at,
                      owner_steps, pack_steps, notes)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(campaign_id, post_id, channel) DO UPDATE SET
+                         mode = excluded.mode, status = excluded.status, copy_text = excluded.copy_text,
+                         tags_json = excluded.tags_json, target_url = excluded.target_url,
+                         alt_text = excluded.alt_text, assets_json = excluded.assets_json,
+                         posted_url = excluded.posted_url, posted_at = excluded.posted_at,
+                         owner_steps = excluded.owner_steps, pack_steps = excluded.pack_steps,
+                         notes = excluded.notes",
                 )
                 .bind(id)
                 .bind(post_id)
@@ -275,8 +327,26 @@ impl CampaignStore {
             }
             update_post_status(&mut tx, id, post_id).await?;
         }
+        if upsert {
+            // Manifest dates are stored in YYYY-MM-DD order.
+            let outside_range = sqlx::query_scalar::<_, String>(
+                "SELECT id FROM campaign_posts WHERE campaign_id = ?
+                 AND (target_date < ? OR target_date > ?) ORDER BY seq LIMIT 1",
+            )
+            .bind(id)
+            .bind(&manifest.start_date)
+            .bind(&manifest.end_date)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(post_id) = outside_range {
+                return Err(Error::invalid(format!(
+                    "Post {post_id} has a target date outside the campaign date range"
+                )));
+            }
+        }
+        let detail = Self::read_detail(&mut tx, id).await?;
         tx.commit().await?;
-        self.detail(id).await
+        Ok(detail)
     }
 
     pub async fn list(&self) -> Result<Vec<CampaignOverview>> {
@@ -296,16 +366,22 @@ impl CampaignStore {
 
     pub async fn detail(&self, id: &str) -> Result<CampaignDetail> {
         let mut tx = self.pool.begin().await?;
+        let detail = Self::read_detail(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(detail)
+    }
+
+    async fn read_detail(tx: &mut Transaction<'_, Sqlite>, id: &str) -> Result<CampaignDetail> {
         let campaign = sqlx::query_as::<_, Campaign>("SELECT * FROM campaigns WHERE id = ?")
             .bind(id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?
             .ok_or(Error::NotFound)?;
         let posts = sqlx::query_as::<_, Post>(
             "SELECT * FROM campaign_posts WHERE campaign_id = ? ORDER BY seq",
         )
         .bind(id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
         let rows = sqlx::query_as::<_, ChannelRow>(
             "SELECT item.* FROM campaign_channel_items item
@@ -313,10 +389,9 @@ impl CampaignStore {
              WHERE item.campaign_id = ? ORDER BY post.seq",
         )
         .bind(id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
-        let progress = rollup(&mut tx, Some(id)).await?;
-        tx.commit().await?;
+        let progress = rollup(tx, Some(id)).await?;
 
         let mut rows = rows.into_iter().peekable();
         let posts = posts
@@ -433,6 +508,40 @@ fn now() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .expect("UTC timestamp")
+}
+
+async fn prepare_post_updates(
+    tx: &mut Transaction<'_, Sqlite>,
+    campaign: &str,
+    manifest: &Manifest,
+) -> Result<()> {
+    for post in &manifest.posts {
+        let id = post.id.as_deref().unwrap_or(&post.slug);
+        let existing = sqlx::query_as::<_, (String, i64)>(
+            "SELECT slug, seq FROM campaign_posts WHERE campaign_id = ? AND id = ?",
+        )
+        .bind(campaign)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some((slug, seq)) = existing else {
+            post.require_all_channels()?;
+            continue;
+        };
+        if slug != post.slug {
+            return Err(Error::Conflict("Post ID or slug already exists"));
+        }
+        if seq != i64::from(post.seq) {
+            // Free the previous sequence for another post, including during swaps.
+            sqlx::query("UPDATE campaign_posts SET seq = ? WHERE campaign_id = ? AND id = ?")
+                .bind(i64::from(u32::MAX) + seq)
+                .bind(campaign)
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 async fn update_post_status(

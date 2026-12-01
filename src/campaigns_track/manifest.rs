@@ -61,7 +61,7 @@ fn approved() -> String {
 }
 
 impl Manifest {
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self, upsert: bool) -> Result<()> {
         validate_id(&self.slug)?;
         validate_id(self.id.as_deref().unwrap_or(&self.slug))?;
         let start = date(&self.start_date)?;
@@ -103,12 +103,21 @@ impl Manifest {
                     )));
                 }
             }
-            if channels.len() != CHANNELS.len() {
-                return Err(Error::invalid(format!(
-                    "Post {} must specify all eight channels",
-                    post.slug
-                )));
+            if !upsert {
+                post.require_all_channels()?;
             }
+        }
+        Ok(())
+    }
+}
+
+impl PostInput {
+    pub(super) fn require_all_channels(&self) -> Result<()> {
+        if self.channels.len() != CHANNELS.len() {
+            return Err(Error::invalid(format!(
+                "Post {} must specify all eight channels",
+                self.slug
+            )));
         }
         Ok(())
     }

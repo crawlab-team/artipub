@@ -6,18 +6,24 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
 use kirzner::{
-    AppState, BusinessStore, campaigns_track::CHANNELS, credentials::auth::Scope, router,
+    AppState, BusinessStore,
+    campaigns_track::{CHANNELS, Error},
+    credentials::auth::Scope,
+    router,
 };
 use serde_json::{Value, json};
 use std::{
     fs,
     path::PathBuf,
+    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tower::ServiceExt;
 
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+const NEW_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
 const DETAIL: &str = "/api/campaigns/synthetic-warmup";
 const MARK_X: &str = "/api/campaigns/synthetic-warmup/posts/post-1/channels/x/mark-posted";
 const REOPEN_X: &str = "/api/campaigns/synthetic-warmup/posts/post-1/channels/x/reopen";
@@ -43,7 +49,7 @@ impl Fixture {
     }
 
     fn database(&self) -> String {
-        format!("sqlite://{}", self.root.join("test.sqlite3").display())
+        format!("sqlite://{}", self.root.join("kirzner.sqlite3").display())
     }
 
     async fn store(&self) -> BusinessStore {
@@ -160,7 +166,7 @@ async fn imported_matrix_persists_and_only_registered_campaign_images_are_served
     campaigns.import(&path, &fixture.root).await.unwrap();
     assert!(matches!(
         campaigns.import(&path, &fixture.root).await,
-        Err(kirzner::campaigns_track::Error::Conflict(_))
+        Err(Error::Conflict("Campaign ID or slug already exists"))
     ));
     store.close().await;
 
@@ -241,6 +247,237 @@ async fn imported_matrix_persists_and_only_registered_campaign_images_are_served
     assert_eq!(
         request(&app, "GET", &src, None, None).await.0,
         StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn cli_upsert_updates_pending_content_and_preserves_owner_publication() {
+    let fixture = Fixture::new();
+    let mut original = manifest();
+    for post in original["posts"].as_array_mut().unwrap() {
+        post["channels"][1]["assets"] = json!([{"path":"slide.png"}]);
+        post["channels"][7]["assets"] = json!([]);
+    }
+    original["posts"][1]["channels"][2]["status"] = json!("draft");
+    let mut omitted = original["posts"][0].clone();
+    omitted["slug"] = json!("post-3");
+    omitted["seq"] = json!(3);
+    omitted["channels"][1]["assets"] = json!([]);
+    original["posts"].as_array_mut().unwrap().push(omitted);
+
+    let run_import = |flags: &[&str], value: &Value| {
+        Command::new(env!("CARGO_BIN_EXE_kirzner"))
+            .env("KIRZNER_DATA_DIR", &fixture.root)
+            .args(["campaign-track", "import"])
+            .args(flags)
+            .arg(fixture.manifest(value))
+            .output()
+            .unwrap()
+    };
+    let output = run_import(&[], &original);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let duplicate = run_import(&[], &original);
+    assert!(!duplicate.status.success());
+    assert!(
+        String::from_utf8_lossy(&duplicate.stderr)
+            .contains(r#"Conflict("Campaign ID or slug already exists")"#)
+    );
+
+    let store = fixture.store().await;
+    let app = fixture.app(&store);
+    let posted = request(
+        &app,
+        "POST",
+        MARK_X,
+        Some(json!({"posted_url":"https://example.com/live-post","owner_steps":7})),
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(posted["status"], "posted");
+    assert!(posted["posted_at"].as_str().is_some());
+    let before = request(&app, "GET", DETAIL, None, None).await.json();
+    let original_x = &before["posts"][1]["channels"][1];
+    assert_eq!(original_x["status"], "approved");
+    assert_eq!(
+        original_x["assets"][0]["sha256"],
+        posted["assets"][0]["sha256"]
+    );
+
+    let png = STANDARD.decode(NEW_PNG).unwrap();
+    fs::write(fixture.root.join("launch.png"), &png).unwrap();
+    let mut update = original.clone();
+    update["title"] = json!("Synthetic launch");
+    update["description"] = json!("Updated synthetic description");
+    update["start_date"] = json!("2026-12-01");
+    update["end_date"] = json!("2026-12-08");
+    let posts = update["posts"].as_array_mut().unwrap();
+    posts.truncate(2);
+    let mut launch = original["posts"][0].clone();
+    launch["slug"] = json!("post-6");
+    launch["seq"] = json!(6);
+    launch["title"] = json!("Post 6 Launch");
+    launch["target_date"] = json!("2026-12-08");
+    launch["channels"][1]["assets"] = json!([]);
+    posts.push(launch);
+    posts[0]["seq"] = json!(2);
+    posts[0]["channels"] = json!([{
+        "channel":"x", "mode":"auto", "status":"posted", "copy_text":"Stale manifest copy",
+        "posted_url":"https://example.com/stale", "posted_at":"2026-12-01T09:00:00Z",
+        "owner_steps":1
+    }]);
+    posts[1]["seq"] = json!(1);
+    posts[1]["title"] = json!("Post 2 revised");
+    posts[1]["target_date"] = json!("2026-12-04");
+    posts[1]["approval_ref"] = json!("synthetic-revised-approval");
+    posts[1]["channels"] = json!([{
+        "channel":"x", "mode":"manual_only", "status":"approved", "copy_text":"Revised copy",
+        "tags":["#launch"], "target_url":"https://example.com/launch", "alt_text":"Launch image",
+        "assets":[{"path":"launch.png","alt_text":"Synthetic launch PNG"}],
+        "pack_steps":5, "notes":"Updated instructions"
+    }, {
+        "channel":"linkedin", "mode":"pack", "status":"approved", "copy_text":"Approved copy"
+    }]);
+    let output = run_import(&["--upsert"], &update);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let after: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for key in ["title", "description", "start_date", "end_date"] {
+        assert_eq!(after[key], update[key]);
+    }
+    assert_eq!(after["created_at"], before["created_at"]);
+    assert_eq!(after["posts_tracked"], 4);
+    assert_eq!(after["posts"][1]["status"], "posted");
+    assert_eq!(after["posts"][1]["channels"][1], posted);
+    assert_eq!(
+        after["posts"][1]["channels"][7],
+        before["posts"][0]["channels"][7]
+    );
+    assert_eq!(after["posts"][2], before["posts"][2]);
+    assert_eq!(after["posts"][3]["title"], "Post 6 Launch");
+    assert_eq!(after["posts"][3]["channels"].as_array().unwrap().len(), 8);
+    assert_eq!(after["channel_items_posted"], 1);
+    assert_eq!(after["total_owner_steps"], 7);
+
+    let revised = &after["posts"][0];
+    for key in ["seq", "title", "target_date", "approval_ref"] {
+        assert_eq!(revised[key], update["posts"][1][key]);
+    }
+    assert_eq!(revised["id"], "post-2");
+    assert_eq!(revised["channels"][2]["status"], "approved");
+    assert_eq!(revised["channels"][2]["copy_text"], "Approved copy");
+    let item = &revised["channels"][1];
+    for key in [
+        "mode",
+        "status",
+        "copy_text",
+        "tags",
+        "target_url",
+        "alt_text",
+        "pack_steps",
+        "notes",
+    ] {
+        assert_eq!(item[key], update["posts"][1]["channels"][0][key]);
+    }
+    let assets = item["assets"].as_array().unwrap();
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0]["alt_text"], "Synthetic launch PNG");
+    let posted_asset = &after["posts"][1]["channels"][1]["assets"][0];
+    assert_ne!(assets[0]["sha256"], posted_asset["sha256"]);
+    for (asset, expected_bytes) in [
+        (&assets[0], png),
+        (posted_asset, STANDARD.decode(PNG).unwrap()),
+    ] {
+        let download = request(
+            &app,
+            "GET",
+            asset["download_url"].as_str().unwrap(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(download.0, StatusCode::OK);
+        assert_eq!(download.2.as_ref(), expected_bytes.as_slice());
+    }
+
+    let retry = run_import(&["--upsert"], &update);
+    assert!(retry.status.success(), "{:?}", retry.stderr);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&retry.stdout).unwrap(),
+        after
+    );
+    let sql = sqlx::SqlitePool::connect(&fixture.database())
+        .await
+        .unwrap();
+    let events: Vec<(String, i64)> =
+        sqlx::query_as("SELECT action, owner_steps FROM campaign_friction_counts")
+            .fetch_all(&sql)
+            .await
+            .unwrap();
+    assert_eq!(events, [("mark_posted".to_owned(), 7)]);
+    let assets: i64 = sqlx::query_scalar("SELECT count(*) FROM campaign_assets")
+        .fetch_one(&sql)
+        .await
+        .unwrap();
+    assert_eq!(assets, 2);
+    sql.close().await;
+}
+
+#[tokio::test]
+async fn bad_png_idat_crc_rolls_back_campaign_post_and_channel_updates() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    let campaigns = store.campaign_store();
+    let mut update = manifest();
+    let original = campaigns
+        .upsert(&fixture.manifest(&update), &fixture.root)
+        .await
+        .unwrap();
+    update["title"] = json!("Changed campaign title");
+    update["posts"][0]["seq"] = json!(3);
+    update["posts"][0]["channels"][1]["copy_text"] = json!("Changed copy");
+    update["posts"][1]["channels"][7]["assets"][0]["path"] = json!("invalid.png");
+    let mut corrupt = STANDARD.decode(NEW_PNG).unwrap();
+    // Flip the last byte of the IDAT CRC, immediately before the 12-byte IEND chunk.
+    let idat_crc_last_byte = corrupt.len() - 13;
+    corrupt[idat_crc_last_byte] ^= 1;
+    fs::write(fixture.root.join("invalid.png"), corrupt).unwrap();
+    assert!(matches!(
+        campaigns
+            .upsert(&fixture.manifest(&update), &fixture.root)
+            .await,
+        Err(Error::Invalid(message)) if message.contains("Invalid PNG")
+    ));
+    let current = campaigns.detail("synthetic-warmup").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(current).unwrap(),
+        serde_json::to_value(original).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn upsert_campaign_date_range_must_include_omitted_posts() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    let campaigns = store.campaign_store();
+    let mut update = manifest();
+    let original = campaigns
+        .import(&fixture.manifest(&update), &fixture.root)
+        .await
+        .unwrap();
+    update["title"] = json!("Shortened campaign");
+    update["end_date"] = json!("2026-12-02");
+    update["posts"].as_array_mut().unwrap().truncate(1);
+    update["posts"][0]["title"] = json!("Changed post title");
+    assert!(matches!(
+        campaigns
+            .upsert(&fixture.manifest(&update), &fixture.root)
+            .await,
+        Err(Error::Invalid(message)) if message.contains("Post post-2 has a target date outside")
+    ));
+    let current = campaigns.detail("synthetic-warmup").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(current).unwrap(),
+        serde_json::to_value(original).unwrap()
     );
 }
 

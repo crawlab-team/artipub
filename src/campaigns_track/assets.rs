@@ -178,20 +178,8 @@ fn read_image(path: &Path) -> io::Result<Vec<u8>> {
 
 // Read dimensions from the container headers without decoding image pixels.
 fn image_header(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
-    let (mime, (width, height)) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        if bytes.len() < 45
-            || bytes.get(8..16)? != b"\0\0\0\rIHDR"
-            || !bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82")
-        {
-            return None;
-        }
-        (
-            "image/png",
-            (
-                u32::from_be_bytes(bytes[16..20].try_into().ok()?),
-                u32::from_be_bytes(bytes[20..24].try_into().ok()?),
-            ),
-        )
+    let (mime, (width, height)) = if let Some(chunks) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") {
+        ("image/png", png_dimensions(chunks)?)
     } else if let Some(segments) = bytes.strip_prefix(b"\xff\xd8")
         && bytes.ends_with(b"\xff\xd9")
     {
@@ -202,6 +190,39 @@ fn image_header(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
         return None;
     };
     (width > 0 && height > 0).then_some((mime, width, height))
+}
+
+fn png_dimensions(mut chunks: &[u8]) -> Option<(u32, u32)> {
+    if !chunks.starts_with(b"\0\0\0\rIHDR") {
+        return None;
+    }
+    let width = u32::from_be_bytes(chunks.get(8..12)?.try_into().ok()?);
+    let height = u32::from_be_bytes(chunks.get(12..16)?.try_into().ok()?);
+    loop {
+        let (length, remaining) = chunks.split_at_checked(4)?;
+        let length = u32::from_be_bytes(length.try_into().ok()?) as usize;
+        let (chunk, remaining) = remaining.split_at_checked(length.checked_add(4)?)?;
+        let (checksum, tail) = remaining.split_at_checked(4)?;
+        if png_crc32(chunk) != u32::from_be_bytes(checksum.try_into().ok()?) {
+            return None;
+        }
+        if chunk.starts_with(b"IEND") {
+            return (length == 0 && tail.is_empty()).then_some((width, height));
+        }
+        chunks = tail;
+    }
+}
+
+fn png_crc32(bytes: &[u8]) -> u32 {
+    const POLYNOMIAL: u32 = 0xedb8_8320;
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (POLYNOMIAL & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
 }
 
 fn jpeg_dimensions(mut segments: &[u8]) -> Option<(u32, u32)> {
