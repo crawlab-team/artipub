@@ -1,7 +1,7 @@
 mod assets;
 mod manifest;
 
-use assets::{Asset, StoredAsset, valid_digest};
+use assets::{Asset, PublicAsset, StoredAsset, valid_digest};
 use manifest::{Manifest, validate_url};
 use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, SqlitePool, Transaction};
@@ -96,6 +96,7 @@ struct ChannelState {
 struct ChannelRow {
     #[sqlx(flatten)]
     state: ChannelState,
+    campaign_id: String,
     tags_json: String,
     assets_json: String,
 }
@@ -105,7 +106,7 @@ pub struct ChannelItem {
     #[serde(flatten)]
     state: ChannelState,
     tags: Vec<String>,
-    assets: Vec<Asset>,
+    assets: Vec<PublicAsset>,
 }
 
 impl TryFrom<ChannelRow> for ChannelItem {
@@ -115,7 +116,10 @@ impl TryFrom<ChannelRow> for ChannelItem {
         Ok(Self {
             state: row.state,
             tags: serde_json::from_str(&row.tags_json)?,
-            assets: serde_json::from_str(&row.assets_json)?,
+            assets: serde_json::from_str::<Vec<Asset>>(&row.assets_json)?
+                .into_iter()
+                .map(|asset| asset.into_public(&row.campaign_id))
+                .collect(),
         })
     }
 }

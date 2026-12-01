@@ -199,7 +199,7 @@ function HandoffPack({ campaign, item, close, action, error }: {
           const src = campaignAssetPath(campaign, asset.id)
           return <li key={`${asset.id}-${index}`}>
             <img src={src} width={asset.width} height={asset.height} alt={asset.alt_text || item.alt_text}/>
-            <a href={`${src}?download=1`} download={asset.filename}>Download image {index + 1}</a>
+            <a href={asset.download_url} download={asset.filename}>Download image {index + 1}</a>
           </li>
         })}
       </ol>

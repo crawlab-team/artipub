@@ -10,7 +10,9 @@ export const channels = {
 }
 
 export type CampaignChannel = keyof typeof channels
-export type CampaignAsset = { id: string; filename: string; width: number; height: number; alt_text: string }
+export type CampaignAsset = {
+  id: string; filename: string; width: number; height: number; alt_text: string; download_url: string
+}
 export type CampaignItem = {
   channel: CampaignChannel
   lang: 'EN' | 'ZH'

@@ -186,12 +186,16 @@ async fn imported_matrix_persists_and_only_registered_campaign_images_are_served
     assert_eq!(channels[4]["mode"], "manual_only");
     assert_eq!(channels[3]["lang"], "ZH");
     let asset = &channels[7]["assets"][0];
-    assert_eq!(asset["relative_path"], "slide.png");
+    assert!(asset.get("relative_path").is_none());
+    assert!(asset.get("stored_path").is_none());
     assert_eq!(asset["alt_text"], "Synthetic slide");
+    assert_eq!(asset["mime_type"], "image/png");
+    assert_eq!(asset["byte_len"], STANDARD.decode(PNG).unwrap().len());
     assert_eq!(asset["width"], 1);
     assert_eq!(asset["height"], 1);
     assert_eq!(asset["id"], asset["sha256"]);
-    let src = format!("{DETAIL}/assets/{}", asset["id"].as_str().unwrap());
+    let digest = asset["id"].as_str().unwrap();
+    let src = format!("{DETAIL}/assets/{digest}");
     let inline = request(&app, "GET", &src, None, None).await;
     assert_eq!(inline.0, StatusCode::OK);
     assert_eq!(inline.1[header::CONTENT_TYPE], "image/png");
@@ -203,7 +207,15 @@ async fn imported_matrix_persists_and_only_registered_campaign_images_are_served
             .starts_with("inline; filename=")
     );
     assert_eq!(inline.2.as_ref(), STANDARD.decode(PNG).unwrap().as_slice());
-    let download = request(&app, "GET", &format!("{src}?download=1"), None, None).await;
+    assert_eq!(asset["download_url"], format!("{src}?download=1"));
+    let download = request(
+        &app,
+        "GET",
+        asset["download_url"].as_str().unwrap(),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(download.0, StatusCode::OK);
     assert!(
         download.1[header::CONTENT_DISPOSITION]
@@ -224,7 +236,7 @@ async fn imported_matrix_persists_and_only_registered_campaign_images_are_served
             "{path}"
         );
     }
-    let stored = fixture.root.join(asset["stored_path"].as_str().unwrap());
+    let stored = fixture.root.join("files").join(digest);
     fs::write(stored, b"tampered content").unwrap();
     assert_eq!(
         request(&app, "GET", &src, None, None).await.0,
@@ -368,6 +380,9 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
         with_options["posted_url"],
         "https://example.com/synthetic-post"
     );
+    let asset = &with_options["assets"][0];
+    assert!(asset.get("relative_path").is_none());
+    assert!(asset.get("stored_path").is_none());
     let detail = request(&app, "GET", DETAIL, None, None).await.json();
     assert_eq!(detail["posts"][0]["owner_steps"], 6);
     let mut after = request(&app, "GET", SUMMARY, None, Some(monitor.as_str()))

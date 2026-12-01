@@ -269,14 +269,21 @@ fn inline(text: &str) -> String {
 }
 
 fn wechat_article_url(destination: &str) -> bool {
-    destination.starts_with("https://mp.weixin.qq.com/s/")
-        && url::Url::parse(destination).is_ok_and(|url| {
-            url.host_str() == Some("mp.weixin.qq.com")
+    // Match the literal authority so even an explicit default port is excluded.
+    let Some(path) = destination.strip_prefix("https://mp.weixin.qq.com/") else {
+        return false;
+    };
+    url::Url::parse(destination).is_ok_and(|url| {
+        if path.starts_with("s?") {
+            url.path() == "/s" && url.query().is_some_and(|query| !query.is_empty())
+        } else {
+            path.starts_with("s/")
                 && url
                     .path()
                     .strip_prefix("/s/")
                     .is_some_and(|slug| !slug.is_empty())
-        })
+        }
+    })
 }
 
 fn markdown_destination(destination: &str) -> &str {
@@ -311,7 +318,13 @@ mod tests {
             "![titled](<assets/002-photo.png> \"photo\")\n\n",
             "[site](https://example.com/a?b=1)\n\n",
             "[Earlier issue](https://mp.weixin.qq.com/s/example?x=1&y=2)\n\n",
+            "[Query article](https://mp.weixin.qq.com/s?__biz=example&mid=123)\n\n",
             "[Lookalike](https://mp.weixin.qq.com.example/s/example)\n\n",
+            "[Plain HTTP](http://mp.weixin.qq.com/s/example)\n\n",
+            "[Explicit port](https://mp.weixin.qq.com:443/s/example)\n\n",
+            "[Credentials](https://name@mp.weixin.qq.com/s/example)\n\n",
+            "[Empty slug](https://mp.weixin.qq.com/s/)\n\n",
+            "[Empty query](https://mp.weixin.qq.com/s?)\n\n",
             "[Other WeChat page](https://mp.weixin.qq.com/cgi-bin/home)\n\n",
             "<script>alert('x')</script> [bad](javascript:alert(1)) & text\n"
         ));
@@ -326,7 +339,13 @@ mod tests {
             "src=\"assets/002-photo.png\"",
             "site (https://example.com/a?b=1)",
             "<a href=\"https://mp.weixin.qq.com/s/example?x=1&amp;y=2\">Earlier issue</a>",
+            "<a href=\"https://mp.weixin.qq.com/s?__biz=example&amp;mid=123\">Query article</a>",
             "Lookalike (https://mp.weixin.qq.com.example/s/example)",
+            "Plain HTTP (http://mp.weixin.qq.com/s/example)",
+            "Explicit port (https://mp.weixin.qq.com:443/s/example)",
+            "Credentials (https://name@mp.weixin.qq.com/s/example)",
+            "Empty slug (https://mp.weixin.qq.com/s/)",
+            "Empty query (https://mp.weixin.qq.com/s?)",
             "Other WeChat page (https://mp.weixin.qq.com/cgi-bin/home)",
             "&lt;script&gt;",
             "[unsafe link removed]",
@@ -336,6 +355,6 @@ mod tests {
         }
         assert!(!html.contains("<script>"));
         assert!(!html.contains("href=\"javascript:"));
-        assert_eq!(html.matches("<a href=").count(), 1);
+        assert_eq!(html.matches("<a href=").count(), 2);
     }
 }
