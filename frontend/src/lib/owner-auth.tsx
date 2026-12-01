@@ -18,6 +18,20 @@ export class OwnerApiError extends Error {
   }
 }
 
+export function ownerRequestError(error: unknown, fallback: string) {
+  if (error instanceof OwnerApiError) {
+    switch (error.status) {
+      case 400: return 'Check the credential fields and try again.'
+      case 401:
+      case 403: return 'The owner token was rejected.'
+      case 409: return 'The credential changed. Check its current status before trying again.'
+      case 422: return 'The provider could not verify the credential or its target.'
+      case 503: return 'The credential store is unavailable.'
+    }
+  }
+  return fallback
+}
+
 export const credentialsPath = '/api/credentials'
 export const credentialsKey = ['owner', 'credentials'] as const
 
@@ -44,7 +58,9 @@ function ownerSession(token: string, onUnauthorized: () => void) {
       })
       if (response.status === 401) onUnauthorized()
       if (!response.ok) throw new OwnerApiError(response.status)
-      return response.json() as Promise<T>
+      const data: T = await response.json()
+      controller.signal.throwIfAborted()
+      return data
     },
   }
 }

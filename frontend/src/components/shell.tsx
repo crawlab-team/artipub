@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Link, Outlet, useLocation } from '@tanstack/react-router'
-import { useWorkspace } from '../store'
+import { useOwnerAuth } from '../lib/owner-auth'
 import { Icon } from './icons'
 import { Button } from './ui/button'
 
 const publishing = [
-  { to: '/', label: 'Exception queue' },
-  { to: '/articles', label: 'Articles' },
-  { to: '/platforms', label: 'Platforms' },
+  { to: '/campaigns', label: 'Campaigns' },
+  { to: '/', label: 'Queue' },
+  { to: '/articles', label: 'Article Radar' },
+  { to: '/monitoring', label: 'Monitoring' },
   { to: '/credentials', label: 'Credentials' },
 ] as const
 
@@ -17,6 +18,7 @@ const businessLoop = [
   { to: '/experiments', label: 'Experiments' },
   { to: '/results', label: 'Results' },
   { to: '/handoffs', label: 'Handoffs' },
+  { to: '/platforms', label: 'Platforms' },
 ] as const
 
 const themeKey = 'kirzner-theme'
@@ -46,7 +48,7 @@ function ThemeToggle() {
 }
 
 export function Shell() {
-  const { workspace } = useWorkspace()
+  const { session, lock } = useOwnerAuth()
   const pathname = useLocation({ select: location => location.pathname })
 
   function links(items: typeof publishing | typeof businessLoop) {
@@ -61,13 +63,21 @@ export function Shell() {
     <header className="mast">
       <div className="wrap mast-inner">
         <Link to="/" className="brand" aria-label="Kirzner home"><span aria-hidden="true">K</span> Kirzner</Link>
-        <div className="inline"><span className="local-label">Local · rev {workspace.revision}</span><ThemeToggle/></div>
-        <nav aria-label="Publishing" className="primary-nav inline">{links(publishing)}</nav>
+        <nav aria-label="Publishing" className="primary-nav">{links(publishing)}</nav>
+        <div className="header-controls">
+          {session ? <Button type="button" variant="outline" className="owner-pill" onClick={lock}
+            aria-label="Lock owner session"><Icon name="unlock"/> Owner unlocked</Button> :
+            <Link to={pathname === '/credentials' ? '/credentials' : '/monitoring'} hash="owner-token"
+              className="button button-outline owner-pill" aria-label="Unlock owner session"><Icon name="lock"/> Owner locked</Link>}
+          <ThemeToggle/>
+        </div>
       </div>
     </header>
-    <div className="business-bar">
-      <nav className="wrap inline" aria-label="Business loop"><strong>Business loop</strong>{links(businessLoop)}</nav>
-    </div>
     <main className="wrap page"><Outlet/></main>
+    <footer className="wrap workspace-links">
+      <details><summary>Workspace tools</summary>
+        <nav className="inline" aria-label="Workspace tools">{links(businessLoop)}</nav>
+      </details>
+    </footer>
   </>
 }

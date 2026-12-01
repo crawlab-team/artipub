@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useOwnerAuth } from '../lib/owner-auth'
 import { externalHttpUrl } from '../lib/utils'
+import { showNumber as show } from './kpis'
 import type { Destination } from '../lib/publishing-view'
 
 type Account = {
@@ -38,10 +39,18 @@ type PageView = PageMetrics & {
   project_slug: string
   project_name: string
   request_path: string
+  window_7d_end: string
   wow: PageMetrics | null
 }
 
-type Attention = { id: string; kind: string; post_url: string }
+export type Attention = { id: string; kind: string; post_url: string }
+
+export type DailyActivity = {
+  date: string
+  blog_views: number | null
+  bluesky_interactions: number | null
+  tracked_posts: number | null
+}
 
 type MonitoringSummary = {
   collected_at: string | null
@@ -49,12 +58,13 @@ type MonitoringSummary = {
   posts: Post[]
   page_views: PageView[]
   attention: Attention[]
+  daily_series: DailyActivity[]
 }
 
 export function useMonitoring() {
   const { session } = useOwnerAuth()
   const query = useQuery<MonitoringSummary>({
-    queryKey: ['owner', 'monitoring'],
+    queryKey: session ? ['owner', 'monitoring'] : ['monitoring-locked'],
     queryFn: session ? () => session.request<MonitoringSummary>('/api/monitoring/summary') : undefined,
     enabled: session !== null,
     retry: false,
@@ -68,7 +78,7 @@ export function useMonitoring() {
 
 export function MonitoringNote({ state }: { state: ReturnType<typeof useMonitoring>['state'] }) {
   switch (state) {
-    case 'locked': return <p className="muted">— Monitoring is locked. <Link to="/credentials">Unlock monitoring</Link></p>
+    case 'locked': return <p className="muted">— Monitoring is locked. <Link to="/monitoring">Unlock monitoring</Link></p>
     case 'loading': return <p className="muted" role="status">Loading monitoring…</p>
     case 'error': return <p className="muted">— Could not load monitoring data.</p>
     case 'empty': return <p className="muted">— No monitoring snapshots collected yet.</p>
@@ -76,13 +86,9 @@ export function MonitoringNote({ state }: { state: ReturnType<typeof useMonitori
   }
 }
 
-const number = new Intl.NumberFormat()
-const delta = new Intl.NumberFormat(undefined, { signDisplay: 'exceptZero' })
-const show = (value?: number | null) => value == null ? '—' : number.format(value)
-const change = (value?: number | null) => value == null ? '—' : delta.format(value)
 const platformName = (platform: string) => platform === 'bluesky' ? 'Bluesky' : platform === 'vercel' ? 'Vercel' : platform
 
-function MonitoringLink({ url, children }: { url: string | null; children: string }) {
+export function MonitoringLink({ url, children }: { url: string | null; children: string }) {
   const href = externalHttpUrl(url)
   return href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : null
 }
@@ -114,33 +120,6 @@ function lookupUrl(value: string | null | undefined) {
 export function monitoringPostMatches(destination: Destination, url: string) {
   const href = lookupUrl(destination.item.public_url)
   return href !== null && href === lookupUrl(url)
-}
-
-export function PlatformMetrics({ data }: { data: MonitoringSummary }) {
-  return <div className="card-grid">
-    {data.accounts.map(account => <article className="card" key={`${account.platform}:${account.actor_id}`}>
-      <h3>{platformName(account.platform)} · {account.label}</h3>
-      <p className="muted">{account.handle}</p>
-      <div className="inline metrics">
-        <span>Followers <strong>{show(account.followers)}</strong></span>
-        <span>Followers 7d WoW <strong>{change(account.wow?.followers)}</strong></span>
-      </div>
-    </article>)}
-    {data.posts.map(post => <article className="card" key={`${post.platform}:${post.uri}`}>
-      <h3>{post.title ?? post.label ?? `${platformName(post.platform)} post`}</h3>
-      <PostActivity post={post}/>
-    </article>)}
-    {data.page_views.map(page => <article className="card" key={`${page.platform}:${page.project_slug}:${page.request_path}`}>
-      <h3>{platformName(page.platform)} · {page.project_name}</h3>
-      <p><code>{page.request_path}</code></p>
-      <div className="inline metrics">
-        <span>1d views <strong>{show(page.pageviews_day)}</strong> (WoW {change(page.wow?.pageviews_day)})</span>
-        <span>1d visitors <strong>{show(page.visitors_day)}</strong> (WoW {change(page.wow?.visitors_day)})</span>
-        <span>7d views <strong>{show(page.pageviews_7d)}</strong> (WoW {change(page.wow?.pageviews_7d)})</span>
-        <span>7d visitors <strong>{show(page.visitors_7d)}</strong> (WoW {change(page.wow?.visitors_7d)})</span>
-      </div>
-    </article>)}
-  </div>
 }
 
 export function unrepliedComments(summary?: MonitoringSummary) {

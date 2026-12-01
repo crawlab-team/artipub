@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Facts, PageHeading, Status } from '../components/forms'
+import { OwnerUnlock } from '../components/owner-unlock'
 import { Button } from '../components/ui/button'
-import { credentialsKey, credentialsPath, OwnerApiError, useOwnerAuth, type Credential, type OwnerSession } from '../lib/owner-auth'
+import { credentialsKey, credentialsPath, OwnerApiError, ownerRequestError, useOwnerAuth, type Credential, type OwnerSession } from '../lib/owner-auth'
 
 const providers = {
   bluesky: { label: 'Bluesky', kind: 'app_password', fields: [['identifier', 'Identifier'], ['password', 'App password']] },
@@ -18,52 +19,6 @@ function isProvider(provider: string): provider is Provider {
 
 const statusTone = { valid: 'good', expiring: 'warning', failed: 'error', revoked: 'neutral' }
 const statusOrder = { failed: 0, expiring: 1, valid: 2, revoked: 3 }
-
-function requestError(error: unknown, fallback: string) {
-  if (error instanceof OwnerApiError) {
-    switch (error.status) {
-      case 400: return 'Check the credential fields and try again.'
-      case 401:
-      case 403: return 'The owner token was rejected.'
-      case 409: return 'The credential changed. Check its current status before trying again.'
-      case 422: return 'The provider could not verify the credential or its target.'
-      case 503: return 'The credential store is unavailable.'
-    }
-  }
-  return fallback
-}
-
-function UnlockCard() {
-  const { unlock } = useOwnerAuth()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = event.currentTarget
-    const token = String(new FormData(form).get('owner-token')).trim()
-    form.reset()
-    setError('')
-    setBusy(true)
-    try {
-      await unlock(token)
-    } catch (error) {
-      setError(requestError(error, 'Could not unlock the owner session.'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return <section className="card" aria-labelledby="unlock-heading">
-    <h2 id="unlock-heading">Unlock credentials and monitoring</h2>
-    <p>Issue an owner token with <code>kirzner credentials issue-token --scope owner --actor owner</code>. Unlock lasts until you lock the session or reload this tab.</p>
-    <form className="credential-form" method="post" autoComplete="off" onSubmit={event => void submit(event)}>
-      <label className="field">Owner token<input type="password" name="owner-token" autoComplete="new-password" required disabled={busy}/></label>
-      <Button type="submit" disabled={busy}>{busy ? 'Unlocking…' : 'Unlock session'}</Button>
-    </form>
-    {error && <p role="alert" className="error">{error}</p>}
-  </section>
-}
 
 function CredentialFields({ provider, busy, submitLabel, onSubmit }: {
   provider: Provider
@@ -111,7 +66,7 @@ function useCredentialAction(session: OwnerSession) {
       setMessage(success)
       return true
     } catch (error) {
-      setError(requestError(error, 'Could not complete the credential operation.'))
+      setError(ownerRequestError(error, 'Could not complete the credential operation.'))
       if (error instanceof OwnerApiError && error.status === 409) {
         void client.invalidateQueries({ queryKey: credentialsKey })
       }
@@ -233,7 +188,6 @@ function ConnectCredential({ session }: { session: OwnerSession }) {
 }
 
 function UnlockedCredentials({ session }: { session: OwnerSession }) {
-  const { lock } = useOwnerAuth()
   const { data, isError, isPending } = useQuery({
     queryKey: credentialsKey,
     queryFn: () => session.request<Credential[]>(credentialsPath),
@@ -241,10 +195,13 @@ function UnlockedCredentials({ session }: { session: OwnerSession }) {
   })
   const credentials = [...(data ?? [])].sort((a, b) => statusOrder[a.status] - statusOrder[b.status])
   return <>
+    {data && <section className="card" aria-labelledby="encryption-heading">
+      <h2 id="encryption-heading">Encrypted credential store</h2>
+      <p className="muted">Provider credentials are encrypted at rest with AES-256-GCM.</p>
+    </section>}
     <section aria-labelledby="credentials-heading">
       <div className="row credential-section-heading">
         <h2 id="credentials-heading">Connection status</h2>
-        <Button type="button" variant="outline" onClick={lock}>Lock session</Button>
       </div>
       {isError && <p role="alert" className="error">Could not load credentials.</p>}
       {isPending ? <p role="status">Loading credentials…</p> : data && (credentials.length === 0 ?
@@ -258,7 +215,7 @@ function UnlockedCredentials({ session }: { session: OwnerSession }) {
 export function CredentialsPage() {
   const { session } = useOwnerAuth()
   return <>
-    <PageHeading title="Credentials">Check the connections agents use to publish and collect monitoring data.</PageHeading>
-    {session ? <UnlockedCredentials session={session}/> : <UnlockCard/>}
+    <PageHeading title="Credentials">Manage provider access for publishing and monitoring.</PageHeading>
+    {session ? <UnlockedCredentials session={session}/> : <OwnerUnlock/>}
   </>
 }
