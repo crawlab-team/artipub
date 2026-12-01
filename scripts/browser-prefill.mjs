@@ -1,5 +1,39 @@
-import { readFile } from 'node:fs/promises'
-import { chromium } from '../frontend/node_modules/playwright-core/index.mjs'
+import { access, readFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+
+async function exists(url) {
+  try {
+    await access(url)
+    return true
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false
+    throw error
+  }
+}
+
+async function loadPlaywrightCore() {
+  const override = process.env.KIRZNER_PLAYWRIGHT_CORE_PATH
+  const overrideEntry = override ? pathToFileURL(override) : undefined
+  if (overrideEntry && await exists(overrideEntry)) return await import(overrideEntry.href)
+
+  let packageEntry
+  try {
+    packageEntry = import.meta.resolve('playwright-core')
+  } catch (error) {
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+  }
+  if (packageEntry) return await import(packageEntry)
+
+  const frontendEntry = new URL('../frontend/node_modules/playwright-core/index.mjs', import.meta.url)
+  if (await exists(frontendEntry)) return await import(frontendEntry.href)
+
+  const candidates = ['playwright-core', frontendEntry.href]
+  if (overrideEntry) candidates.unshift(overrideEntry.href)
+  throw new Error(`Cannot load playwright-core. Searched ${candidates.join(', ')}. ` +
+    'Set KIRZNER_PLAYWRIGHT_CORE_PATH to the installed package entry file, or install playwright-core in a node_modules directory accessible from this script.')
+}
+
+const { chromium } = await loadPlaywrightCore()
 
 const adapters = {
   juejin: {

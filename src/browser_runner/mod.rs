@@ -32,6 +32,8 @@ pub enum Error {
     ThermalGate,
     #[error("Private browser run files could not be prepared or erased")]
     RuntimeFiles,
+    #[error("{0}")]
+    ScriptMissing(String),
     #[error("Visible browser runner failed")]
     RunnerFailed,
     #[error("Browser run interrupted")]

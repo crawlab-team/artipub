@@ -47,7 +47,7 @@ impl CommandSpec {
 
 pub struct Runner {
     thermal_gate: CommandSpec,
-    browser: CommandSpec,
+    browser: Option<CommandSpec>,
 }
 
 pub struct Prefill<'a> {
@@ -60,10 +60,13 @@ pub struct Prefill<'a> {
 
 impl Default for Runner {
     fn default() -> Self {
-        Self::new(
-            CommandSpec::new("agent-workbench", ["ops", "thermal", "gate", "--", "true"]),
-            CommandSpec::new("node", ["scripts/browser-prefill.mjs"]),
-        )
+        Self {
+            thermal_gate: CommandSpec::new(
+                "agent-workbench",
+                ["ops", "thermal", "gate", "--", "true"],
+            ),
+            browser: None,
+        }
     }
 }
 
@@ -72,7 +75,7 @@ impl Runner {
     pub fn new(thermal_gate: CommandSpec, browser: CommandSpec) -> Self {
         Self {
             thermal_gate,
-            browser,
+            browser: Some(browser),
         }
     }
 
@@ -125,6 +128,17 @@ impl Runner {
             return Err(Error::ApprovalMismatch);
         }
 
+        let mut browser = match &self.browser {
+            Some(spec) => spec.command(),
+            None => {
+                let script = resolve_browser_script(
+                    std::env::var_os("KIRZNER_BROWSER_PREFILL_SCRIPT"),
+                    std::env::current_exe().ok().as_deref(),
+                    Path::is_file,
+                )?;
+                CommandSpec::new("node", [OsString::from("--"), script.into_os_string()]).command()
+            }
+        };
         let mut gate = self.thermal_gate.command();
         copy_env(
             &mut gate,
@@ -169,7 +183,6 @@ impl Runner {
         *version = Some(current);
         drop(session);
 
-        let mut browser = self.browser.command();
         copy_env(
             &mut browser,
             &[
@@ -184,6 +197,7 @@ impl Runner {
                 "LC_ALL",
                 "CHROMIUM_PATH",
                 "PLAYWRIGHT_BROWSERS_PATH",
+                "KIRZNER_PLAYWRIGHT_CORE_PATH",
             ],
         );
         browser
@@ -265,7 +279,7 @@ impl Error {
             Self::Lock => ("error", "lock_unavailable"),
             Self::ThermalGate => ("error", "thermal_gate_error"),
             Self::RuntimeFiles => ("error", "runtime_files_error"),
-            Self::RunnerFailed => ("error", "runner_failed"),
+            Self::ScriptMissing(_) | Self::RunnerFailed => ("error", "runner_failed"),
             Self::Interrupted => ("error", "runner_interrupted"),
             Self::Credential(error) => {
                 use crate::credentials::Error as CredentialError;
@@ -339,6 +353,34 @@ fn copy_env(command: &mut Command, names: &[&str]) {
             command.env(name, value);
         }
     }
+}
+
+fn resolve_browser_script(
+    override_path: Option<OsString>,
+    executable: Option<&Path>,
+    mut is_file: impl FnMut(&Path) -> bool,
+) -> Result<PathBuf> {
+    let script = "scripts/browser-prefill.mjs";
+    let mut paths = Vec::new();
+    if let Some(path) = override_path.filter(|path| !path.is_empty()) {
+        paths.push(PathBuf::from(path));
+    }
+    if let Some(dir) = executable.and_then(Path::parent) {
+        paths.push(dir.join(script));
+        if dir.file_name().is_some_and(|name| name == "bin")
+            && let Some(prefix) = dir.parent()
+        {
+            paths.push(prefix.join(script));
+        }
+    }
+    paths.push(PathBuf::from(script));
+
+    if let Some(path) = paths.iter().find(|path| is_file(path)) {
+        return Ok(path.clone());
+    }
+    Err(Error::ScriptMissing(format!(
+        "Cannot find the browser prefill script. Checked {paths:?} (relative paths are from the current directory). Set KIRZNER_BROWSER_PREFILL_SCRIPT to the path of browser-prefill.mjs."
+    )))
 }
 
 fn lock(data_dir: &Path) -> Result<File> {
@@ -461,5 +503,54 @@ impl SecretFile {
 impl Drop for SecretFile {
     fn drop(&mut self) {
         let _ = self.erase();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefill_script_search_uses_first_available_path() {
+        let executable = Path::new("/install/bin/kirzner");
+        let paths = [
+            Path::new("/custom/prefill.mjs"),
+            Path::new("/install/bin/scripts/browser-prefill.mjs"),
+            Path::new("/install/scripts/browser-prefill.mjs"),
+            Path::new("scripts/browser-prefill.mjs"),
+        ];
+        for (index, expected) in paths.iter().enumerate() {
+            let found = resolve_browser_script(Some(paths[0].into()), Some(executable), |path| {
+                paths[index..].contains(&path)
+            })
+            .unwrap();
+            assert_eq!(found.as_path(), *expected);
+        }
+    }
+
+    #[test]
+    fn prefill_script_error_lists_checked_paths_and_override() {
+        let mut checked = Vec::new();
+        let error = resolve_browser_script(
+            Some(OsString::new()),
+            Some(Path::new("/build/debug/kirzner")),
+            |path| {
+                checked.push(path.to_owned());
+                false
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            checked,
+            [
+                PathBuf::from("/build/debug/scripts/browser-prefill.mjs"),
+                PathBuf::from("scripts/browser-prefill.mjs"),
+            ]
+        );
+        let message = error.to_string();
+        for path in &checked {
+            assert!(message.contains(path.to_str().unwrap()));
+        }
+        assert!(message.contains("KIRZNER_BROWSER_PREFILL_SCRIPT"));
     }
 }
