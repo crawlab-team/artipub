@@ -17,7 +17,7 @@ pub(super) fn valid_alt(alt: &str) -> bool {
 }
 
 impl ApprovedImage {
-    pub(super) fn inspect(directory: &Path, image: &BlueskyImage) -> Result<Self, String> {
+    pub(crate) fn inspect(directory: &Path, image: &BlueskyImage) -> Result<Self, String> {
         let bytes = read_image(directory, &image.path)?;
         let (mime, dimensions) = image_header(&bytes)
             .ok_or_else(|| format!("Invalid PNG, JPEG or WebP header: {}", image.path))?;
@@ -46,7 +46,7 @@ impl ApprovedImage {
 }
 
 impl ImageIdentity {
-    pub(super) fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         valid_digest(&self.sha256)
             && matches!(
                 self.mime_type.as_str(),

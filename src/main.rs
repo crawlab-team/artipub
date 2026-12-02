@@ -56,6 +56,8 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     kirzner publish x --credential <id> --post <publication.json> [--approval-hash <sha256>]\n  \
     kirzner publish x --campaign <slug> --post <post-slug> [--credential <id>] \
     [--allow-draft] [--allow-held] [--reply-to <tweet-id>] [--approval-hash <sha256>]\n  \
+    kirzner publish bluesky --campaign <slug> --post <post-slug> [--credential <id>] \
+    [--allow-draft] [--allow-held] [--approval-hash <sha256>]\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
 
@@ -462,6 +464,13 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         && command == "x"
     {
         x_cli(&data, rest).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [group, command, rest @ ..] = args.as_slice()
+        && group == "publish"
+        && command == "bluesky"
+    {
+        bluesky_cli(&data, rest).await?;
         return Ok(ExitCode::SUCCESS);
     }
     if let [group, command, rest @ ..] = args.as_slice()
@@ -1121,7 +1130,7 @@ async fn linkedin_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std:
     Ok(())
 }
 
-struct XPublishFlags<'a> {
+struct PublishPostFlags<'a> {
     post: &'a OsStr,
     campaign: Option<&'a str>,
     credential: Option<&'a str>,
@@ -1131,7 +1140,16 @@ struct XPublishFlags<'a> {
     allow_held: bool,
 }
 
-impl<'a> XPublishFlags<'a> {
+impl<'a> PublishPostFlags<'a> {
+    fn bluesky(args: &'a [OsString]) -> io::Result<(Self, &'a str)> {
+        let flags = Self::parse(args)?;
+        let campaign = flags.campaign.ok_or_else(usage)?;
+        if flags.reply_to.is_some() {
+            return Err(usage());
+        }
+        Ok((flags, campaign))
+    }
+
     fn parse(mut args: &'a [OsString]) -> io::Result<Self> {
         let mut values = BTreeMap::new();
         let mut allow_draft = false;
@@ -1182,7 +1200,7 @@ impl<'a> XPublishFlags<'a> {
 }
 
 async fn x_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    let flags = XPublishFlags::parse(args)?;
+    let flags = PublishPostFlags::parse(args)?;
     if let Some(campaign) = flags.campaign {
         let post_slug = text(flags.post)?;
         let business = open_business_store(data).await?;
@@ -1265,6 +1283,48 @@ async fn x_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+async fn bluesky_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let (flags, campaign) = PublishPostFlags::bluesky(args)?;
+    let post_slug = text(flags.post)?;
+    let business = if flags.hash.is_some() {
+        open_business_store(data).await?
+    } else {
+        let url = format!("sqlite://{}", data.join("kirzner.sqlite3").display());
+        BusinessStore::connect_readonly(&url).await?
+    };
+    let campaigns = business.campaign_store();
+    let database = business.credential_database();
+    let post = campaigns
+        .resolve_bluesky_post(
+            campaign,
+            post_slug,
+            data,
+            flags.allow_draft,
+            flags.allow_held,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let credential = campaigns_track::bluesky_campaign_credential(&database, flags.credential)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(hash) = flags.hash {
+        let receipt = campaigns
+            .publish_bluesky(
+                &database,
+                &credentials::Actor::system(),
+                &credential,
+                post,
+                hash,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        println!("{}", serde_json::to_string_pretty(&receipt)?);
+    } else {
+        println!("{}", post.approval_hash(&credential)?);
+    }
+    Ok(())
+}
+
 fn print_package(result: publish::Packaged) {
     println!(
         "{} {} {}",
@@ -1342,7 +1402,7 @@ mod tests {
             "hash",
         ]
         .map(OsString::from);
-        let flags = XPublishFlags::parse(&file).unwrap();
+        let flags = PublishPostFlags::parse(&file).unwrap();
         assert_eq!(flags.campaign, None);
         assert_eq!(flags.post, OsStr::new("publication.json"));
         assert_eq!(flags.credential, Some("member"));
@@ -1359,7 +1419,7 @@ mod tests {
             "42",
         ]
         .map(OsString::from);
-        let flags = XPublishFlags::parse(&campaign).unwrap();
+        let flags = PublishPostFlags::parse(&campaign).unwrap();
         assert_eq!(flags.campaign, Some("warmup"));
         assert_eq!(flags.post, OsStr::new("post"));
         assert_eq!(flags.credential, None);
@@ -1375,18 +1435,76 @@ mod tests {
         ] {
             let mut args = file.to_vec();
             args.extend(extra.iter().copied().map(OsString::from));
-            assert!(XPublishFlags::parse(&args).is_err(), "{args:?}");
+            assert!(PublishPostFlags::parse(&args).is_err(), "{args:?}");
         }
         for args in [
             ["--campaign", "-warmup", "--post", "post"],
             ["--campaign", "warmup", "--post", "-post"],
             ["--credential", "member", "--post", "--allow-held"],
         ] {
-            assert!(XPublishFlags::parse(&args.map(OsString::from)).is_err());
+            assert!(PublishPostFlags::parse(&args.map(OsString::from)).is_err());
         }
         let mut duplicate = campaign.to_vec();
         duplicate.push(OsString::from("--allow-held"));
-        assert!(XPublishFlags::parse(&duplicate).is_err());
+        assert!(PublishPostFlags::parse(&duplicate).is_err());
+    }
+
+    #[test]
+    fn bluesky_flags_require_campaign_and_post_and_allow_only_supported_options() {
+        let args = [
+            "--allow-held",
+            "--campaign",
+            "campaign",
+            "--post",
+            "post",
+            "--allow-draft",
+            "--credential",
+            "credential",
+            "--approval-hash",
+            "hash",
+        ]
+        .map(OsString::from);
+        let (flags, campaign) = PublishPostFlags::bluesky(&args).unwrap();
+        assert_eq!(campaign, "campaign");
+        assert_eq!(flags.post, OsStr::new("post"));
+        assert_eq!(flags.credential, Some("credential"));
+        assert_eq!(flags.hash, Some("hash"));
+        assert!(flags.allow_draft && flags.allow_held);
+
+        for args in [
+            &["--campaign", "campaign"][..],
+            &["--credential", "credential", "--post", "post"],
+            &["--campaign", "-campaign", "--post", "post"],
+            &["--campaign", "campaign", "--post", "--allow-draft"],
+            &[
+                "--campaign",
+                "campaign",
+                "--post",
+                "post",
+                "--reply-to",
+                "42",
+            ],
+            &["--campaign", "campaign", "--post", "post", "--unknown"],
+            &[
+                "--campaign",
+                "campaign",
+                "--post",
+                "post",
+                "--post",
+                "other",
+            ],
+            &[
+                "--campaign",
+                "campaign",
+                "--post",
+                "post",
+                "--allow-held",
+                "--allow-held",
+            ],
+        ] {
+            let args: Vec<_> = args.iter().copied().map(OsString::from).collect();
+            assert!(PublishPostFlags::bluesky(&args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

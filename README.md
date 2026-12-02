@@ -251,6 +251,11 @@ Readiness errors cause exit code 1 only for approved channels without a hold.
 Use `kirzner publish x --campaign <slug> --post <post-slug>` to get the
 approval hash for a staged X item. The hash-approved run publishes the item
 and records the confirmed URL. See [X credentials and publishing](docs/credentials.md).
+Use `kirzner publish bluesky --campaign <slug> --post <post-slug>` to get
+the approval hash for a staged Bluesky item. Pass the reviewed hash with
+`--approval-hash` to publish using a stored app password. Kirzner records
+the URL after Bluesky's public AppView confirms the post. See
+[Bluesky credentials and publishing](docs/credentials.md#publish-a-staged-bluesky-post).
 
 - At the top level, provide `slug`, `title`, `start_date`, `end_date`, and
   `posts`. `id` defaults to the slug and `description` is optional. Use

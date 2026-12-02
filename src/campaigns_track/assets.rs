@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
@@ -54,6 +54,28 @@ pub(crate) struct StoredAsset {
 }
 
 impl Asset {
+    pub(super) fn checked_content_path(&self, directory: &Path) -> Result<PathBuf> {
+        if !valid_digest(&self.id)
+            || self.sha256 != self.id
+            || self.stored_path != format!("files/{}", self.id)
+        {
+            return Err(Error::invalid(format!(
+                "Invalid campaign asset metadata: {}",
+                self.relative_path
+            )));
+        }
+        let path = directory.join(&self.id);
+        if !fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
+            || !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+        {
+            return Err(Error::invalid(format!(
+                "Campaign asset is missing or not a regular file: {}",
+                path.display()
+            )));
+        }
+        Ok(path)
+    }
+
     pub(super) fn into_public(self, campaign_id: &str) -> PublicAsset {
         PublicAsset {
             download_url: format!("/api/campaigns/{campaign_id}/assets/{}?download=1", self.id),

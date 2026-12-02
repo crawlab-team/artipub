@@ -27,6 +27,8 @@ pub use workspace::{
 };
 
 pub(crate) use approval::bluesky_handle as valid_bluesky_handle;
+pub(crate) use approval::valid_bluesky_text;
+pub(crate) use bluesky::Evidence as BlueskyEvidence;
 
 pub(crate) fn provider_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     builder
