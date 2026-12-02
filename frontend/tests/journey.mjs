@@ -171,7 +171,7 @@ async function seedPublishing(page) {
   return { article, byPlatform, experiment_id }
 }
 
-async function assertLayout(page, width, theme, expectedForms = 0) {
+async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = {}) {
   const layout = await page.evaluate(() => {
     const small = []
     const walker = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT)
@@ -182,6 +182,9 @@ async function assertLayout(page, width, theme, expectedForms = 0) {
       if (!range.getClientRects().length) continue
       const font = parseFloat(getComputedStyle(node.parentElement).fontSize)
       if (font < 15) small.push(node.textContent.trim())
+    }
+    for (const input of document.querySelectorAll('main input[type="url"]')) {
+      if (input.getClientRects().length && parseFloat(getComputedStyle(input).fontSize) < 15) small.push(input.type)
     }
     return {
       outer: window.innerWidth, inner: document.documentElement.scrollWidth,
@@ -198,8 +201,8 @@ async function assertLayout(page, width, theme, expectedForms = 0) {
   assert.deepEqual(layout.small, [])
   assert.equal(layout.dark, theme === 'dark')
   assert.ok(layout.grids.every(count => count <= (width === 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
-  assert.equal(await page.locator('main form:visible').count(), expectedForms)
-  assert.equal(await page.locator('main textarea:visible, main input:visible').count(), expectedForms, 'Agent authoring inputs are hidden')
+  assert.equal(await page.locator('main form:visible').count(), forms)
+  assert.equal(await page.locator('main textarea:visible, main input:visible').count(), inputs)
 }
 
 async function visit(page, path, heading, origin = base) {
@@ -369,7 +372,7 @@ async function verifyDirectory(page, variant) {
   await unlock.getByText('kirzner credentials issue-token --scope owner --actor owner', { exact: true }).waitFor()
   assert.equal(await unlock.getByLabel('Owner token', { exact: true }).getAttribute('type'), 'password')
   assert.equal(await main.getByRole('article').count(), 0)
-  await assertLayout(page, variant.width, variant.theme, 1)
+  await assertLayout(page, variant.width, variant.theme, { forms: 1 })
   await capture(page, 'credentials', variant)
 }
 
@@ -522,6 +525,8 @@ async function verifyCampaignJourney(browser) {
       const matrix = page.getByRole('region', { name: 'Post channels', exact: true })
       const channelNames = () => matrix.getByRole('listitem').evaluateAll(rows => rows.map(row => row.getAttribute('aria-label')))
       const language = name => matrix.getByRole('button', { name, exact: true })
+      const v2ex = matrix.getByRole('listitem', { name: 'V2EX', exact: true })
+      const liveUrl = scope => scope.getByRole('textbox', { name: 'Live URL (optional)', exact: true })
       const xhs = matrix.getByRole('listitem', { name: '小红书', exact: true })
       const pack = page.getByRole('dialog', { name: '小红书 Handoff Pack', exact: true })
       for (const width of [1280, 390]) {
@@ -544,8 +549,44 @@ async function verifyCampaignJourney(browser) {
         await language('ZH').click()
         assert.deepEqual(await channelNames(), ['WeChat', 'V2EX', '掘金', '知乎', '小红书'])
         await matrix.getByRole('listitem', { name: 'WeChat', exact: true }).getByText('Pack', { exact: true }).waitFor()
-        await matrix.getByRole('listitem', { name: 'V2EX', exact: true }).getByText('Manual only', { exact: true }).waitFor()
-        await assertLayout(page, width, 'light')
+        await v2ex.getByText('Manual only', { exact: true }).waitFor()
+        const urlInput = liveUrl(v2ex)
+        await urlInput.waitFor()
+        await assertLayout(page, width, 'light', { inputs: 5 })
+        const mark = v2ex.getByRole('button', { name: 'Mark Posted', exact: true })
+        const markV2ex = async () => {
+          const [response] = await Promise.all([
+            page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/v2ex/mark-posted')),
+            width === 390 ? mark.tap() : mark.click(),
+          ])
+          return response
+        }
+        const invalidUrl = 'http://example.com/synthetic-v2ex'
+        await urlInput.fill(invalidUrl)
+        assert.equal(await liveUrl(xhs).inputValue(), '')
+        await matrix.getByRole('button', { name: 'Post 2', exact: true }).click()
+        assert.equal(await urlInput.inputValue(), '')
+        await matrix.getByRole('button', { name: 'Post 1', exact: true }).click()
+        assert.equal(await urlInput.inputValue(), invalidUrl)
+        const rejected = await markV2ex()
+        assert.equal(rejected.status(), 422)
+        await v2ex.getByRole('alert').filter({ hasText: /^Campaign links must be HTTPS URLs without credentials$/ }).waitFor()
+        assert.equal(await urlInput.inputValue(), invalidUrl)
+        assert.equal(await v2ex.getByRole('link', { name: 'Open live', exact: true }).count(), 0)
+        const publishedUrl = `https://example.com/synthetic-v2ex-${width}`
+        await urlInput.fill(`  ${publishedUrl}  `)
+        const published = await markV2ex()
+        assert.equal(published.status(), 200, await published.text())
+        assert.deepEqual(published.request().postDataJSON(), { posted_url: publishedUrl })
+        const live = v2ex.getByRole('link', { name: 'Open live', exact: true })
+        await live.waitFor()
+        assert.equal(await live.getAttribute('href'), publishedUrl)
+        assert.equal(await live.getAttribute('target'), '_blank')
+        assert.equal((await detail()).posts[0].channels.find(item => item.channel === 'v2ex').posted_url, publishedUrl)
+        await v2ex.getByRole('button', { name: 'Undo posted', exact: true }).click()
+        await urlInput.waitFor()
+        assert.equal(await urlInput.inputValue(), '')
+
         const prefillCommand = channel => `kirzner browser prefill --campaign ${slug} --post post-1 --channel ${channel}`
         if (width === 1280) {
           for (const [name, channel] of [['WeChat', 'wechat_oa'], ['掘金', 'juejin'], ['知乎', 'zhihu'], ['V2EX', null]]) {
@@ -566,9 +607,10 @@ async function verifyCampaignJourney(browser) {
         await pack.getByText(prefillCommand('xiaohongshu'), { exact: true }).waitFor()
         assert.equal(await pack.getByRole('link', { name: 'Open 小红书', exact: true }).getAttribute('href'),
           'https://creator.xiaohongshu.com/publish/publish')
-        assert.equal(await pack.locator('input, textarea, form').count(), 0)
+        await liveUrl(pack).waitFor()
+        assert.equal(await pack.locator('input, textarea, form').count(), 1)
         assert.equal(await pack.evaluate(element => element.scrollWidth <= element.clientWidth), true)
-        await assertLayout(page, width, 'light')
+        await assertLayout(page, width, 'light', { inputs: 6 })
         const assets = (await detail()).posts[0].channels.at(-1).assets
         const files = pack.getByRole('link', { name: /^Download image/ })
         assert.deepEqual(await files.evaluateAll(links => links.map(link => link.getAttribute('href'))),
@@ -603,8 +645,10 @@ async function verifyCampaignJourney(browser) {
             pack.getByRole('button', { name: 'Mark Posted', exact: true }).tap(),
           ])
           assert.equal(marked.status(), 200)
-          assert.equal(marked.request().postData(), null)
-          assert.equal((await marked.json()).owner_steps, 3)
+          assert.deepEqual(marked.request().postDataJSON(), {})
+          const posted = await marked.json()
+          assert.equal(posted.posted_url, null)
+          assert.equal(posted.owner_steps, 3)
           await pack.getByRole('button', { name: 'Undo posted', exact: true }).waitFor()
           assert.equal(await pack.getByRole('button', { name: 'Copy prefill command', exact: true }).count(), 0)
         }
@@ -1020,7 +1064,7 @@ async function verifyOwnerJourney(browser) {
       await page.reload()
       await unlock.waitFor()
       assert.equal(await ownerInput.inputValue(), '')
-      await assertLayout(page, 390, 'dark', 1)
+      await assertLayout(page, 390, 'dark', { forms: 1 })
     } finally {
       await context.close()
     }

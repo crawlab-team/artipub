@@ -43,11 +43,15 @@ export const campaignsPath = '/api/campaigns'
 export const campaignPath = (id: string) => `${campaignsPath}/${encodeURIComponent(id)}`
 export const campaignAssetPath = (campaign: string, id: string) => `${campaignPath(campaign)}/assets/${encodeURIComponent(id)}`
 
-export async function campaignRequest<T>(path: string, method = 'GET'): Promise<T> {
-  const response = await fetch(path, { method })
+export async function campaignRequest<T>(path: string, method = 'GET', body?: { posted_url?: string }): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { error?: string } | null
-    throw new Error(body?.error ?? `Campaign request failed (${response.status})`)
+    const error = await response.json().catch(() => null) as { error?: string } | null
+    throw new Error(error?.error ?? `Campaign request failed (${response.status})`)
   }
   return response.json() as Promise<T>
 }
