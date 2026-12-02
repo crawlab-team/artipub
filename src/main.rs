@@ -1,5 +1,5 @@
 use kirzner::{
-    AppState, BusinessStore, browser_runner, campaign, credentials, linkedin,
+    AppState, BusinessStore, browser_runner, campaign, campaigns_track, credentials, linkedin,
     model::{Command, DraftEvidenceKind, OverwriteCheck},
     monitoring::{Collector, Platforms},
     publish, router_with_allowed_origins, x,
@@ -54,6 +54,8 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     kirzner browser prefill --campaign <slug> --post <post-slug> [--channel <platform>] \
     [--credential <id>] [--allow-draft] [--allow-held] [--approval-hash <sha256>]\n  \
     kirzner publish x --credential <id> --post <publication.json> [--approval-hash <sha256>]\n  \
+    kirzner publish x --campaign <slug> --post <post-slug> [--credential <id>] \
+    [--allow-draft] [--allow-held] [--reply-to <tweet-id>] [--approval-hash <sha256>]\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
 
@@ -1119,10 +1121,110 @@ async fn linkedin_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+struct XPublishFlags<'a> {
+    post: &'a OsStr,
+    campaign: Option<&'a str>,
+    credential: Option<&'a str>,
+    hash: Option<&'a str>,
+    reply_to: Option<&'a str>,
+    allow_draft: bool,
+    allow_held: bool,
+}
+
+impl<'a> XPublishFlags<'a> {
+    fn parse(mut args: &'a [OsString]) -> io::Result<Self> {
+        let mut values = BTreeMap::new();
+        let mut allow_draft = false;
+        let mut allow_held = false;
+        while let [flag, rest @ ..] = args {
+            let key = text(flag)?;
+            args = match (key, rest) {
+                ("--allow-draft", rest) if !allow_draft => {
+                    allow_draft = true;
+                    rest
+                }
+                ("--allow-held", rest) if !allow_held => {
+                    allow_held = true;
+                    rest
+                }
+                (
+                    "--campaign" | "--credential" | "--post" | "--reply-to" | "--approval-hash",
+                    [value, rest @ ..],
+                ) if !value.as_encoded_bytes().starts_with(b"-") => {
+                    if values.insert(key, value.as_os_str()).is_some() {
+                        return Err(usage());
+                    }
+                    rest
+                }
+                _ => return Err(usage()),
+            };
+        }
+        let get = |key| values.get(key).copied().map(text).transpose();
+        let post = *values.get("--post").ok_or_else(usage)?;
+        let campaign = get("--campaign")?;
+        let credential = get("--credential")?;
+        let reply_to = get("--reply-to")?;
+        if campaign.is_none()
+            && (credential.is_none() || allow_draft || allow_held || reply_to.is_some())
+        {
+            return Err(usage());
+        }
+        Ok(Self {
+            post,
+            campaign,
+            credential,
+            hash: get("--approval-hash")?,
+            reply_to,
+            allow_draft,
+            allow_held,
+        })
+    }
+}
+
 async fn x_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    let flags = flags_optional(args, &["--credential", "--post"], &["--approval-hash"])?;
-    let credential = text(flags["--credential"])?;
-    let path = Path::new(flags["--post"]);
+    let flags = XPublishFlags::parse(args)?;
+    if let Some(campaign) = flags.campaign {
+        let post_slug = text(flags.post)?;
+        let business = open_business_store(data).await?;
+        let campaigns = business.campaign_store();
+        let post = campaigns
+            .resolve_x_post(
+                campaign,
+                post_slug,
+                data,
+                flags.allow_draft,
+                flags.allow_held,
+                flags.reply_to.map(str::to_owned),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let store = business
+            .credential_database()
+            .open(credentials::crypto::Keys::from_env()?)
+            .await?;
+        let credential = campaigns_track::x_campaign_credential(&store, flags.credential)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Some(hash) = flags.hash {
+            let receipt = campaigns
+                .publish_x(
+                    &x::X::live()?,
+                    &store,
+                    &credentials::Actor::system(),
+                    &credential,
+                    post,
+                    hash,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+        } else {
+            println!("{}", x::approval_hash(&credential, post.publication())?);
+        }
+        return Ok(());
+    }
+    let credential = flags.credential.ok_or_else(usage)?;
+    let path = Path::new(flags.post);
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(1024 * 1024 + 1)
@@ -1140,7 +1242,7 @@ async fn x_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error:
     {
         image.path = directory.join(&image.path);
     }
-    if let Some(hash) = flags.get("--approval-hash") {
+    if let Some(hash) = flags.hash {
         let store = open_business_store(data)
             .await?
             .credential_database()
@@ -1152,7 +1254,7 @@ async fn x_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error:
                 &credentials::Actor::system(),
                 credential,
                 &publication,
-                text(hash)?,
+                hash,
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -1228,6 +1330,64 @@ mod tests {
         Actor, Provider,
         crypto::{Keys, MasterKey},
     };
+
+    #[test]
+    fn x_publish_flags_validate_file_and_campaign_modes() {
+        let file = [
+            "--credential",
+            "member",
+            "--post",
+            "publication.json",
+            "--approval-hash",
+            "hash",
+        ]
+        .map(OsString::from);
+        let flags = XPublishFlags::parse(&file).unwrap();
+        assert_eq!(flags.campaign, None);
+        assert_eq!(flags.post, OsStr::new("publication.json"));
+        assert_eq!(flags.credential, Some("member"));
+        assert_eq!(flags.hash, Some("hash"));
+
+        let campaign = [
+            "--allow-held",
+            "--campaign",
+            "warmup",
+            "--post",
+            "post",
+            "--allow-draft",
+            "--reply-to",
+            "42",
+        ]
+        .map(OsString::from);
+        let flags = XPublishFlags::parse(&campaign).unwrap();
+        assert_eq!(flags.campaign, Some("warmup"));
+        assert_eq!(flags.post, OsStr::new("post"));
+        assert_eq!(flags.credential, None);
+        assert_eq!(flags.reply_to, Some("42"));
+        assert!(flags.allow_held && flags.allow_draft);
+
+        for extra in [
+            &["--allow-draft"][..],
+            &["--allow-held"],
+            &["--reply-to", "42"],
+            &["--surprise", "value"],
+            &["--post", "another.json"],
+        ] {
+            let mut args = file.to_vec();
+            args.extend(extra.iter().copied().map(OsString::from));
+            assert!(XPublishFlags::parse(&args).is_err(), "{args:?}");
+        }
+        for args in [
+            ["--campaign", "-warmup", "--post", "post"],
+            ["--campaign", "warmup", "--post", "-post"],
+            ["--credential", "member", "--post", "--allow-held"],
+        ] {
+            assert!(XPublishFlags::parse(&args.map(OsString::from)).is_err());
+        }
+        let mut duplicate = campaign.to_vec();
+        duplicate.push(OsString::from("--allow-held"));
+        assert!(XPublishFlags::parse(&duplicate).is_err());
+    }
 
     #[test]
     fn campaign_channel_accepts_wechat_alias() {

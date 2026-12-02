@@ -248,6 +248,9 @@ content, assets, and publication evidence.
 Run `kirzner campaign-track preflight <slug> [--post <post-slug>] [--json]`
 to check staged copy, local images, and stored credential status offline.
 Readiness errors cause exit code 1 only for approved channels without a hold.
+Use `kirzner publish x --campaign <slug> --post <post-slug>` to get the
+approval hash for a staged X item. The hash-approved run publishes the item
+and records the confirmed URL. See [X credentials and publishing](docs/credentials.md).
 
 - At the top level, provide `slug`, `title`, `start_date`, `end_date`, and
   `posts`. `id` defaults to the slug and `description` is optional. Use

@@ -12,6 +12,7 @@ use base64::{
 };
 use kirzner::{
     AppState, BusinessStore,
+    campaigns_track::{CHANNELS, XCampaignPublishError, x_campaign_credential},
     credentials::{
         Actor, AuditFilter, Database, Error, Store,
         auth::Scope,
@@ -649,6 +650,12 @@ async fn concurrent_calls_refresh_an_expired_token_once_and_save_an_encrypted_ve
     f.mock.expires_in.store(1, Ordering::SeqCst);
     let member = f.connect().await;
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let expires_at = f.store.get(&member).await.unwrap().expires_at.unwrap();
+    assert!(
+        OffsetDateTime::parse(&expires_at, &time::format_description::well_known::Rfc3339).unwrap()
+            < OffsetDateTime::now_utc()
+    );
+    assert_eq!(x_campaign_credential(&f.store, None).await.unwrap(), member);
     let verify = format!("/api/credentials/{member}/verify");
     let collector = f.collector();
     let (response, collected) = tokio::join!(
@@ -995,4 +1002,184 @@ async fn invalid_receipts_and_untrusted_redirects_stop_publishing() {
         )
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn campaign_publishing_selects_only_x_members() {
+    let f = Fixture::new().await;
+    let select = |id| x_campaign_credential(&f.store, id);
+    let app = f.store.list().await.unwrap().pop().unwrap();
+    assert!(matches!(
+        select(None).await,
+        Err(XCampaignPublishError::NoActiveMember)
+    ));
+    assert!(matches!(
+        select(Some(&app.id)).await,
+        Err(XCampaignPublishError::NotMember)
+    ));
+    assert!(matches!(
+        select(Some("invalid-id")).await,
+        Err(XCampaignPublishError::Credential(Error::Invalid))
+    ));
+
+    let first = f.connect().await;
+    assert_eq!(select(None).await.unwrap(), first);
+    *f.mock.profile_id.lock().unwrap() = "9876".into();
+    f.connect().await;
+    assert!(matches!(
+        select(None).await,
+        Err(XCampaignPublishError::MultipleActiveMembers)
+    ));
+    assert_eq!(select(Some(&first)).await.unwrap(), first);
+    f.store.revoke(&f.actor, &first).await.unwrap();
+    assert!(matches!(
+        select(Some(&first)).await,
+        Err(XCampaignPublishError::Credential(Error::Unavailable))
+    ));
+    assert_ne!(select(None).await.unwrap(), first);
+}
+
+async fn stage_x_campaign(f: &Fixture, status: &str) {
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC").unwrap();
+    std::fs::write(f._scratch.0.join("image.png"), png).unwrap();
+    let manifest = f._scratch.0.join("campaign.json");
+    let channels = CHANNELS.map(|channel| {
+        let mut item = json!({
+            "channel": channel,
+            "mode": if channel == "v2ex" { "manual_only" } else { "pack" },
+            "copy_text": format!("Synthetic {channel} copy"),
+        });
+        if channel == "x" {
+            item["status"] = json!(status);
+            item["assets"] = json!([{"path": "image.png", "alt_text": "One synthetic pixel"}]);
+        }
+        item
+    });
+    std::fs::write(
+        &manifest,
+        serde_json::to_vec(&json!({
+            "id": "campaign-id", "slug": "warmup", "title": "Synthetic campaign",
+            "start_date": "2026-12-02", "end_date": "2026-12-02",
+            "posts": [{
+                "id": "post-id", "slug": "first-post", "seq": 1,
+                "title": "Synthetic post", "target_date": "2026-12-02",
+                "approval_ref": "synthetic-review", "channels": channels,
+            }],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    f.business
+        .campaign_store()
+        .import(&manifest, &f._scratch.0)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn campaign_publish_checks_approval_and_records_the_confirmed_url() {
+    let f = Fixture::new().await;
+    let member = f.connect().await;
+    f.mock.calls.lock().unwrap().clear();
+    stage_x_campaign(&f, "draft").await;
+    let campaigns = f.business.campaign_store();
+    let resolve = || {
+        campaigns.resolve_x_post(
+            "warmup",
+            "first-post",
+            &f._scratch.0,
+            true,
+            false,
+            Some("99".into()),
+        )
+    };
+    let sql = sqlx::SqlitePool::connect(&f._scratch.url()).await.unwrap();
+    let read = || {
+        sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+            "SELECT status, posted_url, posted_at FROM campaign_channel_items
+         WHERE campaign_id = 'campaign-id' AND post_id = 'post-id' AND channel = 'x'",
+        )
+        .fetch_one(&sql)
+    };
+    let post = resolve().await.unwrap();
+    assert!(post.publication().posts[0].images[0].path.is_absolute());
+    let hash = x::approval_hash(&member, post.publication()).unwrap();
+    let error = campaigns
+        .publish_x(&f.x, &f.store, &f.actor, &member, post, &"0".repeat(64))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, XCampaignPublishError::Publish(error) if error.source == Error::XApprovalMismatch)
+    );
+    assert!(f.mock.calls.lock().unwrap().is_empty());
+    assert_eq!(read().await.unwrap(), ("draft".into(), None, None));
+
+    let receipt = campaigns
+        .publish_x(
+            &f.x,
+            &f.store,
+            &f.actor,
+            &member,
+            resolve().await.unwrap(),
+            &hash,
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.x_receipt.tweet_ids, ["101"]);
+    assert_eq!(receipt.x_receipt.approval_hash, hash);
+    assert_eq!(receipt.published_url, "https://x.com/i/status/101");
+    assert_eq!(
+        f.mock.posts.lock().unwrap().as_slice(),
+        [json!({
+            "text": "Synthetic x copy", "reply": {"in_reply_to_tweet_id": "99"},
+            "media": {"media_ids": ["555"]},
+        })]
+    );
+    assert_eq!(
+        f.mock.alts.lock().unwrap().as_slice(),
+        ["One synthetic pixel"]
+    );
+    let (status, url, at) = read().await.unwrap();
+    assert_eq!(status, "posted");
+    assert_eq!(url.as_deref(), Some(receipt.published_url.as_str()));
+    assert!(at.is_some());
+    assert!(
+        matches!(resolve().await, Err(kirzner::campaigns_track::Error::Invalid(message)) if message.contains("already-posted"))
+    );
+    assert_eq!(f.mock.posts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn campaign_publish_keeps_the_receipt_when_recording_fails() {
+    let f = Fixture::new().await;
+    let member = f.connect().await;
+    stage_x_campaign(&f, "approved").await;
+    let sql = sqlx::SqlitePool::connect(&f._scratch.url()).await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_x_record BEFORE UPDATE ON campaign_channel_items
+                 WHEN NEW.channel = 'x' AND NEW.status = 'posted'
+                 BEGIN SELECT RAISE(ABORT, 'synthetic recording failure'); END",
+    )
+    .execute(&sql)
+    .await
+    .unwrap();
+    let campaigns = f.business.campaign_store();
+    let post = campaigns
+        .resolve_x_post("warmup", "first-post", &f._scratch.0, false, false, None)
+        .await
+        .unwrap();
+    let hash = x::approval_hash(&member, post.publication()).unwrap();
+    let error = campaigns
+        .publish_x(&f.x, &f.store, &f.actor, &member, post, &hash)
+        .await
+        .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("X confirmed post IDs 101 at https://x.com/i/status/101"));
+    assert!(message.contains("Record the URL manually"));
+    let XCampaignPublishError::Reconcile { receipt, .. } = error else {
+        panic!("unexpected error: {message}");
+    };
+    assert_eq!(receipt.x_receipt.tweet_ids, ["101"]);
+    assert_eq!(receipt.x_receipt.approval_hash, hash);
+    assert_eq!(f.mock.posts.lock().unwrap().len(), 1);
 }
