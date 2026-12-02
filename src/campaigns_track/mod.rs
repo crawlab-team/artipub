@@ -162,6 +162,8 @@ pub struct Rollup {
     total_owner_steps: i64,
     avg_owner_steps_per_post: f64,
     automated_channels_count: i64,
+    prefill_channels_count: i64,
+    non_manual_channels_count: i64,
 }
 
 #[derive(Default, Deserialize)]
@@ -664,7 +666,9 @@ pub(crate) async fn rollup(
                 count(*) FILTER (WHERE status != 'posted') AS channel_items_pending,
                 coalesce(sum(owner_steps), 0) AS total_owner_steps,
                 coalesce(CAST(sum(owner_steps) AS REAL) / nullif(tracked, 0), 0.0) AS avg_owner_steps_per_post,
-                count(DISTINCT channel) FILTER (WHERE mode = 'auto') AS automated_channels_count
+                count(DISTINCT channel) FILTER (WHERE mode = 'auto') AS automated_channels_count,
+                count(DISTINCT channel) FILTER (WHERE mode = 'prefill') AS prefill_channels_count,
+                count(DISTINCT channel) FILTER (WHERE mode IN ('auto', 'prefill')) AS non_manual_channels_count
          FROM post_totals LEFT JOIN items ON true GROUP BY tracked, published",
     )
     .bind(campaign)

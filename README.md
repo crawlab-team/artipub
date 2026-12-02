@@ -264,8 +264,10 @@ the URL after Bluesky's public AppView confirms the post. See
   `channels`. The optional `id` defaults to its slug. Give each new post one entry
   for every channel (`bluesky`, `x`, `linkedin`, `wechat_oa`, `v2ex`,
   `juejin`, `zhihu`, and `xiaohongshu`).
-- Each channel has `channel` and `mode` (`auto`, `pack`, or `manual_only`).
-  Use `pack` for WeChat and `manual_only` for V2EX. Supply `copy_text`,
+- Each channel has `channel` and `mode` (`auto`, `prefill`, `pack`, or
+  `manual_only`). Use `prefill` or `pack` for WeChat and `manual_only` for
+  V2EX. Juejin, Zhihu, and Xiaohongshu also support `prefill`, which opens a
+  draft for the owner to review and publish. Supply `copy_text`,
   `tags` as a string array, an HTTPS `target_url`, and any `notes` as
   needed. `status` defaults to `approved`. Entries already posted require
   an RFC 3339 `posted_at` and can include `posted_url` and `owner_steps`.
@@ -279,6 +281,9 @@ for a text pack, three for an image pack, or zero for an automated channel.
 Set `pack_steps` per channel when a measured handoff differs. Published
 counts posts with a recorded publication on at least one channel. Average
 steps divides the recorded steps by the number of tracked posts.
+Campaign summaries count distinct channels configured as `auto` or `prefill`
+in `automated_channels_count` and `prefill_channels_count`, respectively.
+`non_manual_channels_count` counts distinct channels across both modes.
 
 ## Local data
 

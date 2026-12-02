@@ -13,7 +13,7 @@ import { inFlight, live, usePublishingView } from '../lib/publishing-view'
 import { externalHttpUrl, externalHttpsUrl } from '../lib/utils'
 
 const campaignKey = ['campaigns'] as const
-const modes = { auto: 'Automated', pack: 'Pack', manual_only: 'Manual only' }
+const modes = { auto: 'Automated', prefill: 'Browser prefill', pack: 'Pack', manual_only: 'Manual only' }
 const statuses = { approved: 'Ready', draft: 'Draft', failed: 'Failed', posted: 'Posted · Tracking' }
 const tones = { approved: undefined, draft: undefined, failed: 'error', posted: 'good' }
 const browserChannels = new Set<CampaignChannel>(['zhihu', 'juejin', 'xiaohongshu', 'wechat_oa'])
