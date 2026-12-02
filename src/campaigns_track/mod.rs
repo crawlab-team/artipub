@@ -2,8 +2,12 @@ mod assets;
 mod manifest;
 mod prefill;
 mod preflight;
+mod publish_x;
 
 pub use preflight::PreflightReport;
+pub use publish_x::{
+    XCampaignPost, XCampaignPublishError, XCampaignReceipt, x_campaign_credential,
+};
 
 use assets::{Asset, PublicAsset, StoredAsset, valid_digest};
 use manifest::{Manifest, validate_url};
@@ -160,6 +164,10 @@ pub struct Rollup {
 pub(crate) struct MarkPosted {
     posted_url: Option<String>,
     owner_steps: Option<u32>,
+    #[serde(skip)]
+    confirmed_x: bool,
+    #[serde(skip)]
+    allow_draft: bool,
 }
 
 pub(crate) enum Transition {
@@ -432,21 +440,23 @@ impl CampaignStore {
         let (campaign, post, channel) = ids;
         let now = now();
         let mut tx = self.pool.begin().await?;
-        let (row, event, unchanged) = match transition {
+        let (row, event, unchanged) = match &transition {
             Transition::MarkPosted(input) => {
                 validate_url(input.posted_url.as_deref())?;
                 let row = sqlx::query_as::<_, ChannelRow>(
                     "UPDATE campaign_channel_items SET status = 'posted', posted_url = ?, posted_at = ?,
                         owner_steps = coalesce(?, pack_steps)
                      WHERE campaign_id = ? AND post_id = ? AND channel = ?
-                        AND status IN ('approved', 'failed') RETURNING *",
+                        AND (status IN ('approved', 'failed') OR (? AND status = 'draft'))
+                     RETURNING *",
                 )
-                .bind(input.posted_url)
+                .bind(input.posted_url.as_deref())
                 .bind(&now)
                 .bind(input.owner_steps.map(i64::from))
                 .bind(campaign)
                 .bind(post)
                 .bind(channel)
+                .bind(input.allow_draft)
                 .fetch_optional(&mut *tx)
                 .await?;
                 (row, "mark_posted", "posted")
@@ -483,6 +493,14 @@ impl CampaignStore {
             if row.state.status != unchanged {
                 return Err(Error::Conflict(
                     "Channel is not in a state that permits this action",
+                ));
+            }
+            if let Transition::MarkPosted(input) = &transition
+                && input.confirmed_x
+                && row.state.posted_url != input.posted_url
+            {
+                return Err(Error::Conflict(
+                    "Campaign item already has different publication evidence",
                 ));
             }
             row

@@ -156,7 +156,7 @@ pub(super) fn valid_digest(value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn read_image(path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn read_image(path: &Path) -> io::Result<Vec<u8>> {
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

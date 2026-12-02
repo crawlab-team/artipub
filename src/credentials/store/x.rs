@@ -9,6 +9,18 @@ use crate::{
 };
 
 impl Store {
+    pub(crate) async fn x_members(&self) -> Result<Vec<Credential>> {
+        let mut conn = self.database.pool.acquire().await?;
+        self.active(&mut conn).await?;
+        Ok(sqlx::query_as(
+            "SELECT c.* FROM credentials c JOIN credential_account_bindings b
+               ON b.credential_id = c.id AND b.provider = c.provider
+             WHERE c.provider = 'x' AND c.kind = 'oauth_token' AND b.account <> 'oauth:app'",
+        )
+        .fetch_all(&mut *conn)
+        .await?)
+    }
+
     /// Import confidential X application credentials from a write-only JSON source.
     pub async fn import_x_app(&self, actor: &Actor, bytes: &[u8]) -> Result<Credential> {
         let payload = Payload::parse(Provider::X, bytes)?;

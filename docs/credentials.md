@@ -487,6 +487,29 @@ posts, use the last confirmed post as the parent for a separately reviewed
 document containing the remaining posts. X's self-serve reply rules can limit
 which parents the API accepts.
 
+To publish the X item staged under a campaign and post slug, run:
+
+```sh
+kirzner publish x --campaign <slug> --post <post-slug>
+kirzner publish x --campaign <slug> --post <post-slug> \
+  --approval-hash <reviewed-sha256>
+```
+
+Kirzner selects the only active X member credential. Pass `--credential <id>`
+to choose an account when there are several. The staged copy becomes one X
+post with its images in manifest order. Each image needs alt text. Supply
+`--reply-to <tweet-id>` on both commands to publish as a reply. Drafts and
+holds require `--allow-draft` and `--allow-held`, respectively, on both
+commands.
+
+A confirmed publish records the URL and time on the campaign item and includes
+`published_url` in the receipt. A posted item cannot be published again. If X
+confirms the post and campaign recording fails, use the URL printed in the
+error to mark the item posted in Campaigns. For a draft, record `status`,
+`posted_url`, and `posted_at` in the manifest and reimport it with
+`campaign-track import --upsert`. Rerunning the publish command could create
+a duplicate.
+
 The existing `kirzner monitoring collect` command includes X when an active
 member credential is configured. Use `--platform x` to collect only X.
 It fetches account counters and public metrics for confirmed post IDs saved by
