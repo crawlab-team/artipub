@@ -176,6 +176,7 @@ details[open] > summary { margin-bottom: 6px; }
 .campaign-images a { display: inline-flex; align-items: center; min-height: var(--control-h-touch); text-decoration: underline; }
 .field { display: grid; gap: 4px; font-weight: 680; max-width: 100%; }
 .field input, .field select { padding: 8px 10px; width: min(100%, 32rem); min-width: 0; border: 1px solid var(--color-line-strong); border-radius: var(--radius-control); background: var(--card); color: var(--foreground); font-weight: 400; }
+input[aria-invalid="true"] { border-color: var(--error); }
 .field select { width: 100%; }
 .credential-form { display: grid; justify-items: start; gap: 9px; }
 .credential-form .field { width: 100%; }
