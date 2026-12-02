@@ -406,7 +406,7 @@ async fn bluesky_collects_canonical_posts_without_body_text() {
     let value = summary(&db).await;
     exact_keys(
         &value,
-        "collected_at accounts posts page_views attention daily_series",
+        "collected_at accounts posts page_views attention daily_series publications",
     );
     assert_eq!(value["collected_at"], collected.collected_at);
     let account = &array(&value, "accounts")[0];
@@ -894,7 +894,7 @@ async fn summary_requires_monitoring_or_owner_bearer() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             data,
-            json!({"collected_at": null, "accounts": [], "posts": [], "page_views": [], "attention": [], "daily_series": []})
+            json!({"collected_at": null, "accounts": [], "posts": [], "page_views": [], "attention": [], "daily_series": [], "publications": []})
         );
     }
 }
