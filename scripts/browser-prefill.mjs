@@ -1,4 +1,4 @@
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, realpath } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
 async function exists(url) {
@@ -32,8 +32,6 @@ async function loadPlaywrightCore() {
   throw new Error(`Cannot load playwright-core. Searched ${candidates.join(', ')}. ` +
     'Set KIRZNER_PLAYWRIGHT_CORE_PATH to the installed package entry file, or install playwright-core in a node_modules directory accessible from this script.')
 }
-
-const { chromium } = await loadPlaywrightCore()
 
 const adapters = {
   juejin: {
@@ -267,10 +265,36 @@ async function fillEditor(page, adapter, draft) {
   // The owner decides whether to use the final button. The runner only reads it.
 }
 
+async function prefillReceipt(page, platform, draft, isStopped) {
+  const adapter = adapters[platform]
+  let status
+  try {
+    await fillEditor(page, adapter, draft)
+    status = 'ready_for_owner_confirm'
+  } catch (error) {
+    if (page.isClosed() || isStopped?.()) return null
+    if (!(error instanceof HumanVerification)) {
+      // A challenge can appear during a field operation or a redirect.
+      try {
+        await checkVerification(page, adapter)
+      } catch (check) {
+        error = check
+      }
+    }
+    status = error instanceof HumanVerification
+      ? 'needs_human_verification'
+      : 'needs_owner_input'
+  }
+  return {
+    status, platform, url: adapter.url,
+    ...(status === 'ready_for_owner_confirm' ? { steps_remaining: 1 } : {}),
+  }
+}
+
 async function main() {
+  const { chromium } = await loadPlaywrightCore()
   const [statePath, draftPath, platform] = process.argv.slice(2)
   if (!statePath || !draftPath || !Object.hasOwn(adapters, platform)) return 1
-  const adapter = adapters[platform]
   const draft = JSON.parse(await readFile(draftPath, 'utf8'))
   let browser
   let stopped = false
@@ -298,28 +322,9 @@ async function main() {
       page.once('close', resolve)
       browser.once('disconnected', resolve)
     })
-    let status
-    try {
-      await fillEditor(page, adapter, draft)
-      status = 'ready_for_owner_confirm'
-    } catch (error) {
-      if (page.isClosed() || stopped) return 1
-      if (!(error instanceof HumanVerification)) {
-        // A challenge can appear during a field operation or a redirect.
-        try {
-          await checkVerification(page, adapter)
-        } catch (check) {
-          error = check
-        }
-      }
-      status = error instanceof HumanVerification
-        ? 'needs_human_verification'
-        : 'needs_owner_input'
-    }
-    process.stdout.write(JSON.stringify({
-      status, platform, url: adapter.url,
-      ...(status === 'ready_for_owner_confirm' ? { steps_remaining: 1 } : {}),
-    }) + '\n')
+    const receipt = await prefillReceipt(page, platform, draft, () => stopped)
+    if (!receipt) return 1
+    process.stdout.write(JSON.stringify(receipt) + '\n')
     await closed
     return 0
   } finally {
@@ -328,9 +333,17 @@ async function main() {
   }
 }
 
-// Provider and Playwright error objects can contain private URLs or state.
-try {
-  process.exitCode = await main()
-} catch {
-  process.exitCode = 1
+const entryPath = process.argv[1] && await realpath(process.argv[1]).catch(() => process.argv[1])
+if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
+  // Provider and Playwright error objects can contain private URLs or state.
+  try {
+    process.exitCode = await main()
+  } catch {
+    process.exitCode = 1
+  }
+}
+
+export {
+  adapters, checkVerification, fillEditor, HumanVerification, loadPlaywrightCore,
+  OwnerInput, prefillReceipt, wechatDraft,
 }

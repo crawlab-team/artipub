@@ -45,6 +45,7 @@ jobs:
           frontend/node_modules/.bin/playwright-core install --with-deps chromium
           export CHROMIUM_PATH="$(find "$HOME/.cache/ms-playwright" -type f -path '*/chrome-linux64/chrome' | head -1)"
           test -n "$CHROMIUM_PATH"
+          echo "CHROMIUM_PATH=$CHROMIUM_PATH" >> "$GITHUB_ENV"
           KIRZNER_DATA_DIR=/tmp/kirzner-ci-browser KIRZNER_PORT=4317 target/debug/kirzner > /tmp/kirzner-ci-browser.log 2>&1 &
           app_pid=$!
           trap 'status=$?; if test -f /tmp/kirzner-ci-browser.log; then tail -n 200 /tmp/kirzner-ci-browser.log > test-results/app-browser.log; fi; kill "$app_pid" 2>/dev/null || true; exit "$status"' EXIT
@@ -53,6 +54,8 @@ jobs:
             sleep 0.2
           done
           KIRZNER_TEST_URL=http://127.0.0.1:4317 npm --prefix frontend run test:browser
+      - name: CN browser prefill adapters (synthetic DOM fixtures)
+        run: node scripts/verify-browser-prefill.mjs
       - name: Build release binary
         id: build-release-binary
         run: |
