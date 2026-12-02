@@ -728,6 +728,7 @@ async function verifyOwnerJourney(browser) {
       const campaignsLink = nav.getByRole('link', { name: 'Campaigns', exact: true })
       const monitoringLink = nav.getByRole('link', { name: 'Monitoring', exact: true })
       const monitoringUrl = origin + '/api/monitoring/summary'
+      const publications = main.getByRole('region', { name: 'Campaign Publications', exact: true })
       const followers = main.locator('.kpi').filter({ hasText: 'Bluesky Followers' }).getByText('42', { exact: true })
       const chart = main.getByRole('img', { name: /^Daily activity/ })
       const credentialsLink = nav.getByRole('link', { name: 'Credentials', exact: true })
@@ -869,6 +870,7 @@ async function verifyOwnerJourney(browser) {
 
       await monitoringLink.click()
       await main.getByText('No daily snapshots in this range.', { exact: true }).waitFor()
+      await publications.getByText('No campaign publications recorded yet.', { exact: true }).waitFor()
       assert.equal(await chart.count(), 0)
       assert.ok(monitoringReads > 0)
       await credentialsLink.click()
@@ -951,6 +953,46 @@ async function verifyOwnerJourney(browser) {
       await monitoringLink.click()
       await unlock.waitFor()
       seedMonitoring()
+      const publication = {
+        id: 'synthetic-publication-bluesky', campaign_id: 'synthetic-campaign',
+        campaign_slug: 'synthetic-campaign-for-cross-channel-publications', post_id: 'synthetic-post',
+        post_slug: 'synthetic-publication', title: 'SYNTHETIC · Cross-channel publication',
+        channel: 'bluesky', lang: 'EN', mode: 'auto', status: 'posted', target_url: null,
+        posted_url: 'https://example.com/synthetic-publication', posted_at: '2026-11-30T12:00:00.000Z',
+      }
+      const unsafePublication = {
+        ...publication, id: 'synthetic-publication-x', channel: 'x', mode: 'pack',
+        title: 'SYNTHETIC · Publication with unsafe URL', posted_url: 'javascript:alert(1)',
+      }
+      // Exercise the UI contract with synthetic records alongside the real metrics fixture.
+      await page.route(monitoringUrl, async route => {
+        const response = await route.fetch()
+        assert.equal(response.status(), 200)
+        const data = await response.json()
+        await route.fulfill({ response, json: { ...data, publications: [publication, unsafePublication] } })
+      })
+
+      async function assertCampaignPublications(width) {
+        const posted = publications.getByRole('listitem').filter({ hasText: publication.title })
+        await posted.getByText(publication.title, { exact: true }).waitFor()
+        const channel = posted.getByText('Bluesky', { exact: true })
+        await channel.waitFor()
+        assert.equal(await channel.evaluate(element => element.classList.contains('badge')), true)
+        await posted.getByText(publication.campaign_slug, { exact: true }).waitFor()
+        assert.equal(await posted.getByText(/Nov 30, 2026.*UTC/).getAttribute('datetime'), publication.posted_at)
+        const liveLink = posted.getByRole('link', { name: 'Open live', exact: true })
+        assert.equal(await liveLink.getAttribute('href'), publication.posted_url)
+        assert.equal(await liveLink.getAttribute('target'), '_blank')
+        assert.equal(await liveLink.getAttribute('rel'), 'noopener noreferrer')
+        const unsafe = publications.getByRole('listitem').filter({ hasText: unsafePublication.title })
+        await unsafe.getByText(unsafePublication.title, { exact: true }).waitFor()
+        assert.equal(await unsafe.getByRole('link').count(), 0)
+        assert.ok(await publications.evaluate(element => element.scrollWidth <= element.clientWidth),
+          `Campaign Publications overflows at ${width}px`)
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+          `Monitoring overflows at ${width}px with campaign publications`)
+      }
+
       await unlockOwner()
       await chart.waitFor()
       await followers.waitFor()
@@ -993,6 +1035,7 @@ async function verifyOwnerJourney(browser) {
       assert.equal(await attention.getByRole('link', { name: 'Open thread', exact: true }).getAttribute('href'), articlePostUrl)
       assert.equal(await main.locator('[href^="javascript:"], [href^="mailto:"]').count(), 0)
       assert.equal((await attention.textContent()).includes('Synthetic raw comment'), false)
+      await assertCampaignPublications(1280)
       await assertLayout(page, 1280, 'light')
       await capture(page, 'monitoring', { width: 1280, theme: 'light' })
 
@@ -1022,8 +1065,10 @@ async function verifyOwnerJourney(browser) {
       await panelSwitch.getByRole('button', { name: 'Attention & Replies', exact: true }).click()
       await attention.getByText('2 unreplied', { exact: true }).waitFor()
       assert.equal(await paths.count(), 0)
+      await assertCampaignPublications(390)
       await assertLayout(page, 390, 'dark')
       await capture(page, 'monitoring', { width: 390, theme: 'dark' })
+      await page.unroute(monitoringUrl)
       await credentialsLink.click()
       await status.waitFor()
       await assertLayout(page, 390, 'dark')

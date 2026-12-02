@@ -52,7 +52,7 @@ export type DailyActivity = {
   tracked_posts: number | null
 }
 
-type PublicationEvent = {
+export type PublicationEvent = {
   id: string
   campaign_id: string
   campaign_slug: string
