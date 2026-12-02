@@ -341,7 +341,8 @@ async fn imported_bindings_are_idempotent_and_audit_is_append_only() {
             &SyntheticVerifier,
         )
         .await;
-    assert!(matches!(failed, Err(Error::ProviderAuthentication)));
+    assert!(matches!(&failed, Err(Error::ProviderAuthentication)));
+    assert!(!failed.unwrap_err().to_string().contains(TOKEN));
     assert!(store.list().await.unwrap().is_empty());
     let import = |token| {
         store.import_environment(
@@ -371,6 +372,52 @@ async fn imported_bindings_are_idempotent_and_audit_is_append_only() {
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].id, first[0].id);
     assert!(!skipped[0].imported);
+
+    // Both imported values are persisted as ciphertext, and only the live
+    // credential store can recover their payloads with the master key.
+    let versions: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT credential_id, ciphertext FROM credential_versions ORDER BY credential_id",
+    )
+    .fetch_all(&raw)
+    .await
+    .unwrap();
+    assert_eq!(versions.len(), 2);
+    assert!(versions.iter().all(|(_, ciphertext)| {
+        !ciphertext
+            .windows(LOGIN_SECRET.len())
+            .any(|window| window == LOGIN_SECRET.as_bytes())
+            && !ciphertext
+                .windows(TOKEN.len())
+                .any(|window| window == TOKEN.as_bytes())
+    }));
+    store
+        .use_bluesky(
+            &Actor::system(),
+            &first[0].id,
+            "example.bsky.social",
+            async |_| Ok(()),
+        )
+        .await
+        .unwrap();
+
+    let audit = store.audit(AuditFilter::default()).await.unwrap();
+    assert_eq!(audit.events.len(), 4);
+    assert!(
+        audit
+            .events
+            .iter()
+            .all(|event| { event.outcome == "ok" && event.actor_id == "kirzner-cli" })
+    );
+    assert_eq!(
+        audit
+            .events
+            .iter()
+            .filter(|event| event.action == "create")
+            .count(),
+        2
+    );
+    let audit_json = serde_json::to_string(&audit.events).unwrap();
+    assert!(!audit_json.contains(LOGIN_SECRET) && !audit_json.contains(TOKEN));
     let output = serde_json::to_string(&first).unwrap();
     assert!(output.contains("BLUESKY_APP_PASSWORD") && output.contains("GITHUB_TOKEN"));
     assert!(!output.contains(LOGIN_SECRET) && !output.contains(TOKEN));
