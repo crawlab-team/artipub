@@ -57,7 +57,10 @@ jobs:
         id: build-release-binary
         run: |
           cargo build --release --locked --bin kirzner
-          help_output="$(target/release/kirzner campaign-track --help)"
+          bin_path=target/release/kirzner
+          help_output="$("$bin_path" campaign-track --help)"
+          grep -Fq -- mark-posted <<< "$help_output"
+          help_output="$("$bin_path" campaign-track mark-posted --help)"
           grep -Fq -- mark-posted <<< "$help_output"
           cp THIRD_PARTY_NOTICES.md target/release/
       - uses: actions/upload-artifact@v4

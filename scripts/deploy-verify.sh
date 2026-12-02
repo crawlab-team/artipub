@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
     printf '%s\n' \
         'Usage: deploy-verify.sh --run-id ID --origin https://HOST[:PORT] [options]' \
-        '       deploy-verify.sh --rollback BACKUP_DIR [--bin-path PATH] [--web-dir DIR] [--service UNIT]' \
+        '       deploy-verify.sh --rollback BACKUP_DIR [--origin https://HOST[:PORT]] [--bin-path PATH] [--web-dir DIR] [--service UNIT]' \
         'Deploy options (defaults):' \
         '  --repo OWNER/NAME   onsager-ai/kirzner' \
         '  --bin-path PATH     $HOME/.local/bin/kirzner' \
@@ -12,7 +12,8 @@ usage() {
         '  --backup-root DIR   $HOME/.local/state/kirzner/rollbacks' \
         '  --service UNIT      kirzner.service (systemd user unit)' \
         '  --data-dir DIR      $HOME/.local/share/kirzner (read-only SQLite check)' \
-        'Deploy expects an existing binary and dist directory. Rollback restores those files and restarts the unit.'
+        'Deploy expects an existing binary and dist directory. Rollback restores those files and restarts the unit.' \
+        'Provide --origin with --rollback to verify the restored release over HTTP.'
 }
 
 die() {
@@ -53,16 +54,20 @@ while (( $# )); do
 done
 
 if [[ -n $rollback_dir ]]; then
-    [[ -z $run_id && -z $origin ]] || die 'Use --rollback separately from --run-id and --origin'
+    [[ -z $run_id ]] || die 'Use --rollback separately from --run-id'
     rollback_dir=$(realpath -m -- "$rollback_dir")
-    [[ -f $rollback_dir/manifest && -f $rollback_dir/kirzner && -d $rollback_dir/dist ]] ||
+    [[ -f $rollback_dir/manifest &&
+        -f $rollback_dir/kirzner && -s $rollback_dir/kirzner &&
+        -f $rollback_dir/dist/index.html && -s $rollback_dir/dist/index.html ]] ||
         die "Incomplete backup: $rollback_dir"
 else
     [[ $run_id =~ ^[0-9]+$ ]] || die 'Provide a numeric --run-id'
-    [[ $origin =~ ^https://[^/?#@[:space:]]+/?$ ]] || die 'Provide an HTTPS --origin without a path or credentials'
-    origin=${origin%/}
     backup_root=$(realpath -m -- "$backup_root")
     [[ $backup_root != /tmp && $backup_root != /tmp/* ]] || die 'Choose a persistent --backup-root outside /tmp'
+fi
+if [[ -z $rollback_dir || -n $origin ]]; then
+    [[ $origin =~ ^https://[^/?#@[:space:]]+/?$ ]] || die 'Provide an HTTPS --origin without a path or credentials'
+    origin=${origin%/}
 fi
 
 [[ ! -L $bin_path && ! -L ${web_dir%/} ]] || die 'Use live paths that are not symbolic links'
@@ -79,8 +84,59 @@ else
 fi
 
 restart_service() {
-    systemctl --user restart -- "$service" &&
+    systemctl --user restart -- "$service" || return
+    if [[ -z $origin ]]; then
         systemctl --user is-active --quiet -- "$service"
+        return
+    fi
+
+    local deadline=$((SECONDS + 15)) remaining
+    while (( SECONDS < deadline )); do
+        systemctl --user is-active --quiet -- "$service" || return
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || break
+        if curl -q --noproxy '*' -fsS --globoff --connect-timeout 2 \
+            --max-time "$((remaining < 5 ? remaining : 5))" -o /dev/null -- "$origin/api/health" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    printf 'Timed out waiting for %s at %s/api/health\n' "$service" "$origin" >&2
+    return 1
+}
+
+find_bundle() {
+    local dist=$1 asset candidate bundle=
+    for asset in "$dist"/assets/index-*.js; do
+        [[ -f $asset ]] || continue
+        candidate=${asset##*/}
+        if /usr/bin/grep -Fq -- "src=\"/assets/$candidate\"" "$dist/index.html"; then
+            [[ -z $bundle ]] || die "$dist/index.html references multiple entry bundles"
+            bundle=$candidate
+        fi
+    done
+    [[ -n $bundle ]] || die "$dist/index.html is missing its index-*.js entry bundle"
+    printf '%s\n' "$bundle"
+}
+
+routes=(/ /campaigns /monitoring /credentials)
+verify_routes() {
+    local bundle=$1 route http_status
+    for route in "${routes[@]}"; do
+        http_status=$(curl -q --noproxy '*' -fsS --globoff --connect-timeout 5 --max-time 20 \
+            --output "$web_stage/route.html" --write-out '%{http_code}' -- "$origin$route") || {
+            printf 'HTTP request failed for %s\n' "$route" >&2
+            return 1
+        }
+        if [[ $http_status != 200 ]]; then
+            printf 'Expected HTTP 200 on %s, got %s\n' "$route" "$http_status" >&2
+            return 1
+        fi
+        if ! /usr/bin/grep -Fq -- "src=\"/assets/$bundle\"" "$web_stage/route.html"; then
+            printf '%s does not reference the expected bundle %s\n' "$route" "$bundle" >&2
+            return 1
+        fi
+    done
 }
 
 swap_release() {
@@ -94,11 +150,15 @@ swap_release() {
 }
 
 restore_release() {
-    local saved=$1
+    local saved=$1 restored_bundle
     cp -p -- "$saved/kirzner" "$bin_stage/kirzner.new" || return
     rm -rf -- "$web_stage/new" || return
     cp -a -- "$saved/dist" "$web_stage/new" || return
-    swap_release failed
+    swap_release failed || return
+    if [[ -n $origin ]]; then
+        restored_bundle=$(find_bundle "$saved/dist") || return
+        verify_routes "$restored_bundle"
+    fi
 }
 
 downloads=
@@ -151,16 +211,7 @@ if [[ -z $rollback_dir ]]; then
     new_binary="$downloads/kirzner-linux-x86_64/kirzner"
     new_dist="$downloads/kirzner-frontend-dist"
     [[ -s $new_binary && -s $new_dist/index.html ]] || die 'Run artifacts are missing the binary or frontend index'
-    bundle=
-    for asset in "$new_dist"/assets/index-*.js; do
-        [[ -f $asset ]] || continue
-        candidate=${asset##*/}
-        if /usr/bin/grep -Fq -- "src=\"/assets/$candidate\"" "$new_dist/index.html"; then
-            [[ -z $bundle ]] || die 'Artifact index.html references multiple entry bundles'
-            bundle=$candidate
-        fi
-    done
-    [[ -n $bundle ]] || die 'Artifact index.html is missing its index-*.js entry bundle'
+    bundle=$(find_bundle "$new_dist")
 fi
 
 mkdir -- "$lock_dir" || die "Could not acquire deployment lock: $lock_dir"
@@ -188,7 +239,7 @@ cp -a -- "$web_dir" "$backup_dir/dist"
 prior_sum=$(sha256sum < "$backup_dir/kirzner")
 script_path=$(realpath -- "${BASH_SOURCE[0]}")
 printf -v rollback_command '%q ' /bin/bash "$script_path" --rollback "$backup_dir" \
-    --bin-path "$bin_path" --web-dir "$web_dir" --service "$service"
+    --origin "$origin" --bin-path "$bin_path" --web-dir "$web_dir" --service "$service"
 rollback_command=${rollback_command% }
 {
     printf 'Prior binary SHA-256: %s\n' "${prior_sum%% *}"
@@ -205,18 +256,12 @@ printf 'Rollback backup saved at %s\n' "$backup_dir"
 needs_rollback=1
 swap_release previous || die "Could not install the release or restart $service"
 
-routes=(/ /campaigns /monitoring /credentials)
-for route in "${routes[@]}"; do
-    http_status=$(curl -q --noproxy '*' -fsS --globoff --connect-timeout 5 --max-time 20 \
-        --output "$downloads/route.html" --write-out '%{http_code}' -- "$origin$route") ||
-        die "HTTP request failed for $route"
-    [[ $http_status == 200 ]] || die "Expected HTTP 200 on $route, got $http_status"
-    /usr/bin/grep -Fq -- "src=\"/assets/$bundle\"" "$downloads/route.html" ||
-        die "$route does not reference the new bundle $bundle"
-done
+verify_routes "$bundle" || die 'Deploy HTTP verification failed'
 
 help_output=$("$bin_path" campaign-track --help) || die 'campaign-track --help failed'
 /usr/bin/grep -Fq -- mark-posted <<< "$help_output" || die 'campaign-track help is missing mark-posted'
+help_output=$("$bin_path" campaign-track mark-posted --help) || die 'campaign-track mark-posted --help failed'
+/usr/bin/grep -Fq -- mark-posted <<< "$help_output" || die 'mark-posted help is missing mark-posted'
 
 if [[ -f $data_dir/kirzner.sqlite3 ]]; then
     python3 - "$data_dir/kirzner.sqlite3" <<'PY'
@@ -230,14 +275,14 @@ with sqlite3.connect(uri, uri=True) as db:
         SELECT campaign.slug,
                count(post.id) AS posts,
                count(CASE WHEN post.status = 'posted' THEN 1 END) AS posted,
-               count(CASE WHEN post.status <> 'posted' THEN 1 END) AS pending
+               count(CASE WHEN post.status <> 'posted' THEN 1 END) AS non_posted
         FROM campaigns AS campaign
         LEFT JOIN campaign_posts AS post ON post.campaign_id = campaign.id
         GROUP BY campaign.slug
         ORDER BY campaign.slug
     """)
-    for slug, posts, posted, pending in rows:
-        print(f"Campaign {slug}: posts={posts} posted={posted} pending={pending}")
+    for slug, posts, posted, non_posted in rows:
+        print(f"Campaign {slug}: posts={posts} posted={posted} non_posted={non_posted}")
 PY
 fi
 
