@@ -342,7 +342,11 @@ async fn imported_bindings_are_idempotent_and_audit_is_append_only() {
         )
         .await;
     assert!(matches!(&failed, Err(Error::ProviderAuthentication)));
-    assert!(!failed.unwrap_err().to_string().contains(TOKEN));
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|error| !error.to_string().contains(TOKEN))
+    );
     assert!(store.list().await.unwrap().is_empty());
     let import = |token| {
         store.import_environment(
