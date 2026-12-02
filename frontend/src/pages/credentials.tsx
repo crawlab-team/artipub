@@ -4,6 +4,7 @@ import { Facts, PageHeading, Status } from '../components/forms'
 import { OwnerUnlock } from '../components/owner-unlock'
 import { Button } from '../components/ui/button'
 import { credentialsKey, credentialsPath, OwnerApiError, ownerRequestError, useOwnerAuth, type Credential, type OwnerSession } from '../lib/owner-auth'
+import { formatUtcTimestamp } from '../lib/utils'
 
 const providers = {
   bluesky: { label: 'Bluesky', kind: 'app_password', fields: [['identifier', 'Identifier'], ['password', 'App password']] },
@@ -24,7 +25,6 @@ const auditOutcomes = {
   error: { label: 'Failed', tone: 'error' },
   denied: { label: 'Denied', tone: 'warning' },
 }
-const auditTimestamp = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })
 
 function CredentialFields({ provider, busy, submitLabel, onSubmit }: {
   provider: Provider
@@ -120,7 +120,7 @@ function CredentialActivity({ id, session }: { id: string; session: OwnerSession
           </div>
           <div className="row muted">
             <span>{row.actor_type} {row.actor_id}{row.detail_code && ` · ${row.detail_code.replaceAll('_', ' ')}`}</span>
-            <time dateTime={row.created_at}>{auditTimestamp.format(new Date(row.created_at))} UTC</time>
+            <time dateTime={row.created_at}>{formatUtcTimestamp(row.created_at)}</time>
           </div>
         </li>
       })}</ul>}
@@ -142,9 +142,9 @@ function CredentialCard({ credential, session }: { credential: Credential; sessi
     {credential.last_error_summary && <p className="error">{credential.last_error_summary}</p>}
     <Facts items={[
       ['Active version', current_version ?? 'No active version'],
-      ['Last checked', credential.last_checked_at ? <time dateTime={credential.last_checked_at}>{credential.last_checked_at}</time> : '—'],
-      ['Last used', credential.last_used_at ? <time dateTime={credential.last_used_at}>{credential.last_used_at}</time> : '—'],
-      ['Expires', credential.expires_at ? <time dateTime={credential.expires_at}>{credential.expires_at}</time> : '—'],
+      ['Last checked', credential.last_checked_at ? <time dateTime={credential.last_checked_at}>{formatUtcTimestamp(credential.last_checked_at)}</time> : '—'],
+      ['Last used', credential.last_used_at ? <time dateTime={credential.last_used_at}>{formatUtcTimestamp(credential.last_used_at)}</time> : '—'],
+      ['Expires', credential.expires_at ? <time dateTime={credential.expires_at}>{formatUtcTimestamp(credential.expires_at)}</time> : '—'],
     ]}/>
     <div className="inline">
       {current_version !== null && <>

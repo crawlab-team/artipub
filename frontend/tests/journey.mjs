@@ -401,6 +401,8 @@ async function verifyQueue(page, variant, fixture, index) {
   await selectFilter('All')
   assert.equal(await decision.getByRole('link', { name: 'Inspect →', exact: true }).getAttribute('href'), '/articles/' + fixture.article.id)
   await assertLayout(page, variant.width, variant.theme)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+    `Publishing queue overflows at ${variant.width}px in ${variant.theme}`)
   await capture(page, 'exception-queue', variant)
 
   if (index === 0) {
@@ -553,6 +555,8 @@ async function verifyCampaignJourney(browser) {
         const urlInput = liveUrl(v2ex)
         await urlInput.waitFor()
         await assertLayout(page, width, 'light', { inputs: 5 })
+        const borderColor = () => urlInput.evaluate(input => getComputedStyle(input).borderTopColor)
+        const defaultBorder = await borderColor()
         const mark = v2ex.getByRole('button', { name: 'Mark Posted', exact: true })
         const markV2ex = async () => {
           const [response] = await Promise.all([
@@ -573,12 +577,15 @@ async function verifyCampaignJourney(browser) {
         const urlError = v2ex.getByRole('alert').filter({ hasText: /^Campaign links must be HTTPS URLs without credentials$/ })
         await urlError.waitFor()
         assert.equal(await urlInput.getAttribute('aria-invalid'), 'true')
+        assert.notEqual(await borderColor(), defaultBorder, `Invalid URL border at ${width}px`)
+        assert.equal(await borderColor(), await urlError.evaluate(alert => getComputedStyle(alert).color))
         assert.equal(await urlInput.inputValue(), invalidUrl)
         assert.equal(await v2ex.getByRole('link', { name: 'Open live', exact: true }).count(), 0)
         const publishedUrl = `https://example.com/synthetic-v2ex-${width}`
         await urlInput.fill(`  ${publishedUrl}  `)
         await urlError.waitFor({ state: 'detached' })
         assert.equal(await urlInput.getAttribute('aria-invalid'), null)
+        assert.equal(await borderColor(), defaultBorder)
         const published = await markV2ex()
         assert.equal(published.status(), 200, await published.text())
         assert.deepEqual(published.request().postDataJSON(), { posted_url: publishedUrl })
@@ -724,6 +731,9 @@ async function verifyCredentialReadiness(page, credential, ownerToken) {
   await credential.locator('.badge[data-tone="error"]').filter({ hasText: /^failed$/ }).waitFor()
   const activeVersion = credential.locator('dl > div').filter({ hasText: /^Active version/ })
   assert.equal(await activeVersion.locator('dd').textContent(), '1')
+  const lastChecked = credential.locator('dl > div').filter({ hasText: /^Last checked/ }).locator('time')
+  assert.match(await lastChecked.textContent(), /^Nov 30, 2026.*11:30 AM UTC$/)
+  assert.equal(await lastChecked.getAttribute('datetime'), '2026-11-30T11:30:00.000Z')
 
   await credential.getByRole('button', { name: 'Activity', exact: true }).click()
   const activity = credential.getByRole('region', { name: 'Credential activity', exact: true })
@@ -918,8 +928,12 @@ async function verifyOwnerJourney(browser) {
       await credentialsLink.click()
       await credential.getByText('failed', { exact: true }).waitFor()
       await credential.getByText('Provider rejected credential authentication', { exact: true }).waitFor()
-      await credential.getByText('2026-11-30T11:00:00.000Z', { exact: true }).waitFor()
-      await credential.getByText('2026-12-15T11:00:00.000Z', { exact: true }).waitFor()
+      const lastUsed = credential.locator('dl > div').filter({ hasText: /^Last used/ }).locator('time')
+      assert.match(await lastUsed.textContent(), /^Nov 30, 2026.*11:00 AM UTC$/)
+      assert.equal(await lastUsed.getAttribute('datetime'), '2026-11-30T11:00:00.000Z')
+      const expires = credential.locator('dl > div').filter({ hasText: /^Expires/ }).locator('time')
+      assert.match(await expires.textContent(), /^Dec 15, 2026.*11:00 AM UTC$/)
+      assert.equal(await expires.getAttribute('datetime'), '2026-12-15T11:00:00.000Z')
       const connection = main.getByRole('region', { name: 'Connect a provider', exact: true })
       const manual = connection.getByText('Manual token fallback', { exact: true })
       assert.equal(await connection.locator('input').count(), 0)
@@ -1004,6 +1018,7 @@ async function verifyOwnerJourney(browser) {
       const unsafePublication = {
         ...publication, id: 'synthetic-publication-x', channel: 'x', mode: 'pack',
         title: 'SYNTHETIC · Publication with unsafe URL', posted_url: 'javascript:alert(1)',
+        posted_at: 'invalid synthetic timestamp',
       }
       // Exercise the UI contract with synthetic records alongside the real metrics fixture.
       await page.route(monitoringUrl, async route => {
@@ -1028,6 +1043,7 @@ async function verifyOwnerJourney(browser) {
         const unsafe = publications.getByRole('listitem').filter({ hasText: unsafePublication.title })
         await unsafe.getByText(unsafePublication.title, { exact: true }).waitFor()
         assert.equal(await unsafe.getByRole('link').count(), 0)
+        assert.equal(await unsafe.locator('time').textContent(), unsafePublication.posted_at)
         assert.ok(await publications.evaluate(element => element.scrollWidth <= element.clientWidth),
           `Campaign Publications overflows at ${width}px`)
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),

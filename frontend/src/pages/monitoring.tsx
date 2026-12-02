@@ -7,13 +7,13 @@ import { OwnerUnlock } from '../components/owner-unlock'
 import { Button } from '../components/ui/button'
 import { channels, type CampaignChannel } from '../lib/campaigns-api'
 import { useOwnerAuth } from '../lib/owner-auth'
+import { formatUtcTimestamp } from '../lib/utils'
 
 const attentionLabels: Record<string, string> = {
   unreplied_comment: 'Awaiting reply',
   failed_publish: 'Failed publish',
   needs_approval: 'Needs approval',
 }
-const timestamp = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })
 const panels = { paths: 'Top Blog Paths', replies: 'Attention & Replies' } as const
 
 function sumKnown(values: (number | null)[]) {
@@ -41,7 +41,7 @@ function CampaignPublications({ publications }: { publications: PublicationEvent
         <div><strong>{item.title}</strong><p className="muted">{item.campaign_slug}</p></div>
         <Status>{Object.hasOwn(channels, item.channel) ? channels[item.channel as CampaignChannel].name : item.channel}</Status>
         <div className="muted">{item.posted_at &&
-          <time dateTime={item.posted_at}>{timestamp.format(new Date(item.posted_at))} UTC</time>}
+          <time dateTime={item.posted_at}>{formatUtcTimestamp(item.posted_at)}</time>}
         </div>
         <MonitoringLink url={item.posted_url}>Open live</MonitoringLink>
       </li>)}</ul>}
@@ -65,7 +65,7 @@ function MonitoringDashboard() {
 
   return <>
     {data.collected_at && <p className="muted monitoring-collected">
-      Collected <time dateTime={data.collected_at}>{timestamp.format(new Date(data.collected_at))} UTC</time>
+      Collected <time dateTime={data.collected_at}>{formatUtcTimestamp(data.collected_at)}</time>
     </p>}
     {state === 'error' && <MonitoringNote state={state}/>}
     <KpiStrip label="Monitoring summary" metrics={[

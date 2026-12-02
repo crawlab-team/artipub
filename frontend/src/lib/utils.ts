@@ -2,6 +2,13 @@ import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 export function cn(...inputs: ClassValue[]) { return twMerge(clsx(inputs)) }
 
+const utcTimestamp = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })
+
+export function formatUtcTimestamp(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : `${utcTimestamp.format(date)} UTC`
+}
+
 export function externalHttpsUrl(value: string | null | undefined) {
   if (!value || !/^https:\/\/[^/\s\\]/.test(value) || /[\s\\]/.test(value)) return null
   try {

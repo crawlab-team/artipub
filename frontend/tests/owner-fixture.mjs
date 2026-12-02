@@ -40,11 +40,11 @@ export async function withOwnerFixture(verify) {
       db.exec('BEGIN')
       db.prepare(`
         INSERT INTO credentials
-          (id, provider, account_label, kind, status, expires_at, last_used_at, last_error_summary,
+          (id, provider, account_label, kind, status, expires_at, last_used_at, last_checked_at, last_error_summary,
            current_version, created_at, updated_at)
-        VALUES (?, 'github', 'synthetic-reviewer', 'api_token', 'failed', ?, ?,
+        VALUES (?, 'github', 'synthetic-reviewer', 'api_token', 'failed', ?, ?, ?,
                 'Provider rejected credential authentication', 1, ?, ?)
-      `).run(credentialId, '2026-12-15T11:00:00.000Z', stamp, stamp, stamp)
+      `).run(credentialId, '2026-12-15T11:00:00.000Z', stamp, '2026-11-30T11:30:00.000Z', stamp, stamp)
       // The synthetic envelope supports metadata and revocation. No provider call opens it.
       db.prepare(`
         INSERT INTO credential_versions
