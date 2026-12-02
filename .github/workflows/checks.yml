@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: bash -n scripts/deploy-verify.sh
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
@@ -56,6 +57,11 @@ jobs:
         id: build-release-binary
         run: |
           cargo build --release --locked --bin kirzner
+          bin_path=target/release/kirzner
+          help_output="$("$bin_path" campaign-track --help)"
+          grep -Fq -- mark-posted <<< "$help_output"
+          help_output="$("$bin_path" campaign-track mark-posted --help)"
+          grep -Fq -- mark-posted <<< "$help_output"
           cp THIRD_PARTY_NOTICES.md target/release/
       - uses: actions/upload-artifact@v4
         with:

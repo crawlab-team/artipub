@@ -368,6 +368,12 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let [group, rest @ ..] = args.as_slice()
         && group == "campaign-track"
     {
+        if matches!(rest, [option] if option == "--help")
+            || matches!(rest, [verb, option] if verb == "mark-posted" && option == "--help")
+        {
+            println!("{USAGE}");
+            return Ok(ExitCode::SUCCESS);
+        }
         if let [verb, options @ ..] = rest
             && verb == "mark-posted"
         {
