@@ -8,7 +8,7 @@ import {
   campaignAssetPath, campaignPath, campaignRequest, campaignsPath, channels,
   type Campaign, type CampaignChannel, type CampaignItem, type CampaignOverview,
 } from '../lib/campaigns-api'
-import { useOwnerAuth } from '../lib/owner-auth'
+import { OwnerApiError, useOwnerAuth } from '../lib/owner-auth'
 import { inFlight, live, usePublishingView } from '../lib/publishing-view'
 import { externalHttpsUrl } from '../lib/utils'
 
@@ -53,6 +53,7 @@ function CampaignView({ id }: { id: string }) {
   const [postId, setPostId] = useState<string>()
   const [language, setLanguage] = useState<'EN' | 'ZH'>('EN')
   const [packChannel, setPackChannel] = useState<CampaignChannel>()
+  const [liveUrls, setLiveUrls] = useState(() => new Map<string, string>())
   const client = useQueryClient()
   const { session } = useOwnerAuth()
   const detail = useQuery({
@@ -60,11 +61,31 @@ function CampaignView({ id }: { id: string }) {
     queryFn: () => campaignRequest<Campaign>(campaignPath(id)),
   })
   const change = useMutation({
-    mutationFn: ({ post, channel, action }: { post: string; channel: CampaignChannel; action: 'mark-posted' | 'reopen' }) => {
+    mutationFn: async ({ post, channel, action, url }: {
+      post: string; channel: CampaignChannel; key: string; action: 'mark-posted' | 'reopen'; url?: string
+    }) => {
       const path = `${campaignPath(id)}/posts/${encodeURIComponent(post)}/channels/${channel}/${action}`
-      return session ? session.request<CampaignItem>(path, { method: 'POST' }) : campaignRequest<CampaignItem>(path, 'POST')
+      const body = action === 'mark-posted' ? (url ? { posted_url: url } : {}) : undefined
+      if (!session) return campaignRequest<CampaignItem>(path, 'POST', body)
+      try {
+        return await session.request<CampaignItem>(path, { method: 'POST', body })
+      } catch (error) {
+        if (body?.posted_url && error instanceof OwnerApiError && error.status === 422) {
+          throw new Error('Campaign links must be HTTPS URLs without credentials')
+        }
+        throw error
+      }
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: campaignKey }),
+    onSuccess: (_, { key, action }) => {
+      if (action === 'mark-posted') {
+        setLiveUrls(urls => {
+          const next = new Map(urls)
+          next.delete(key)
+          return next
+        })
+      }
+      return client.invalidateQueries({ queryKey: campaignKey })
+    },
   })
   const campaign = detail.data
   if (!campaign) return detail.isError
@@ -77,13 +98,32 @@ function CampaignView({ id }: { id: string }) {
     ? `kirzner browser prefill --campaign ${quoteShellValue(campaign.slug)} --post ${quoteShellValue(post.slug)} --channel ${quoteShellValue(pack.channel)}`
     : undefined
 
-  function publicationAction(item: CampaignItem) {
+  function publicationAction(item: CampaignItem, inPack = false) {
     const posted = item.status === 'posted'
     if (!posted && (item.mode === 'auto' || item.status === 'draft')) return null
-    return <Button variant={posted ? 'outline' : 'default'} disabled={change.isPending}
-      onClick={() => change.mutate({ post: post.id, channel: item.channel, action: posted ? 'reopen' : 'mark-posted' })}>
+    const key = JSON.stringify([post.id, item.channel])
+    const url = liveUrls.get(key) ?? ''
+    const error = inPack === Boolean(pack) && change.isError && change.variables?.key === key
+      ? change.error.message : undefined
+    const button = <Button variant={posted ? 'outline' : 'default'} disabled={change.isPending}
+      onClick={() => change.mutate({
+        post: post.id, channel: item.channel, key, action: posted ? 'reopen' : 'mark-posted', url: url.trim(),
+      })}>
       {posted ? 'Undo posted' : 'Mark Posted'}
     </Button>
+    if (posted && !error) return button
+    return <div className="inline campaign-publication">
+      {!posted && <label className="field">Live URL (optional)
+        <input type="url" inputMode="url" placeholder="https://..." value={url}
+          disabled={change.isPending && change.variables?.key === key}
+          onChange={event => {
+            const value = event.target.value
+            setLiveUrls(urls => new Map(urls).set(key, value))
+          }}/>
+      </label>}
+      {button}
+      {error && <p role="alert" className="error">{error}</p>}
+    </div>
   }
 
   return <>
@@ -116,7 +156,6 @@ function CampaignView({ id }: { id: string }) {
               aria-pressed={language === option} onClick={() => setLanguage(option)}>{option}</Button>)}
           </div>
         </div>
-        {!pack && change.isError && <p role="alert" className="error">{change.error.message}</p>}
       </div>
       <ul className="campaign-channels" role="list">
         {post.channels.filter(item => item.lang === language).map(item => {
@@ -127,7 +166,7 @@ function CampaignView({ id }: { id: string }) {
             <span className="badge" data-tone={tones[item.status]}>{statuses[item.status]}</span>
             <div className="inline">
               {(item.mode !== 'auto' || (item.status !== 'posted' && browserChannels.has(item.channel))) &&
-                <Button variant="outline" onClick={() => { change.reset(); setPackChannel(item.channel) }}>Handoff Pack</Button>}
+                <Button variant="outline" onClick={() => setPackChannel(item.channel)}>Handoff Pack</Button>}
               {postedUrl && <a href={postedUrl} target="_blank" rel="noopener noreferrer">Open live</a>}
               {publicationAction(item)}
             </div>
@@ -136,12 +175,12 @@ function CampaignView({ id }: { id: string }) {
       </ul>
     </section>
     {pack && <HandoffPack campaign={id} item={pack} close={() => setPackChannel(undefined)}
-      action={publicationAction(pack)} error={change.error?.message} prefillCommand={prefillCommand}/>}
+      action={publicationAction(pack, true)} prefillCommand={prefillCommand}/>}
   </>
 }
 
-function HandoffPack({ campaign, item, close, action, error, prefillCommand }: {
-  campaign: string; item: CampaignItem; close: () => void; action: ReactNode; error?: string; prefillCommand?: string
+function HandoffPack({ campaign, item, close, action, prefillCommand }: {
+  campaign: string; item: CampaignItem; close: () => void; action: ReactNode; prefillCommand?: string
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [feedback, setFeedback] = useState('')
@@ -220,7 +259,6 @@ function HandoffPack({ campaign, item, close, action, error, prefillCommand }: {
       </ol>
     </section>}
     {feedback && <p role="status">{feedback}</p>}
-    {error && <p role="alert" className="error">{error}</p>}
     <div className="inline campaign-pack-actions">
       <Button asChild variant="outline"><a href={platform.editor} target="_blank" rel="noopener noreferrer">Open {platform.name}</a></Button>
       {action}

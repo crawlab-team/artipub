@@ -163,6 +163,9 @@ details[open] > summary { margin-bottom: 6px; }
 .campaign-line strong, .campaign-line .muted { display: block; }
 .campaign-line > .badge { justify-self: start; }
 .campaign-line > .inline { justify-content: end; }
+.campaign-publication { align-items: end; }
+.campaign-publication > .field { flex: 1 1 12rem; }
+.campaign-publication > .error { flex-basis: 100%; }
 .campaign-pack { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100%, 520px); height: 100%; max-width: 100%; max-height: 100%; overflow: auto; scroll-padding-bottom: 64px; color: var(--foreground); }
 .campaign-pack::backdrop { background: rgb(0 0 0 / .45); }
 .campaign-pack > :not(:first-child) { margin-top: 14px; }
@@ -240,6 +243,8 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 @media (max-width: 560px) {
   .campaign-line { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
   .campaign-line > .inline { grid-column: 1 / -1; justify-content: start; }
+  .campaign-publication, .campaign-publication > .field { flex-basis: 100%; }
+  .campaign-publication input { min-height: var(--control-h-touch); font-size: 16px; }
   .campaign-pack { inset: auto 0 0; width: 100%; height: auto; max-height: calc(100dvh - 24px); }
   .campaign-images { grid-template-columns: minmax(0, 1fr); }
   .primary-nav { grid-template-columns: repeat(5, minmax(min-content, 1fr)); }
