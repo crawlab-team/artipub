@@ -23,6 +23,8 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     --url <https-url>\n  kirzner campaign <plan|status|approve|run> <campaign.md>\n  \
     kirzner campaign-track import [--upsert] <manifest.json>\n  \
     kirzner campaign-track preflight <slug> [--post <post-slug>] [--json]\n  \
+    kirzner campaign-track mark-posted --campaign <id-or-slug> --post <id-or-slug> \
+    --channel <channel> [--posted-url <https-url>] [--owner-steps <n>]\n  \
     kirzner publish prepare --attempt <id> --version <n> --package-digest <sha256> \
     --overwrite-check <empty|matching_digest|populated_conflict> \
     --evidence-kind <synthetic|operator_live> \
@@ -366,6 +368,46 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let [group, rest @ ..] = args.as_slice()
         && group == "campaign-track"
     {
+        if let [verb, options @ ..] = rest
+            && verb == "mark-posted"
+        {
+            let options = flags_optional(
+                options,
+                &["--campaign", "--post", "--channel"],
+                &["--posted-url", "--owner-steps"],
+            )?;
+            let campaign = text(options["--campaign"])?;
+            let post = text(options["--post"])?;
+            let channel = text(options["--channel"])?;
+            let posted_url = options.get("--posted-url").copied().map(text).transpose()?;
+            let owner_steps = options
+                .get("--owner-steps")
+                .copied()
+                .map(text)
+                .transpose()?
+                .map(str::parse::<u32>)
+                .transpose()
+                .map_err(|_| usage())?;
+            if [campaign, post, channel]
+                .iter()
+                .any(|value| value.starts_with('-'))
+            {
+                return Err(usage().into());
+            }
+            let store = open_business_store(&data).await?;
+            let item = store
+                .campaign_store()
+                .mark_posted(
+                    campaign,
+                    post,
+                    channel,
+                    posted_url.map(str::to_owned),
+                    owner_steps,
+                )
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&item)?);
+            return Ok(ExitCode::SUCCESS);
+        }
         if let [verb, slug, options @ ..] = rest
             && verb == "preflight"
         {

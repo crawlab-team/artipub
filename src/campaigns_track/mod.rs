@@ -388,6 +388,42 @@ impl CampaignStore {
         Ok(detail)
     }
 
+    /// Records a founder-confirmed publication, accepting campaign and post IDs or slugs.
+    pub async fn mark_posted(
+        &self,
+        campaign: &str,
+        post: &str,
+        channel: &str,
+        posted_url: Option<String>,
+        owner_steps: Option<u32>,
+    ) -> Result<ChannelItem> {
+        let campaign_id =
+            sqlx::query_scalar::<_, String>("SELECT id FROM campaigns WHERE id = ? OR slug = ?")
+                .bind(campaign)
+                .bind(campaign)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(Error::NotFound)?;
+        let post_id = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM campaign_posts WHERE campaign_id = ? AND (id = ? OR slug = ?)",
+        )
+        .bind(&campaign_id)
+        .bind(post)
+        .bind(post)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(Error::NotFound)?;
+        self.transition(
+            (&campaign_id, &post_id, channel),
+            Transition::MarkPosted(MarkPosted {
+                posted_url,
+                owner_steps,
+                ..MarkPosted::default()
+            }),
+        )
+        .await
+    }
+
     async fn read_detail(tx: &mut Transaction<'_, Sqlite>, id: &str) -> Result<CampaignDetail> {
         let campaign = sqlx::query_as::<_, Campaign>("SELECT * FROM campaigns WHERE id = ?")
             .bind(id)
