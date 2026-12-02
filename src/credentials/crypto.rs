@@ -229,7 +229,7 @@ pub(super) fn seal_envelope(
     })
 }
 
-pub(super) fn unwrap(
+pub fn unwrap(
     key: &MasterKey,
     nonce: &[u8],
     aad: &str,
@@ -245,7 +245,7 @@ pub(super) fn rewrap(key: &MasterKey, aad: &str, dek: &[u8]) -> Result<([u8; 12]
     seal(&key.bytes[..], aad, dek)
 }
 
-pub(super) fn open_payload(
+pub fn open_payload(
     dek: &[u8],
     nonce: &[u8],
     aad: &str,
