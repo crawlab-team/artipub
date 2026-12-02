@@ -894,7 +894,7 @@ async fn summary_requires_monitoring_or_owner_bearer() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             data,
-            json!({"collected_at": null, "accounts": [], "posts": [], "page_views": [], "attention": [], "daily_series": []})
+            json!({"collected_at": null, "accounts": [], "posts": [], "page_views": [], "attention": [], "daily_series": [], "publications": []})
         );
     }
 }

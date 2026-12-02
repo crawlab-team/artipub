@@ -52,6 +52,22 @@ export type DailyActivity = {
   tracked_posts: number | null
 }
 
+type PublicationEvent = {
+  id: string
+  campaign_id: string
+  campaign_slug: string
+  post_id: string
+  post_slug: string
+  title: string
+  channel: string
+  lang: string
+  mode: string
+  status: string
+  target_url: string | null
+  posted_url: string | null
+  posted_at: string | null
+}
+
 type MonitoringSummary = {
   collected_at: string | null
   accounts: Account[]
@@ -59,6 +75,7 @@ type MonitoringSummary = {
   page_views: PageView[]
   attention: Attention[]
   daily_series: DailyActivity[]
+  publications: PublicationEvent[]
 }
 
 export function useMonitoring() {

@@ -546,7 +546,8 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
     let before = request(&app, "GET", SUMMARY, None, Some(monitor.as_str()))
         .await
         .json();
-    assert_eq!(before.as_object().unwrap().len(), 6);
+    assert_eq!(before.as_object().unwrap().len(), 7);
+    assert_eq!(before["publications"], json!([]));
     for key in [
         "collected_at",
         "accounts",
@@ -554,6 +555,7 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
         "page_views",
         "attention",
         "daily_series",
+        "publications",
     ] {
         assert!(before.get(key).is_some());
     }
@@ -562,6 +564,14 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
         .import(&fixture.manifest(&manifest()), &fixture.root)
         .await
         .unwrap();
+    sqlx::raw_sql(
+        "UPDATE campaign_channel_items SET target_url = NULL WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-1' AND channel = 'x';
+         UPDATE campaign_channel_items SET status = 'draft' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-1' AND channel = 'linkedin';
+         UPDATE campaign_channel_items SET status = 'failed' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-2' AND channel = 'linkedin'",
+    )
+    .execute(&sqlx::SqlitePool::connect(&fixture.database()).await.unwrap())
+    .await
+    .unwrap();
     for path in [MARK_X, REOPEN_X] {
         for (token, status) in [
             (agent.as_str(), StatusCode::FORBIDDEN),
@@ -625,6 +635,47 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
     let mut after = request(&app, "GET", SUMMARY, None, Some(monitor.as_str()))
         .await
         .json();
+    sqlx::raw_sql(
+        "UPDATE campaign_channel_items SET posted_at = '2026-12-02T00:00:00Z' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-1' AND channel = 'x';
+         UPDATE campaign_channel_items SET posted_at = '2026-12-03T00:00:00Z' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-2' AND channel = 'xiaohongshu'",
+    )
+    .execute(&sqlx::SqlitePool::connect(&fixture.database()).await.unwrap())
+    .await
+    .unwrap();
+    let publications = after["publications"].as_array().unwrap();
+    assert_eq!(publications.len(), 2);
+    for item in publications {
+        assert_eq!(item.as_object().unwrap().len(), 13);
+        assert_eq!(item["campaign_id"], "synthetic-warmup");
+        assert_eq!(item["campaign_slug"], "synthetic-warmup");
+        assert_eq!(item["status"], "posted");
+        assert_eq!(item["lang"], "EN");
+        assert_eq!(item["mode"], "pack");
+        assert!(item["posted_at"].as_str().is_some());
+    }
+    assert_eq!(publications[0]["post_id"], "post-2");
+    assert_eq!(publications[0]["post_slug"], "post-2");
+    assert_eq!(publications[0]["title"], "Synthetic post 2");
+    assert_eq!(publications[0]["channel"], "xiaohongshu");
+    assert_eq!(publications[0]["id"], "post-2:xiaohongshu");
+    assert_eq!(publications[0]["target_url"], "https://example.com/warmup");
+    assert_eq!(
+        publications[0]["posted_url"],
+        "https://example.com/synthetic-post"
+    );
+    assert_eq!(publications[0]["posted_at"], "2026-12-03T00:00:00Z");
+    assert_eq!(publications[1]["post_id"], "post-1");
+    assert_eq!(publications[1]["post_slug"], "post-1");
+    assert_eq!(publications[1]["title"], "Synthetic post 1");
+    assert_eq!(publications[1]["channel"], "x");
+    assert_eq!(publications[1]["id"], "post-1:x");
+    assert!(publications[1]["target_url"].is_null());
+    assert!(publications[1]["posted_url"].is_null());
+    assert_eq!(publications[1]["posted_at"], "2026-12-02T00:00:00Z");
+    assert_eq!(
+        publications[0]["posted_url"],
+        "https://example.com/synthetic-post"
+    );
     assert_eq!(
         after
             .as_object_mut()
@@ -637,6 +688,7 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
             "automated_channels_count":1,
         })
     );
+    after.as_object_mut().unwrap().remove("publications");
     assert_eq!(after, before);
 
     let reopened = request(&app, "POST", REOPEN_X, None, Some(owner.as_str()))

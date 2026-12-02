@@ -130,6 +130,7 @@ pub(crate) struct Summary {
     daily_series: Vec<DailyActivity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     campaign_rollup: Option<crate::campaigns_track::Rollup>,
+    publications: Vec<crate::campaigns_track::PublicationEvent>,
 }
 
 impl MonitoringStore {
@@ -539,6 +540,7 @@ impl MonitoringStore {
         .fetch_all(&mut *tx)
         .await?;
         let campaign_rollup = crate::campaigns_track::rollup(&mut tx, None).await?;
+        let publications = crate::campaigns_track::publications(&mut tx).await?;
         tx.commit().await?;
 
         let collected_at = accounts
@@ -556,6 +558,7 @@ impl MonitoringStore {
             attention,
             daily_series,
             campaign_rollup: (campaign_rollup.total_campaigns > 0).then_some(campaign_rollup),
+            publications,
         })
     }
 }
