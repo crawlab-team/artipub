@@ -10,13 +10,14 @@ import {
 } from '../lib/campaigns-api'
 import { OwnerApiError, useOwnerAuth } from '../lib/owner-auth'
 import { inFlight, live, usePublishingView } from '../lib/publishing-view'
-import { externalHttpsUrl } from '../lib/utils'
+import { externalHttpUrl, externalHttpsUrl } from '../lib/utils'
 
 const campaignKey = ['campaigns'] as const
 const modes = { auto: 'Automated', pack: 'Pack', manual_only: 'Manual only' }
 const statuses = { approved: 'Ready', draft: 'Draft', failed: 'Failed', posted: 'Posted · Tracking' }
 const tones = { approved: undefined, draft: undefined, failed: 'error', posted: 'good' }
 const browserChannels = new Set<CampaignChannel>(['zhihu', 'juejin', 'xiaohongshu', 'wechat_oa'])
+const invalidLiveUrl = 'Campaign links must be HTTPS URLs without credentials'
 
 function quoteShellValue(value: string) {
   return value === '' || /[^A-Za-z0-9_.-]/.test(value)
@@ -56,8 +57,9 @@ function CampaignView({ id }: { id: string }) {
   const [liveUrls, setLiveUrls] = useState(() => new Map<string, string>())
   const client = useQueryClient()
   const { session } = useOwnerAuth()
+  const detailKey = [...campaignKey, id] as const
   const detail = useQuery({
-    queryKey: [...campaignKey, id],
+    queryKey: detailKey,
     queryFn: () => campaignRequest<Campaign>(campaignPath(id)),
   })
   const change = useMutation({
@@ -71,13 +73,20 @@ function CampaignView({ id }: { id: string }) {
         return await session.request<CampaignItem>(path, { method: 'POST', body })
       } catch (error) {
         if (body?.posted_url && error instanceof OwnerApiError && error.status === 422) {
-          throw new Error('Campaign links must be HTTPS URLs without credentials')
+          throw new Error(invalidLiveUrl)
         }
         throw error
       }
     },
-    onSuccess: (_, { key, action }) => {
+    onSuccess: (updated, { key, post, channel, action }) => {
       if (action === 'mark-posted') {
+        client.setQueryData<Campaign>(detailKey, current => current && {
+          ...current,
+          posts: current.posts.map(item => item.id === post ? {
+            ...item,
+            channels: item.channels.map(previous => previous.channel === channel ? updated : previous),
+          } : item),
+        })
         setLiveUrls(urls => {
           const next = new Map(urls)
           next.delete(key)
@@ -105,6 +114,7 @@ function CampaignView({ id }: { id: string }) {
     const url = liveUrls.get(key) ?? ''
     const error = inPack === Boolean(pack) && change.isError && change.variables?.key === key
       ? change.error.message : undefined
+    const invalid = error === invalidLiveUrl
     const button = <Button variant={posted ? 'outline' : 'default'} disabled={change.isPending}
       onClick={() => change.mutate({
         post: post.id, channel: item.channel, key, action: posted ? 'reopen' : 'mark-posted', url: url.trim(),
@@ -115,9 +125,11 @@ function CampaignView({ id }: { id: string }) {
     return <div className="inline campaign-publication">
       {!posted && <label className="field">Live URL (optional)
         <input type="url" inputMode="url" placeholder="https://..." value={url}
+          aria-invalid={invalid || undefined}
           disabled={change.isPending && change.variables?.key === key}
           onChange={event => {
             const value = event.target.value
+            if (invalid) change.reset()
             setLiveUrls(urls => new Map(urls).set(key, value))
           }}/>
       </label>}
@@ -160,14 +172,13 @@ function CampaignView({ id }: { id: string }) {
       <ul className="campaign-channels" role="list">
         {post.channels.filter(item => item.lang === language).map(item => {
           const name = channels[item.channel].name
-          const postedUrl = externalHttpsUrl(item.posted_url)
           return <li className="campaign-line" key={item.channel} aria-label={name}>
             <div><strong>{name}</strong><span className="muted">{modes[item.mode]}</span></div>
             <span className="badge" data-tone={tones[item.status]}>{statuses[item.status]}</span>
             <div className="inline">
               {(item.mode !== 'auto' || (item.status !== 'posted' && browserChannels.has(item.channel))) &&
                 <Button variant="outline" onClick={() => setPackChannel(item.channel)}>Handoff Pack</Button>}
-              {postedUrl && <a href={postedUrl} target="_blank" rel="noopener noreferrer">Open live</a>}
+              <PostedLink item={item}/>
               {publicationAction(item)}
             </div>
           </li>
@@ -177,6 +188,11 @@ function CampaignView({ id }: { id: string }) {
     {pack && <HandoffPack campaign={id} item={pack} close={() => setPackChannel(undefined)}
       action={publicationAction(pack, true)} prefillCommand={prefillCommand}/>}
   </>
+}
+
+function PostedLink({ item }: { item: CampaignItem }) {
+  const url = item.status === 'posted' ? externalHttpUrl(item.posted_url) : null
+  return url && <a href={url} target="_blank" rel="noopener noreferrer">Open live</a>
 }
 
 function HandoffPack({ campaign, item, close, action, prefillCommand }: {
@@ -261,6 +277,7 @@ function HandoffPack({ campaign, item, close, action, prefillCommand }: {
     {feedback && <p role="status">{feedback}</p>}
     <div className="inline campaign-pack-actions">
       <Button asChild variant="outline"><a href={platform.editor} target="_blank" rel="noopener noreferrer">Open {platform.name}</a></Button>
+      <PostedLink item={item}/>
       {action}
     </div>
   </dialog>
