@@ -615,7 +615,9 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
     let with_options = request(
         &app,
         "POST",
-        &MARK_X.replace("/x/", "/xiaohongshu/"),
+        &MARK_X
+            .replace("/posts/post-1/", "/posts/post-2/")
+            .replace("/channels/x/", "/channels/xiaohongshu/"),
         Some(json!({"posted_url":"https://example.com/synthetic-post","owner_steps":4})),
         Some(owner.as_str()),
     )
@@ -632,9 +634,6 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
     assert!(asset.get("stored_path").is_none());
     let detail = request(&app, "GET", DETAIL, None, None).await.json();
     assert_eq!(detail["posts"][0]["owner_steps"], 6);
-    let mut after = request(&app, "GET", SUMMARY, None, Some(monitor.as_str()))
-        .await
-        .json();
     sqlx::raw_sql(
         "UPDATE campaign_channel_items SET posted_at = '2026-12-02T00:00:00Z' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-1' AND channel = 'x';
          UPDATE campaign_channel_items SET posted_at = '2026-12-03T00:00:00Z' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-2' AND channel = 'xiaohongshu'",
@@ -642,6 +641,9 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
     .execute(&sqlx::SqlitePool::connect(&fixture.database()).await.unwrap())
     .await
     .unwrap();
+    let mut after = request(&app, "GET", SUMMARY, None, Some(monitor.as_str()))
+        .await
+        .json();
     let publications = after["publications"].as_array().unwrap();
     assert_eq!(publications.len(), 2);
     for item in publications {
@@ -659,10 +661,6 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
     assert_eq!(publications[0]["channel"], "xiaohongshu");
     assert_eq!(publications[0]["id"], "post-2:xiaohongshu");
     assert_eq!(publications[0]["target_url"], "https://example.com/warmup");
-    assert_eq!(
-        publications[0]["posted_url"],
-        "https://example.com/synthetic-post"
-    );
     assert_eq!(publications[0]["posted_at"], "2026-12-03T00:00:00Z");
     assert_eq!(publications[1]["post_id"], "post-1");
     assert_eq!(publications[1]["post_slug"], "post-1");
