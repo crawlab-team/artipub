@@ -670,3 +670,37 @@ pub(crate) async fn rollup(
     .bind(campaign)
     .fetch_one(&mut **tx).await
 }
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub(crate) struct PublicationEvent {
+    pub(crate) id: String,
+    pub(crate) campaign_id: String,
+    pub(crate) campaign_slug: String,
+    pub(crate) post_id: String,
+    pub(crate) post_slug: String,
+    pub(crate) title: String,
+    pub(crate) channel: String,
+    pub(crate) lang: String,
+    pub(crate) mode: String,
+    pub(crate) status: String,
+    pub(crate) target_url: Option<String>,
+    pub(crate) posted_url: Option<String>,
+    pub(crate) posted_at: Option<String>,
+}
+
+pub(crate) async fn publications(
+    tx: &mut Transaction<'_, Sqlite>,
+) -> std::result::Result<Vec<PublicationEvent>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT i.id, i.campaign_id, c.slug AS campaign_slug, i.post_id,
+                p.slug AS post_slug, p.title, i.channel, i.lang, i.mode, i.status,
+                i.target_url, i.posted_url, i.posted_at
+         FROM campaign_channel_items i
+         JOIN campaign_posts p ON p.campaign_id = i.campaign_id AND p.id = i.post_id
+         JOIN campaigns c ON c.id = i.campaign_id
+         WHERE i.status = 'posted'
+         ORDER BY i.posted_at DESC, i.campaign_id, i.post_id, i.channel",
+    )
+    .fetch_all(&mut **tx)
+    .await
+}

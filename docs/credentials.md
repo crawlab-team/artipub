@@ -219,8 +219,8 @@ SHA-256 of the raw key. Use a separate KEK per product database. A KMS integrati
 must supply the same key identity and AES-GCM nonce, AAD and tag semantics.
 A configured source failure must fail closed. Only KEKs may live in env as secrets.
 
-Kirzner v1 uses `KIRZNER_MASTER_KEY` in a mode-`0600` systemd env file on
-`hp-code-2`, with `KIRZNER_MASTER_KEY_PREVIOUS` during rotation.
+Kirzner v1 uses `KIRZNER_MASTER_KEY` in a mode-`0600` systemd environment
+file, with `KIRZNER_MASTER_KEY_PREVIOUS` during rotation.
 
 One KEK is active for new writes. The selected source may supply the previous
 key for rotation (`<PRODUCT>_MASTER_KEY_PREVIOUS` for env) or a map of
@@ -277,12 +277,12 @@ credential with its upstream provider.
 
 - Back up KEKs separately from DB backups, on different media, with at least
   two independent copies (for example, an encrypted password manager and an
-  offline backup). On `hp-code-2`, keeping the mode-`0600` systemd env file
+  offline backup). Keeping the mode-`0600` systemd environment file
   and SQLite backups on the same host defeats separation against host theft.
   An off-host or offline KEK backup is mandatory.
 - Record the backup's UTC timestamp and all required `kek_id` values as
   non-secret DB backup metadata. Keep each retired KEK for as long as any
-  retained backup requires it, with a 30-day minimum on `hp-code-2` matching
+  retained backup requires it, with a 30-day minimum matching
   the DB backup retention floor. Longer DB retention extends key retention.
 - Periodically drill a restore in an isolated environment. Open at least one
   live envelope from the restored snapshot using only the backed-up copy
@@ -401,7 +401,7 @@ for the LinkedIn app. Register this exact redirect URI with LinkedIn and
 include its origin in the serving instance's `KIRZNER_ALLOWED_ORIGINS`.
 
 ```text
-https://hp-code-2.tail6262a7.ts.net:4317/api/credentials/oauth/linkedin/callback
+https://<configured-origin>/api/credentials/oauth/linkedin/callback
 ```
 
 Pass a JSON object containing `client_id`, `client_secret`, and `redirect_uri`
@@ -445,7 +445,7 @@ Register this exact redirect URI with the X confidential OAuth app and include
 its origin in the serving instance's `KIRZNER_ALLOWED_ORIGINS`.
 
 ```text
-https://hp-code-2.tail6262a7.ts.net:4317/api/credentials/oauth/x/callback
+https://<configured-origin>/api/credentials/oauth/x/callback
 ```
 
 Pipe JSON with `client_id` and `client_secret` to
@@ -563,7 +563,7 @@ with `{"posted_url":"<url>"}`.
 
 ## 7. Kirzner migration plan
 
-This inventory reflects `origin/main` at `54c9138`.
+This inventory reflects the current `origin/main` implementation.
 
 | Variables directly read by `src/` | Current use and migration |
 | --- | --- |
@@ -572,45 +572,36 @@ This inventory reflects `origin/main` at `54c9138`.
 | `HTTPS_PROXY`, `https_proxy` | `src/campaign/bluesky.rs` configures transport for Bluesky requests and link cards, uppercase first. Keep a credential-free proxy URL as config. If URL userinfo is configured, require an approved encrypted proxy credential path before cutting over that installation. |
 | `KIRZNER_DATA_DIR`, `KIRZNER_PORT`, `KIRZNER_ALLOWED_ORIGINS`, `KIRZNER_FRONTEND_DIR` | `src/main.rs` reads these operational settings. |
 
-The README documents the campaign variables. The brief identifies
-`~/.config/kirzner/bluesky.env` as a possible operator-side source. No tracked
-source or docs on this base mention the path, and Kirzner itself has no env-file
-loader. The deployment file and its values were not inspected. Current
-supervised publishing uses the operator's browser session. No Vercel token
-or project/team env reader exists in Kirzner today.
+`kirzner credentials import-env` is implemented and tested for migrating
+environment-backed Bluesky and GitHub credentials into the encrypted store.
+Live environment retirement is tracked operationally after store-backed
+verification. Current supervised publishing uses the operator's browser
+session. No Vercel token or project/team env reader exists in Kirzner today.
 
-1. Prepare the key source on the deployed instance, and deploy the additive
-   SQLite migration and store-capable binary. Keep current campaign consumers
-   running while preparing the new rows. Target the serving instance's exact
-   `KIRZNER_DATA_DIR/kirzner.sqlite3`. The old campaign CLI enters before
-   opening this database.
-2. Run the proposed `kirzner credentials import-env` once in the existing
-   campaign environment. Read the Bluesky pair and GitHub token in memory,
-   verify the intended provider identity, and write all verified rows and
-   audits in one transaction. Reject a partial Bluesky pair. A repeat skips an
-   already imported provider/account binding and never overwrites it.
-   The command prints only credential IDs, providers, safe health status and
-   the variable names eligible for cleanup.
+1. `kirzner credentials import-env` is implemented and tested for importing
+   environment-backed Bluesky and GitHub credentials. It verifies provider
+   identity, writes verified rows and audits transactionally, rejects a
+   partial Bluesky pair, skips an already imported provider/account binding,
+   and prints only credential IDs, providers, safe health status and variable
+   names eligible for cleanup.
+2. Verify with a fresh process using only the store. For Bluesky, verify login
+   and confirm the returned account/DID. The existing `check-bluesky-health`
+   checks connectivity only. Check GitHub token identity and any bound repo
+   access via read-only calls, which establish identity and read scope. Send
+   no test publication. Store-backed readers never fall back to env on
+   missing, failed or revoked credentials. Track live environment retirement
+   operationally after store-backed verification.
 3. Enter the upcoming Vercel monitoring token with its project and applicable
    team ID directly through authorized capture or one-time write-only input.
    Store the three fields together in the encrypted Vercel payload. Never
    stage them in Kirzner env or JSON files. Verify with a read-only request to
    the scoped project.
-4. Verify with a fresh process using only the store. For Bluesky, verify login
-   and confirm the returned account/DID. The existing `check-bluesky-health`
-   checks connectivity only. Check GitHub token identity and any bound repo
-   access via read-only calls, which establish identity and read scope. Send
-   no test publication. Switch new campaign runs and monitoring
-   uses to the store after verification. Keep a working legacy configuration
-   until the switch succeeds and legacy jobs drain. Store-backed readers never
-   fall back to env on missing, failed or revoked credentials.
-5. Remove `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD` and `GITHUB_TOKEN` from
-   launchers and shell config. Remove the obsolete `bluesky.env` if present and
-   dedicated to these credentials, or remove the migrated entries from it.
-   Keep only the KEK as any env-held secret, plus the previous KEK during
-   rotation. For monitoring, keep Ostrom's live fetchers until two consecutive
-   daily parity runs pass, then switch Ostrom to the read-only summary and
-   retire its direct collectors and obsolete credential copies.
+4. The read-only monitoring consumer cutover is live: `GET
+   /api/monitoring/summary` with `Scope::Monitoring` bearer authentication
+   passed two consecutive daily parity checks. Keep only the KEK as an env-held
+   secret, plus the previous KEK during rotation.
+
+KMS-backed key selection remains future and optional.
 
 ## 8. Cross-language compatibility checklist
 

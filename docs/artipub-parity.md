@@ -1,8 +1,9 @@
 Verified source baseline: `origin/main` at `64d6d3f` (2026-12-01). The
 historical live deployment evidence below is from `39fde05b`; it does not
 verify the current baseline or the newer external publishing flows. The
-standalone `tikazyq/artipub` repository has a continuation pointer and awaits
-the owner's Archive click. Per owner decision, `legacy/artipub`,
+standalone `tikazyq/artipub` repository was archived on 2026-12-01 at
+`2026-12-01T23:46:19Z`, with a continuation pointer to
+[`onsager-ai/kirzner`](https://github.com/onsager-ai/kirzner). Per owner decision, `legacy/artipub`,
 `extensions`, `artipub-legacy-final`, legacy npm packages, and Docker Hub images
 remain untouched.
 
@@ -24,8 +25,12 @@ adds the shell, library, and editor. The baseline also includes:
 
 These merges establish implementation, not live external validation. LinkedIn
 publishing awaits LinkedIn API product approval; X publishing awaits owner
-console credentials; a live creator-editor browser pre-fill run awaits
-`playwright-core` runtime setup.
+console OAuth credentials. Dedicated `playwright-core` and Chromium runtime
+support is provisioned and path-resolved through
+`KIRZNER_PLAYWRIGHT_CORE_PATH`. First live creator-editor pre-fill verification
+remains pending Linux user-namespace sandbox and AppArmor configuration (with
+`chromiumSandbox: true`) and an active desktop display. WeChat Official Account
+verified-organization API access remains pending (#243).
 
 Each row counts once. Active items are the `done` and `planned` rows. A
 `done` row means the named capability landed or the named operational baseline
@@ -33,8 +38,7 @@ was reported. The Handoffs row credits only the existing panel. A supervised
 platform row credits its Rust bundle and operator contract. Browser publishing
 screens and live screenshot acceptance have their own requirements below.
 The screenshots below record the historical live deployment and synthetic
-populated CI walkthroughs. Only owner screenshot acceptance and the owner's
-`tikazyq/artipub` archive click remain pending.
+populated CI walkthroughs. Owner screenshot acceptance remains pending.
 
 ## Definition of Done
 
@@ -144,7 +148,7 @@ behavior. See [validation](validation.md).
 | PLAT-17 | Hashnode | v2 `src/lib/spec-discovery-examples.ts`. | dropped | Discovery example without a catalog adapter. Use Generic for manual publishing. |
 | PLAT-18 | WeChat Channels (`wechat_channels`) | `next:README.md` (视频号 roadmap); distinct from Classic `wechat`. | done | [Video-only draft contract and checklist](supervised-publishing.md#phase-2-wechat-channels-video-only). Live persistence remains unverified. |
 | PLAT-19 | Generic manual Markdown bundle | Kirzner replacement for ad-hoc destinations outside Classic and v2 catalogs. | done | `generic` in the Rust [platform registry](../src/publish/platforms/mod.rs) and [bundle builder](../src/publish/bundle.rs). The owner can prioritize new supervised adapters separately. |
-| PLAT-20 | X, LinkedIn and Xiaohongshu | `next:README.md` roadmap only. | done | X Pay-Per-Use publishing ([#249]), LinkedIn personal publishing ([#247]), and supervised Xiaohongshu browser pre-fill ([#252]) are implemented. Live validation remains pending: LinkedIn API product approval, owner X console credentials, and a `playwright-core` runtime for the browser pre-fill run. |
+| PLAT-20 | X, LinkedIn and Xiaohongshu | `next:README.md` roadmap only. | done | X Pay-Per-Use publishing ([#249]), LinkedIn personal publishing ([#247]), and supervised Xiaohongshu browser pre-fill ([#252]) are implemented. Live validation remains pending: LinkedIn API product approval, owner X console OAuth credentials, and first creator-editor pre-fill verification pending Linux user-namespace sandbox / AppArmor configuration and an active desktop display. Dedicated `playwright-core` and Chromium runtime support is provisioned through `KIRZNER_PLAYWRIGHT_CORE_PATH`. |
 
 ## 5. Data, storage and deployment
 
@@ -152,13 +156,14 @@ behavior. See [validation](validation.md).
 | --- | --- | --- | --- | --- |
 | DATA-01 | SQLite workspace and append-only draft history | Classic `backend/src/models/`, `backend/src/exec.ts`; v2 in-memory publishing task map in `src/lib/ai-publishing-service.ts`. | done | [SQLite workspace](architecture.md#storage) stores versioned attempts and [append-only lifecycle evidence](supervised-publishing.md#storage-and-interfaces). A new proposal version leaves prior decisions and evidence intact. |
 | DATA-02 | Deterministic publication bundles | Classic `backend/src/models/article.ts`, `backend/src/lib/ArticlePublisher.ts`, platform spiders. | done | [Bundle builder](../src/publish/bundle.rs) emits `manifest.json`, `article.md`, assets when present and `checklist.md`, with `article.html` for WeChat OA and `supervised-draft.json` for supervised targets. |
-| DATA-03 | Tailnet-only serving process and daily SQLite backup | Classic `Dockerfile`, `docker-compose.yaml`, `nginx/`; v2 Next.js startup in `README.md`. | done | Infra reported the single Rust serving process on `hp-code-2:4317`, with separate static frontend assets, loopback behind Tailscale Serve, and an active daily SQLite backup timer with an integrity-checked initial snapshot. The verified deployment used [CI run 46376357014](https://github.com/onsager-ai/kirzner/actions/runs/46376357014) at `39fde05b`; all six post-deploy checks passed. |
+| DATA-03 | Tailnet-only serving process and daily SQLite backup | Classic `Dockerfile`, `docker-compose.yaml`, `nginx/`; v2 Next.js startup in `README.md`. | done | Infra reported a single Rust serving process with separate static frontend assets, loopback behind Tailscale Serve, and an active daily SQLite backup timer with an integrity-checked initial snapshot. The verified deployment used [CI run 46376357014](https://github.com/onsager-ai/kirzner/actions/runs/46376357014) at `39fde05b`; all six post-deploy checks passed. |
 | DATA-04 | SQLite `articles` table for browser-authored articles | Classic `backend/src/models/article.ts`. | done | [#227]. Persistent browser-authored article CRUD distinct from imported Markdown artifacts. |
 | DATA-05 | Classic MongoDB/Express, Nginx/Compose and extension cookie store, plus the separate v2 Next.js runtime | `backend/src/models/`, `backend/src/server.ts`, `nginx/`, `docker-compose.yaml`, `extensions/`, `next.config.ts`. | dropped | Kirzner keeps one Rust crate with embedded SQLite and one frontend. The operator owns browser session state. |
 
 ## Historical live verification screenshots (39fde05b)
 
-- [Live articles view](verification/live-hp-code-2-articles-39fde05b.png): captured directly from the live tailnet deployment at `hp-code-2:4317`, using an empty SQLite database; 0 console errors.
+The live articles view was captured directly from the live tailnet deployment,
+using an empty SQLite database; it showed 0 console errors.
 - Synthetic populated article-to-draft walkthrough screenshots from exact deployed commit `39fde05b` ([CI run 46376357014](https://github.com/onsager-ai/kirzner/actions/runs/46376357014)):
   - [Editor, 1280px light](verification/ci-39fde05b-editor-1280-light.png)
   - [Publishing, 1280px light](verification/ci-39fde05b-publishing-1280-light.png)
@@ -176,7 +181,7 @@ archive. The standalone [`tikazyq/artipub`](https://github.com/tikazyq/artipub)
 repository received continuation pointer commit
 `361d2f97486b29fd4fc89cbfceb36bb3c53b514a` on `master`:
 “This project continues as Kirzner: https://github.com/onsager-ai/kirzner”.
-It awaits the owner's Archive click.
+The archive action is complete.
 
 Per the owner's 2026-12-01 decision, leave `legacy/artipub`, `extensions`, the
 [`artipub-legacy-final` tag][legacy-tag], legacy npm packages (`artipub`,

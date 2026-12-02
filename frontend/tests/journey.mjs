@@ -570,11 +570,15 @@ async function verifyCampaignJourney(browser) {
         assert.equal(await urlInput.inputValue(), invalidUrl)
         const rejected = await markV2ex()
         assert.equal(rejected.status(), 422)
-        await v2ex.getByRole('alert').filter({ hasText: /^Campaign links must be HTTPS URLs without credentials$/ }).waitFor()
+        const urlError = v2ex.getByRole('alert').filter({ hasText: /^Campaign links must be HTTPS URLs without credentials$/ })
+        await urlError.waitFor()
+        assert.equal(await urlInput.getAttribute('aria-invalid'), 'true')
         assert.equal(await urlInput.inputValue(), invalidUrl)
         assert.equal(await v2ex.getByRole('link', { name: 'Open live', exact: true }).count(), 0)
         const publishedUrl = `https://example.com/synthetic-v2ex-${width}`
         await urlInput.fill(`  ${publishedUrl}  `)
+        await urlError.waitFor({ state: 'detached' })
+        assert.equal(await urlInput.getAttribute('aria-invalid'), null)
         const published = await markV2ex()
         assert.equal(published.status(), 200, await published.text())
         assert.deepEqual(published.request().postDataJSON(), { posted_url: publishedUrl })
@@ -611,6 +615,14 @@ async function verifyCampaignJourney(browser) {
         assert.equal(await pack.locator('input, textarea, form').count(), 1)
         assert.equal(await pack.evaluate(element => element.scrollWidth <= element.clientWidth), true)
         await assertLayout(page, width, 'light', { inputs: 6 })
+        const clippedControls = await page.locator('.campaign-publication').evaluateAll(groups => groups.flatMap(group => {
+          const bounds = group.parentElement.getBoundingClientRect()
+          return Array.from(group.querySelectorAll('button, input')).flatMap(control => {
+            const rect = control.getBoundingClientRect()
+            return rect.left < bounds.left || rect.right > bounds.right ? [control.outerHTML] : []
+          })
+        }))
+        assert.deepEqual(clippedControls, [], `Publication controls fit at ${width}px`)
         const assets = (await detail()).posts[0].channels.at(-1).assets
         const files = pack.getByRole('link', { name: /^Download image/ })
         assert.deepEqual(await files.evaluateAll(links => links.map(link => link.getAttribute('href'))),
@@ -640,17 +652,39 @@ async function verifyCampaignJourney(browser) {
           await pack.getByRole('button', { name: 'Save / Share Images', exact: true }).click()
           assert.deepEqual(await page.evaluate(() => window.syntheticSharedNames),
             assets.map((asset, index) => `0${index + 1}-${asset.filename}`))
-          const [marked] = await Promise.all([
+        }
+        const packUrl = `https://example.com/synthetic-xiaohongshu-${width}`
+        await liveUrl(pack).fill(packUrl)
+        const packMark = pack.getByRole('button', { name: 'Mark Posted', exact: true })
+        const markPack = async () => {
+          const [response] = await Promise.all([
             page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/xiaohongshu/mark-posted')),
-            pack.getByRole('button', { name: 'Mark Posted', exact: true }).tap(),
+            width === 390 ? packMark.tap() : packMark.click(),
           ])
-          assert.equal(marked.status(), 200)
-          assert.deepEqual(marked.request().postDataJSON(), {})
-          const posted = await marked.json()
+          return response
+        }
+        const marked = await markPack()
+        assert.equal(marked.status(), 200)
+        assert.deepEqual(marked.request().postDataJSON(), { posted_url: packUrl })
+        assert.equal((await marked.json()).owner_steps, 3)
+        const packLive = pack.getByRole('link', { name: 'Open live', exact: true })
+        await packLive.waitFor()
+        assert.equal(await packLive.getAttribute('href'), packUrl)
+        assert.equal(await packLive.getAttribute('target'), '_blank')
+        assert.equal(await pack.getByRole('button', { name: 'Copy prefill command', exact: true }).count(), 0)
+        assert.equal(await pack.evaluate(element => element.scrollWidth <= element.clientWidth), true)
+        const undo = pack.getByRole('button', { name: 'Undo posted', exact: true })
+        await undo.click()
+        await liveUrl(pack).waitFor()
+        if (width === 390) {
+          const markedWithoutUrl = await markPack()
+          assert.equal(markedWithoutUrl.status(), 200)
+          assert.deepEqual(markedWithoutUrl.request().postDataJSON(), {})
+          const posted = await markedWithoutUrl.json()
           assert.equal(posted.posted_url, null)
           assert.equal(posted.owner_steps, 3)
-          await pack.getByRole('button', { name: 'Undo posted', exact: true }).waitFor()
-          assert.equal(await pack.getByRole('button', { name: 'Copy prefill command', exact: true }).count(), 0)
+          await undo.waitFor()
+          assert.equal(await packLive.count(), 0)
         }
         await pack.getByRole('button', { name: 'Close', exact: true }).click()
       }
