@@ -19,6 +19,12 @@ function isProvider(provider: string): provider is Provider {
 
 const statusTone = { valid: 'good', expiring: 'warning', failed: 'error', revoked: 'neutral' }
 const statusOrder = { failed: 0, expiring: 1, valid: 2, revoked: 3 }
+const auditOutcomes = {
+  ok: { label: 'Succeeded', tone: 'good' },
+  error: { label: 'Failed', tone: 'error' },
+  denied: { label: 'Denied', tone: 'warning' },
+}
+const auditTimestamp = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })
 
 function CredentialFields({ provider, busy, submitLabel, onSubmit }: {
   provider: Provider
@@ -88,7 +94,7 @@ type AuditPage = {
     target_action: string | null
     actor_type: string
     actor_id: string
-    outcome: string
+    outcome: keyof typeof auditOutcomes
     detail_code: string | null
     created_at: string
   }[]
@@ -105,11 +111,19 @@ function CredentialActivity({ id, session }: { id: string; session: OwnerSession
     {audit.isPending ? <p role="status">Loading activity…</p> :
       audit.isError ? <p role="alert" className="error">Could not load credential activity.</p> :
       audit.data.events.length === 0 ? <p className="muted">No activity recorded.</p> :
-      <ul className="compact-list">{audit.data.events.map(row => <li key={row.id}>
-        <strong>{row.action.replaceAll('_', ' ')} · {row.outcome}</strong>
-        <p>{row.target_action && `${row.target_action} · `}{row.actor_type} {row.actor_id}{row.detail_code && ` · ${row.detail_code}`}</p>
-        <time className="muted" dateTime={row.created_at}>{row.created_at}</time>
-      </li>)}</ul>}
+      <ul className="compact-list">{audit.data.events.map(row => {
+        const outcome = auditOutcomes[row.outcome]
+        return <li key={row.id}>
+          <div className="row">
+            <strong>{row.action.replaceAll('_', ' ')}{row.target_action && ` · ${row.target_action.replaceAll('_', ' ')}`}</strong>
+            <Status tone={outcome.tone}>{outcome.label}</Status>
+          </div>
+          <div className="row muted">
+            <span>{row.actor_type} {row.actor_id}{row.detail_code && ` · ${row.detail_code.replaceAll('_', ' ')}`}</span>
+            <time dateTime={row.created_at}>{auditTimestamp.format(new Date(row.created_at))} UTC</time>
+          </div>
+        </li>
+      })}</ul>}
   </section>
 }
 
@@ -127,6 +141,8 @@ function CredentialCard({ credential, session }: { credential: Credential; sessi
     <p><strong>{account_label}</strong></p>
     {credential.last_error_summary && <p className="error">{credential.last_error_summary}</p>}
     <Facts items={[
+      ['Active version', current_version ?? 'No active version'],
+      ['Last checked', credential.last_checked_at ? <time dateTime={credential.last_checked_at}>{credential.last_checked_at}</time> : '—'],
       ['Last used', credential.last_used_at ? <time dateTime={credential.last_used_at}>{credential.last_used_at}</time> : '—'],
       ['Expires', credential.expires_at ? <time dateTime={credential.expires_at}>{credential.expires_at}</time> : '—'],
     ]}/>

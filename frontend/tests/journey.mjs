@@ -707,6 +707,48 @@ async function verifyCampaignJourney(browser) {
   })
 }
 
+async function verifyCredentialReadiness(page, credential, ownerToken) {
+  const auditApi = url => url.pathname === '/api/credentials/audit'
+  const providerToken = 'synthetic-audit-provider-token'
+  const ciphertext = 'synthetic-audit-ciphertext'
+  await page.route(auditApi, async route => {
+    const response = await route.fetch()
+    const audit = await response.json()
+    // Synthetic canaries exercise metadata-only rendering if an audit row gains extra fields.
+    const events = audit.events.map(event => ({ ...event, payload: { token: providerToken }, ciphertext }))
+    await route.fulfill({ response, json: { ...audit, events } })
+  }, { times: 1 })
+
+  await credential.getByRole('heading', { name: 'GitHub', exact: true }).waitFor()
+  await credential.getByText('synthetic-reviewer', { exact: true }).waitFor()
+  await credential.locator('.badge[data-tone="error"]').filter({ hasText: /^failed$/ }).waitFor()
+  const activeVersion = credential.locator('dl > div').filter({ hasText: /^Active version/ })
+  assert.equal(await activeVersion.locator('dd').textContent(), '1')
+
+  await credential.getByRole('button', { name: 'Activity', exact: true }).click()
+  const activity = credential.getByRole('region', { name: 'Credential activity', exact: true })
+  const created = activity.getByRole('listitem').filter({ hasText: 'user synthetic-owner' })
+  await created.getByText('create', { exact: true }).waitFor()
+  await created.getByText('user synthetic-owner', { exact: true }).waitFor()
+  await created.locator('.badge[data-tone="good"]').filter({ hasText: /^Succeeded$/ }).waitFor()
+  assert.equal(await created.locator('time').getAttribute('datetime'), '2026-11-30T11:00:00.000Z')
+  await created.getByText(/^Nov 30, 2026.*11:00 AM UTC$/).waitFor()
+
+  const desktop = page.viewportSize()
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await assertLayout(page, width, 'light')
+    const fits = await activity.evaluate(section => [document.documentElement, section.closest('article'), section]
+      .every(element => element.scrollWidth <= element.clientWidth))
+    assert.ok(fits, `Credential or activity overflow at ${width}px`)
+    const leaked = await page.evaluate(secrets => secrets.some(secret => document.documentElement.outerHTML.includes(secret)),
+      [ownerToken, providerToken, ciphertext])
+    assert.equal(leaked, false, `Credential or audit secret exposed at ${width}px`)
+  }
+  await page.setViewportSize(desktop)
+  return activity
+}
+
 async function verifyOwnerJourney(browser) {
   await withOwnerFixture(async ({ origin, token, credentialId, seedMonitoring }) => {
     // Keep bearer-header and password input activity out of the exported Playwright trace.
@@ -883,10 +925,7 @@ async function verifyOwnerJourney(browser) {
       assert.equal(await connection.locator('input').count(), 0)
       await assertLayout(page, 1280, 'light')
 
-      await credential.getByRole('button', { name: 'Activity', exact: true }).click()
-      const activity = credential.getByRole('region', { name: 'Credential activity', exact: true })
-      await activity.getByText('create · ok', { exact: true }).waitFor()
-      await activity.getByText('user synthetic-owner', { exact: true }).waitFor()
+      const activity = await verifyCredentialReadiness(page, credential, token)
 
       // Fail writes synthetically to verify write-only request shapes without calling a live provider.
       async function verifyClearedWrite(path, section, fields, body, submitName) {
@@ -946,7 +985,9 @@ async function verifyOwnerJourney(browser) {
       await revoke.click()
       await confirmation.getByRole('button', { name: 'Confirm revocation', exact: true }).click()
       await credential.getByText('revoked', { exact: true }).waitFor()
-      await activity.getByText('revoke · ok', { exact: true }).waitFor()
+      await credential.getByText('No active version', { exact: true }).waitFor()
+      const revoked = activity.getByRole('listitem').filter({ has: page.getByText('revoke', { exact: true }) })
+      await revoked.getByText('Succeeded', { exact: true }).waitFor()
 
       await lockButton.click()
       await unlock.waitFor()
