@@ -560,6 +560,152 @@ async fn vercel_emits_null_metrics_for_explicitly_tracked_paths_never_returned()
     }
 }
 
+struct VercelBackfillMock {
+    weekly_rows: usize,
+    reject_first_batch: bool,
+    filters: Mutex<Vec<String>>,
+}
+
+async fn mock_vercel_backfill(
+    State(mock): State<Arc<VercelBackfillMock>>,
+    uri: Uri,
+    Query(query): Query<BTreeMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let project_id = "prj_synthetic";
+    let (_, team) = verify_vercel(&headers, &query, project_id);
+    if uri.path() == "/v9/projects/prj_synthetic" {
+        return Json(json!({"id": project_id, "name": "synthetic-project", "accountId": team}))
+            .into_response();
+    }
+    assert_eq!(uri.path(), "/v1/query/web-analytics/visits/aggregate");
+    assert_eq!(query["projectId"], project_id);
+    assert_eq!(query["by"], "requestPath");
+    assert_eq!(query["limit"], "100");
+    assert_eq!(query["until"], "2026-11-29T23:59:59.999Z");
+
+    let data: Vec<_> = match (query["since"].as_str(), query.get("filter")) {
+        ("2026-11-29T00:00:00.000Z", None) => (0..9)
+            .map(|i| json!({"requestPath": format!("/daily-{i}"), "pageviews": 1}))
+            .chain([json!({"requestPath": "/quoted'path", "pageviews": 1})])
+            .collect(),
+        ("2026-11-23T00:00:00.000Z", None) => (0..mock.weekly_rows - 1)
+            .map(|i| json!({"requestPath": format!("/popular-{i}"), "pageviews": 8}))
+            .chain([json!({"requestPath": "Others", "pageviews": 10})])
+            .collect(),
+        ("2026-11-23T00:00:00.000Z", Some(filter)) => {
+            let mut filters = mock.filters.lock().unwrap();
+            let reject = mock.reject_first_batch && filters.is_empty();
+            filters.push(filter.clone());
+            if reject {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            filter
+                .split(" or ")
+                .map(|clause| {
+                    let path = clause
+                        .strip_prefix("requestPath eq '")
+                        .and_then(|literal| literal.strip_suffix('\''))
+                        .unwrap();
+                    json!({"requestPath": path, "pageviews": 4, "visitors": 3})
+                })
+                .chain([json!({"requestPath": "/popular-0", "pageviews": 1})])
+                .collect()
+        }
+        _ => panic!("unexpected Vercel analytics query"),
+    };
+    Json(json!({"data": data})).into_response()
+}
+
+async fn collect_vercel_backfill_fixture(
+    weekly_rows: usize,
+    reject_first_batch: bool,
+) -> (Value, Vec<String>) {
+    let (db, store) = fixture().await;
+    seed_vercel(&store).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let mock = Arc::new(VercelBackfillMock {
+        weekly_rows,
+        reject_first_batch,
+        filters: Mutex::new(Vec::new()),
+    });
+    let app = Router::new()
+        .fallback(mock_vercel_backfill)
+        .with_state(mock.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let collector = Collector::loopback(base.clone(), base).unwrap();
+    let collected = collector
+        .collect(
+            &db,
+            &store,
+            Platforms::Vercel,
+            parse_time("2026-11-30T10:00:00Z"),
+            &[
+                "prj_synthetic=/tracked-only".to_owned(),
+                "prj_synthetic=/daily-0".to_owned(),
+                "prj_synthetic=/tracked&+%".to_owned(),
+            ],
+        )
+        .await;
+    server.abort();
+    collected.unwrap();
+    let filters = mock.filters.lock().unwrap().clone();
+    (summary(&db).await, filters)
+}
+
+fn vercel_page<'a>(summary: &'a Value, path: &str) -> &'a Value {
+    array(summary, "page_views")
+        .iter()
+        .find(|page| page["request_path"] == path)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn vercel_backfills_missing_daily_and_tracked_paths_when_weekly_limit_is_hit() {
+    let (data, filters) = collect_vercel_backfill_fixture(100, false).await;
+    let first = (0..9)
+        .map(|i| format!("requestPath eq '/daily-{i}'"))
+        .chain(["requestPath eq '/tracked&+%'".to_owned()])
+        .collect::<Vec<_>>()
+        .join(" or ");
+    assert_eq!(
+        filters,
+        [first, "requestPath eq '/tracked-only'".to_owned()]
+    );
+
+    let daily = vercel_page(&data, "/daily-0");
+    assert_eq!(daily["pageviews_day"], 1);
+    assert_eq!(daily["pageviews_7d"], 4);
+    assert_eq!(daily["visitors_7d"], 3);
+    for path in ["/tracked&+%", "/tracked-only"] {
+        let tracked = vercel_page(&data, path);
+        assert!(tracked["pageviews_day"].is_null());
+        assert_eq!(tracked["pageviews_7d"], 4);
+    }
+    assert_eq!(vercel_page(&data, "/popular-0")["pageviews_7d"], 8);
+    assert!(vercel_page(&data, "/quoted'path")["pageviews_7d"].is_null());
+}
+
+#[tokio::test]
+async fn vercel_skips_backfill_when_weekly_response_is_below_limit() {
+    let (data, filters) = collect_vercel_backfill_fixture(99, false).await;
+    assert!(filters.is_empty());
+    assert!(vercel_page(&data, "/daily-0")["pageviews_7d"].is_null());
+    assert!(vercel_page(&data, "/tracked-only")["pageviews_7d"].is_null());
+}
+
+#[tokio::test]
+async fn vercel_keeps_primary_analytics_and_continues_after_rejected_backfill_filter() {
+    let (data, filters) = collect_vercel_backfill_fixture(100, true).await;
+    assert_eq!(filters.len(), 2);
+    let daily = vercel_page(&data, "/daily-0");
+    assert_eq!(daily["pageviews_day"], 1);
+    assert!(daily["pageviews_7d"].is_null());
+    assert_eq!(vercel_page(&data, "/popular-0")["pageviews_7d"], 8);
+    assert_eq!(vercel_page(&data, "/tracked-only")["pageviews_7d"], 4);
+}
+
 #[tokio::test]
 async fn tracked_paths_are_project_scoped_and_validation_rejects_other_project_tokens() {
     let (db, store) = fixture().await;
