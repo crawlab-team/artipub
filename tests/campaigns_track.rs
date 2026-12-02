@@ -675,6 +675,90 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
     sql.close().await;
 }
 
+#[test]
+fn cli_mark_posted_records_and_repeats_owner_publication_evidence() {
+    let fixture = Fixture::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_kirzner"))
+        .env("KIRZNER_DATA_DIR", &fixture.root)
+        .args(["campaign-track", "import"])
+        .arg(fixture.manifest(&manifest()))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+
+    let mark = || {
+        Command::new(env!("CARGO_BIN_EXE_kirzner"))
+            .env("KIRZNER_DATA_DIR", &fixture.root)
+            .args([
+                "campaign-track",
+                "mark-posted",
+                "--campaign",
+                "synthetic-warmup",
+                "--post",
+                "post-1",
+                "--channel",
+                "x",
+                "--posted-url",
+                "https://example.com/live",
+                "--owner-steps",
+                "7",
+            ])
+            .output()
+            .unwrap()
+    };
+    let first = mark();
+    assert!(first.status.success(), "{:?}", first.stderr);
+    let first: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first["status"], "posted");
+    assert_eq!(first["posted_url"], "https://example.com/live");
+    assert!(first["posted_at"].as_str().is_some());
+    assert_eq!(first["owner_steps"], 7);
+
+    let second = mark();
+    assert!(second.status.success(), "{:?}", second.stderr);
+    let second: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(second, first);
+}
+
+#[test]
+fn cli_mark_posted_rejects_invalid_url_nonapproved_and_missing_channel() {
+    let fixture = Fixture::new();
+    let mut value = manifest();
+    value["posts"][0]["channels"][1]["status"] = json!("draft");
+    let output = Command::new(env!("CARGO_BIN_EXE_kirzner"))
+        .env("KIRZNER_DATA_DIR", &fixture.root)
+        .args(["campaign-track", "import"])
+        .arg(fixture.manifest(&value))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+
+    let run = |channel: &str, url: &str| {
+        Command::new(env!("CARGO_BIN_EXE_kirzner"))
+            .env("KIRZNER_DATA_DIR", &fixture.root)
+            .args([
+                "campaign-track",
+                "mark-posted",
+                "--campaign",
+                "synthetic-warmup",
+                "--post",
+                "post-1",
+                "--channel",
+                channel,
+                "--posted-url",
+                url,
+            ])
+            .output()
+            .unwrap()
+    };
+    let invalid_url = run("x", "javascript:alert(1)");
+    assert!(!invalid_url.status.success());
+    let nonapproved = run("x", "https://example.com/live");
+    assert!(!nonapproved.status.success());
+    let missing_channel = run("missing", "https://example.com/live");
+    assert!(!missing_channel.status.success());
+}
+
 #[tokio::test]
 async fn monitoring_summary_lists_posted_campaign_publications() {
     let fixture = Fixture::new();
