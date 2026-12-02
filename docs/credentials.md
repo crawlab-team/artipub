@@ -505,10 +505,12 @@ commands.
 A confirmed publish records the URL and time on the campaign item and includes
 `published_url` in the receipt. A posted item cannot be published again. If X
 confirms the post and campaign recording fails, use the URL printed in the
-error to mark the item posted in Campaigns. For a draft, record `status`,
-`posted_url`, and `posted_at` in the manifest and reimport it with
-`campaign-track import --upsert`. Rerunning the publish command could create
-a duplicate.
+error. Set `status` to `"posted"`, `posted_url` to the confirmed URL, and
+`posted_at` to the publication time in RFC 3339 format in the manifest. Run
+`kirzner campaign-track import --upsert <manifest.json>`. For an approved or
+failed item, you can also send
+`POST /api/campaigns/<id>/posts/<post-id>/channels/x/mark-posted` with
+`{"posted_url": "<url>"}`. Rerunning the publish command could create a duplicate.
 
 The existing `kirzner monitoring collect` command includes X when an active
 member credential is configured. Use `--platform x` to collect only X.

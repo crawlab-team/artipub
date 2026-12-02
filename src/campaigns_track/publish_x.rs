@@ -55,16 +55,20 @@ pub async fn x_campaign_credential(
         return Err(credentials::Error::Invalid.into());
     }
     let members = store.x_members().await?;
+    let is_active = |member: &credentials::Credential| {
+        matches!(member.status.as_str(), "valid" | "expiring") && member.current_version.is_some()
+    };
     if let Some(id) = id {
-        return members
+        let member = members
             .into_iter()
             .find(|member| member.id == id)
-            .map(|member| member.id)
-            .ok_or(XCampaignPublishError::NotMember);
+            .ok_or(XCampaignPublishError::NotMember)?;
+        if !is_active(&member) {
+            return Err(credentials::Error::Unavailable.into());
+        }
+        return Ok(member.id);
     }
-    let mut active = members.into_iter().filter(|member| {
-        matches!(member.status.as_str(), "valid" | "expiring") && member.current_version.is_some()
-    });
+    let mut active = members.into_iter().filter(is_active);
     let member = active.next().ok_or(XCampaignPublishError::NoActiveMember)?;
     if active.next().is_some() {
         return Err(XCampaignPublishError::MultipleActiveMembers);
@@ -172,6 +176,9 @@ impl StagedItem {
         if self.copy_text.trim().is_empty() {
             return Err(Error::invalid("Campaign X copy is empty"));
         }
+        if !reply_to_tweet_id.as_deref().is_none_or(x::valid_id) {
+            return Err(Error::invalid("Invalid --reply-to tweet ID"));
+        }
         let directory = std::path::absolute(data_dir)?.join("files");
         let images = serde_json::from_str::<Vec<assets::Asset>>(&self.assets_json)?
             .into_iter()
@@ -262,6 +269,22 @@ mod tests {
         let post = resolve("approved", "Status: held", " Copy ", false, true).unwrap();
         assert_eq!(post.publication().posts[0].text, " Copy ");
         assert_eq!(post.publication().reply_to_tweet_id.as_deref(), Some("10"));
+    }
+
+    #[test]
+    fn rejects_invalid_reply_id_before_loading_assets() {
+        let item = StagedItem {
+            campaign_id: "campaign-id".into(),
+            post_id: "post-id".into(),
+            copy_text: "Copy".into(),
+            assets_json: "invalid JSON".into(),
+            status: "approved".into(),
+            notes: String::new(),
+        };
+        let result = item.into_publication(Path::new("."), false, false, Some("not-an-id".into()));
+        assert!(
+            matches!(result, Err(Error::Invalid(message)) if message == "Invalid --reply-to tweet ID")
+        );
     }
 
     struct Scratch(std::path::PathBuf);

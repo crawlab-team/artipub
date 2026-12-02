@@ -650,6 +650,12 @@ async fn concurrent_calls_refresh_an_expired_token_once_and_save_an_encrypted_ve
     f.mock.expires_in.store(1, Ordering::SeqCst);
     let member = f.connect().await;
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let expires_at = f.store.get(&member).await.unwrap().expires_at.unwrap();
+    assert!(
+        OffsetDateTime::parse(&expires_at, &time::format_description::well_known::Rfc3339).unwrap()
+            < OffsetDateTime::now_utc()
+    );
+    assert_eq!(x_campaign_credential(&f.store, None).await.unwrap(), member);
     let verify = format!("/api/credentials/{member}/verify");
     let collector = f.collector();
     let (response, collected) = tokio::join!(
@@ -1026,6 +1032,10 @@ async fn campaign_publishing_selects_only_x_members() {
     ));
     assert_eq!(select(Some(&first)).await.unwrap(), first);
     f.store.revoke(&f.actor, &first).await.unwrap();
+    assert!(matches!(
+        select(Some(&first)).await,
+        Err(XCampaignPublishError::Credential(Error::Unavailable))
+    ));
     assert_ne!(select(None).await.unwrap(), first);
 }
 
