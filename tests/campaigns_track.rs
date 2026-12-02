@@ -555,7 +555,6 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
         "page_views",
         "attention",
         "daily_series",
-        "publications",
     ] {
         assert!(before.get(key).is_some());
     }
@@ -564,14 +563,6 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
         .import(&fixture.manifest(&manifest()), &fixture.root)
         .await
         .unwrap();
-    sqlx::raw_sql(
-        "UPDATE campaign_channel_items SET target_url = NULL WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-1' AND channel = 'x';
-         UPDATE campaign_channel_items SET status = 'draft' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-1' AND channel = 'linkedin';
-         UPDATE campaign_channel_items SET status = 'failed' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-2' AND channel = 'linkedin'",
-    )
-    .execute(&sqlx::SqlitePool::connect(&fixture.database()).await.unwrap())
-    .await
-    .unwrap();
     for path in [MARK_X, REOPEN_X] {
         for (token, status) in [
             (agent.as_str(), StatusCode::FORBIDDEN),
@@ -615,9 +606,7 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
     let with_options = request(
         &app,
         "POST",
-        &MARK_X
-            .replace("/posts/post-1/", "/posts/post-2/")
-            .replace("/channels/x/", "/channels/xiaohongshu/"),
+        &MARK_X.replace("/x/", "/xiaohongshu/"),
         Some(json!({"posted_url":"https://example.com/synthetic-post","owner_steps":4})),
         Some(owner.as_str()),
     )
@@ -634,46 +623,9 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
     assert!(asset.get("stored_path").is_none());
     let detail = request(&app, "GET", DETAIL, None, None).await.json();
     assert_eq!(detail["posts"][0]["owner_steps"], 6);
-    sqlx::raw_sql(
-        "UPDATE campaign_channel_items SET posted_at = '2026-12-02T00:00:00Z' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-1' AND channel = 'x';
-         UPDATE campaign_channel_items SET posted_at = '2026-12-03T00:00:00Z' WHERE campaign_id = 'synthetic-warmup' AND post_id = 'post-2' AND channel = 'xiaohongshu'",
-    )
-    .execute(&sqlx::SqlitePool::connect(&fixture.database()).await.unwrap())
-    .await
-    .unwrap();
     let mut after = request(&app, "GET", SUMMARY, None, Some(monitor.as_str()))
         .await
         .json();
-    let publications = after["publications"].as_array().unwrap();
-    assert_eq!(publications.len(), 2);
-    for item in publications {
-        assert_eq!(item.as_object().unwrap().len(), 13);
-        assert_eq!(item["campaign_id"], "synthetic-warmup");
-        assert_eq!(item["campaign_slug"], "synthetic-warmup");
-        assert_eq!(item["status"], "posted");
-        assert_eq!(item["lang"], "EN");
-        assert_eq!(item["mode"], "pack");
-        assert!(item["posted_at"].as_str().is_some());
-    }
-    assert_eq!(publications[0]["post_id"], "post-2");
-    assert_eq!(publications[0]["post_slug"], "post-2");
-    assert_eq!(publications[0]["title"], "Synthetic post 2");
-    assert_eq!(publications[0]["channel"], "xiaohongshu");
-    assert_eq!(publications[0]["id"], "post-2:xiaohongshu");
-    assert_eq!(publications[0]["target_url"], "https://example.com/warmup");
-    assert_eq!(publications[0]["posted_at"], "2026-12-03T00:00:00Z");
-    assert_eq!(publications[1]["post_id"], "post-1");
-    assert_eq!(publications[1]["post_slug"], "post-1");
-    assert_eq!(publications[1]["title"], "Synthetic post 1");
-    assert_eq!(publications[1]["channel"], "x");
-    assert_eq!(publications[1]["id"], "post-1:x");
-    assert!(publications[1]["target_url"].is_null());
-    assert!(publications[1]["posted_url"].is_null());
-    assert_eq!(publications[1]["posted_at"], "2026-12-02T00:00:00Z");
-    assert_eq!(
-        publications[0]["posted_url"],
-        "https://example.com/synthetic-post"
-    );
     assert_eq!(
         after
             .as_object_mut()
@@ -686,7 +638,16 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
             "automated_channels_count":1,
         })
     );
-    after.as_object_mut().unwrap().remove("publications");
+    let publications = after["publications"].as_array().unwrap();
+    assert_eq!(publications.len(), 2);
+    for channel in ["x", "xiaohongshu"] {
+        assert!(publications.iter().any(|publication| {
+            publication["post_id"] == "post-1"
+                && publication["channel"] == channel
+                && publication["status"] == "posted"
+        }));
+    }
+    after["publications"] = json!([]);
     assert_eq!(after, before);
 
     let reopened = request(&app, "POST", REOPEN_X, None, Some(owner.as_str()))
@@ -712,4 +673,133 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
         [("mark_posted".to_owned(), 2), ("reopen".to_owned(), 0)]
     );
     sql.close().await;
+}
+
+#[tokio::test]
+async fn monitoring_summary_lists_posted_campaign_publications() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    let app = fixture.app(&store);
+    let db = store.credential_database();
+    let owner = db
+        .issue_token(Scope::Owner, "synthetic-owner", &[])
+        .await
+        .unwrap();
+    let monitor = db
+        .issue_token(Scope::Monitoring, "synthetic-monitor", &[])
+        .await
+        .unwrap();
+    let campaigns = store.campaign_store();
+    let mut input = manifest();
+    input["posts"][1]["id"] = json!("post-2");
+    input["posts"][1]["slug"] = json!("second-post");
+    for item in input["posts"][0]["channels"].as_array_mut().unwrap() {
+        match item["channel"].as_str().unwrap() {
+            "x" => item["target_url"] = Value::Null,
+            "linkedin" => item["status"] = json!("draft"),
+            "v2ex" => item["status"] = json!("failed"),
+            _ => {}
+        }
+    }
+    campaigns
+        .import(&fixture.manifest(&input), &fixture.root)
+        .await
+        .unwrap();
+    let summary = request(&app, "GET", SUMMARY, None, Some(monitor.as_str()))
+        .await
+        .json();
+    assert_eq!(summary["campaign_rollup"]["total_campaigns"], 1);
+    assert_eq!(summary["publications"], json!([]));
+
+    let mut other_campaign = manifest();
+    other_campaign["id"] = json!("z-campaign");
+    other_campaign["slug"] = json!("a-campaign");
+    campaigns
+        .import(&fixture.manifest(&other_campaign), &fixture.root)
+        .await
+        .unwrap();
+
+    let sql = sqlx::SqlitePool::connect(&fixture.database())
+        .await
+        .unwrap();
+    let earlier = "2026-12-02T00:00:00Z";
+    let later = "2026-12-03T00:00:00Z";
+    let posted_url = "https://example.com/synthetic-post";
+    for (campaign, post, channel, url, posted_at) in [
+        ("z-campaign", "post-1", "bluesky", None, earlier),
+        ("synthetic-warmup", "post-2", "bluesky", None, earlier),
+        ("synthetic-warmup", "post-1", "x", None, earlier),
+        ("synthetic-warmup", "post-1", "bluesky", None, earlier),
+        (
+            "synthetic-warmup",
+            "post-2",
+            "xiaohongshu",
+            Some(posted_url),
+            later,
+        ),
+    ] {
+        let path = format!("/api/campaigns/{campaign}/posts/{post}/channels/{channel}/mark-posted");
+        let body = url.map(|url| json!({"posted_url": url}));
+        let posted = request(&app, "POST", &path, body, Some(owner.as_str()))
+            .await
+            .json();
+        assert_eq!(posted["status"], "posted");
+        sqlx::query(
+            "UPDATE campaign_channel_items SET posted_at = ?
+             WHERE campaign_id = ? AND post_id = ? AND channel = ?",
+        )
+        .bind(posted_at)
+        .bind(campaign)
+        .bind(post)
+        .bind(channel)
+        .execute(&sql)
+        .await
+        .unwrap();
+    }
+    sql.close().await;
+
+    let summary = request(&app, "GET", SUMMARY, None, Some(monitor.as_str()))
+        .await
+        .json();
+    let target_url = "https://example.com/warmup";
+    assert_eq!(
+        summary["publications"],
+        json!([
+            {
+                "id": "post-2:xiaohongshu", "campaign_id": "synthetic-warmup",
+                "campaign_slug": "synthetic-warmup", "post_id": "post-2",
+                "post_slug": "second-post", "title": "Synthetic post 2",
+                "channel": "xiaohongshu", "lang": "ZH", "mode": "pack", "status": "posted",
+                "target_url": target_url, "posted_url": posted_url, "posted_at": later,
+            },
+            {
+                "id": "post-1:bluesky", "campaign_id": "synthetic-warmup",
+                "campaign_slug": "synthetic-warmup", "post_id": "post-1",
+                "post_slug": "post-1", "title": "Synthetic post 1",
+                "channel": "bluesky", "lang": "EN", "mode": "auto", "status": "posted",
+                "target_url": target_url, "posted_url": null, "posted_at": earlier,
+            },
+            {
+                "id": "post-1:x", "campaign_id": "synthetic-warmup",
+                "campaign_slug": "synthetic-warmup", "post_id": "post-1",
+                "post_slug": "post-1", "title": "Synthetic post 1",
+                "channel": "x", "lang": "EN", "mode": "pack", "status": "posted",
+                "target_url": null, "posted_url": null, "posted_at": earlier,
+            },
+            {
+                "id": "post-2:bluesky", "campaign_id": "synthetic-warmup",
+                "campaign_slug": "synthetic-warmup", "post_id": "post-2",
+                "post_slug": "second-post", "title": "Synthetic post 2",
+                "channel": "bluesky", "lang": "EN", "mode": "auto", "status": "posted",
+                "target_url": target_url, "posted_url": null, "posted_at": earlier,
+            },
+            {
+                "id": "post-1:bluesky", "campaign_id": "z-campaign",
+                "campaign_slug": "a-campaign", "post_id": "post-1",
+                "post_slug": "post-1", "title": "Synthetic post 1",
+                "channel": "bluesky", "lang": "EN", "mode": "auto", "status": "posted",
+                "target_url": target_url, "posted_url": null, "posted_at": earlier,
+            },
+        ])
+    );
 }
