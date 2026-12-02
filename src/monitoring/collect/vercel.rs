@@ -1,9 +1,13 @@
-use super::{Collection, Endpoint, MonitoringStore, count, read};
+use super::{Collection, Endpoint, MonitoringStore, count, read, read_response};
 use crate::{credentials::Error, monitoring::store::PageView};
-use reqwest::RequestBuilder;
+use reqwest::{RequestBuilder, StatusCode};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use time::{Date, Duration};
+
+const ANALYTICS_LIMIT: usize = 100;
+const BACKFILL_BATCH_SIZE: usize = 10;
+const BACKFILL_PATH_LIMIT: usize = 50;
 
 pub(super) struct Target<'a> {
     pub token: &'a str,
@@ -68,14 +72,48 @@ impl Endpoint {
             .await?;
 
         let (daily, weekly) = tokio::try_join!(
-            self.analytics(&target, &window_day, &until),
-            self.analytics(&target, &window_start, &until)
+            self.analytics(&target, &window_day, &until, None),
+            self.analytics(&target, &window_start, &until, None)
         )?;
-        let tracked = monitoring.vercel_paths(&project.id, &snapshot_date).await?;
+        // The provider can include an aggregate row such as "Others" in the limit.
+        let weekly_at_limit = weekly.data.len() >= ANALYTICS_LIMIT;
+        let daily = daily.paths();
+        let mut weekly = weekly.paths();
+        if weekly_at_limit {
+            let tracked = monitoring.explicit_vercel_paths(&project.id).await?;
+            let candidates: BTreeSet<_> = daily
+                .keys()
+                .chain(&tracked)
+                .map(String::as_str)
+                .filter(|path| {
+                    !weekly.contains_key(*path)
+                        && is_request_path(path)
+                        && !path.contains('\'')
+                        && !path.contains(target.token)
+                })
+                .collect();
+            let candidates: Vec<_> = candidates.into_iter().take(BACKFILL_PATH_LIMIT).collect();
+            for batch in candidates.chunks(BACKFILL_BATCH_SIZE) {
+                let filter = batch
+                    .iter()
+                    .map(|path| format!("requestPath eq '{path}'"))
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                let backfill = self
+                    .analytics(&target, &window_start, &until, Some(&filter))
+                    .await?;
+                for row in backfill.data {
+                    if batch.contains(&row.request_path.as_str()) {
+                        weekly.entry(row.request_path.clone()).or_insert(row);
+                    }
+                }
+            }
+        }
+        let known_paths = monitoring.vercel_paths(&project.id, &snapshot_date).await?;
         let paths: BTreeSet<_> = daily
             .keys()
             .chain(weekly.keys())
-            .chain(tracked.iter())
+            .chain(known_paths.iter())
             .filter(|path| !path.contains(target.token))
             .collect();
         let pages: Vec<_> = paths
@@ -111,7 +149,8 @@ impl Endpoint {
         target: &Target<'_>,
         start: &str,
         until: &str,
-    ) -> Result<BTreeMap<String, PathCounts>, Error> {
+        filter: Option<&str>,
+    ) -> Result<Analytics, Error> {
         let since = format!("{start}T00:00:00.000Z");
         let request = target
             .scope(self.get("/v1/query/web-analytics/visits/aggregate"))
@@ -120,15 +159,21 @@ impl Endpoint {
                 ("since", since.as_str()),
                 ("until", until),
                 ("by", "requestPath"),
-                ("limit", "100"),
-            ]);
-        let result: Analytics = read(request).await?;
-        Ok(result
-            .data
-            .into_iter()
-            .filter(|row| is_request_path(&row.request_path))
-            .map(|row| (row.request_path.clone(), row))
-            .collect())
+            ])
+            .query(&[("limit", ANALYTICS_LIMIT)]);
+        let Some(filter) = filter else {
+            return read(request).await;
+        };
+        let response = request
+            .query(&[("filter", filter)])
+            .send()
+            .await
+            .map_err(|_| Error::ProviderUnavailable)?;
+        if response.status() == StatusCode::BAD_REQUEST {
+            eprintln!("Warning: Vercel rejected a weekly analytics backfill filter (HTTP 400)");
+            return Ok(Analytics { data: Vec::new() });
+        }
+        read_response(response).await
     }
 }
 
@@ -147,6 +192,16 @@ struct Project {
 #[derive(Deserialize)]
 struct Analytics {
     data: Vec<PathCounts>,
+}
+
+impl Analytics {
+    fn paths(self) -> BTreeMap<String, PathCounts> {
+        self.data
+            .into_iter()
+            .filter(|row| is_request_path(&row.request_path))
+            .map(|row| (row.request_path.clone(), row))
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]

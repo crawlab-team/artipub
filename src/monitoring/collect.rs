@@ -10,7 +10,7 @@ use crate::{
     storage::LOCAL_WORKSPACE_ID,
     x::{PostMetrics, UserMetrics, X},
 };
-use reqwest::{Client, Proxy, RequestBuilder};
+use reqwest::{Client, Proxy, RequestBuilder, Response};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use time::{OffsetDateTime, UtcOffset};
@@ -438,6 +438,10 @@ async fn read<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> 
         .send()
         .await
         .map_err(|_| Error::ProviderUnavailable)?;
+    read_response(response).await
+}
+
+async fn read_response<T: DeserializeOwned>(response: Response) -> Result<T, Error> {
     check_status(response.status())?;
     let body = Zeroizing::new(
         bounded_body(response, 2 * 1024 * 1024)

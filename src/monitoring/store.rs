@@ -341,16 +341,27 @@ impl MonitoringStore {
         date: &str,
     ) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT request_path FROM monitoring_tracked_paths WHERE project_id = ?
+            "SELECT request_path FROM monitoring_tracked_paths WHERE project_id = ?1
              UNION
              SELECT request_path FROM monitoring_page_view_snapshots
-             WHERE platform = 'vercel' AND project_id = ? AND snapshot_date <= ?",
+             WHERE platform = 'vercel' AND project_id = ?1
+               AND snapshot_date BETWEEN date(?2, '-7 days') AND ?2
+               AND (pageviews_day IS NOT NULL OR pageviews_7d IS NOT NULL)",
         )
-        .bind(project_id)
         .bind(project_id)
         .bind(date)
         .fetch_all(&self.pool)
         .await
+    }
+
+    pub(super) async fn explicit_vercel_paths(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT request_path FROM monitoring_tracked_paths WHERE project_id = ?")
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await
     }
 
     pub(super) async fn track_vercel_paths(
@@ -574,4 +585,56 @@ where
         .map(|_| W::from_row(&row))
         .transpose()?;
     Ok(Compared { snapshot, wow })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageView;
+
+    #[tokio::test]
+    async fn vercel_carries_only_explicit_paths_and_recent_non_null_pageviews() {
+        let business = crate::BusinessStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let store = business.monitoring_store();
+        store
+            .track_vercel_paths("project", &["/tracked"])
+            .await
+            .unwrap();
+        let pages: Vec<_> = [
+            ("/tracked", "2026-11-01", None, None),
+            ("/stale-null", "2026-11-01", None, None),
+            ("/stale-active", "2026-11-22", Some(1), None),
+            ("/stale-active", "2026-11-29", None, None),
+            ("/recent-null", "2026-11-29", None, None),
+            ("/daily", "2026-11-23", Some(1), None),
+            ("/weekly", "2026-11-29", None, Some(1)),
+            ("/future", "2026-12-01", Some(1), None),
+        ]
+        .into_iter()
+        .map(|(path, date, daily, weekly)| PageView {
+            platform: "vercel".into(),
+            project_id: "project".into(),
+            project_slug: "project".into(),
+            project_name: "project".into(),
+            request_path: path.into(),
+            snapshot_date: date.into(),
+            collected_at: format!("{date}T10:00:00Z"),
+            window_day: date.into(),
+            window_7d_start: date.into(),
+            window_7d_end: date.into(),
+            pageviews_day: daily,
+            visitors_day: None,
+            pageviews_7d: weekly,
+            visitors_7d: None,
+        })
+        .collect();
+        store.save_page_views(&pages).await.unwrap();
+
+        let mut paths = store.vercel_paths("project", "2026-11-30").await.unwrap();
+        paths.sort_unstable();
+        assert_eq!(paths, ["/daily", "/tracked", "/weekly"]);
+        let paths = store.vercel_paths("project", "2027-01-01").await.unwrap();
+        assert_eq!(paths, ["/tracked"]);
+    }
 }
