@@ -1,4 +1,5 @@
 use super::{CHANNELS, Error, Result, assets::AssetInput};
+use crate::credentials::Provider;
 use serde::Deserialize;
 use std::collections::HashSet;
 use time::{
@@ -131,19 +132,26 @@ impl ChannelInput {
                 self.channel
             )));
         }
-        let allowed = match self.channel.as_str() {
-            "wechat_oa" => self.mode == "pack",
-            "v2ex" => self.mode == "manual_only",
-            _ => matches!(self.mode.as_str(), "auto" | "pack" | "manual_only"),
+        let allowed = match (self.channel.as_str(), self.mode.as_str()) {
+            (channel, "prefill") => {
+                Provider::parse(channel).is_ok_and(Provider::is_browser_session)
+            }
+            ("wechat_oa", mode) => mode == "pack",
+            ("v2ex", mode) => mode == "manual_only",
+            (_, mode) => matches!(mode, "auto" | "pack" | "manual_only"),
         };
-        if !allowed
-            || !matches!(
-                self.status.as_str(),
-                "draft" | "approved" | "posted" | "failed"
-            )
-        {
+        if !allowed {
             return Err(Error::invalid(format!(
-                "Invalid mode or status for {}",
+                "Invalid mode {} for campaign channel {}",
+                self.mode, self.channel
+            )));
+        }
+        if !matches!(
+            self.status.as_str(),
+            "draft" | "approved" | "posted" | "failed"
+        ) {
+            return Err(Error::invalid(format!(
+                "Invalid status for campaign channel {}",
                 self.channel
             )));
         }

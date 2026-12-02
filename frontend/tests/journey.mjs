@@ -491,6 +491,44 @@ async function verifyQueue(page, variant, fixture, index) {
   assert.equal(status.items[0].public_url, publicUrl)
 }
 
+async function verifyCampaignPrefillMode(browser) {
+  await withOwnerFixture(async ({ origin, seedCampaign }) => {
+    const channels = ['bluesky', 'x', 'linkedin', 'wechat_oa', 'v2ex', 'juejin', 'zhihu', 'xiaohongshu']
+    await seedCampaign({
+      slug: 'synthetic-prefill', title: 'SYNTHETIC · Prefill',
+      start_date: '2026-12-02', end_date: '2026-12-02',
+      posts: [{
+        seq: 1, slug: 'post-1', title: 'SYNTHETIC · Draft for prefill',
+        target_date: '2026-12-02', approval_ref: 'synthetic-owner-approval',
+        channels: channels.map(channel => ({
+          channel,
+          mode: channel === 'juejin' ? 'prefill' : channel === 'v2ex' ? 'manual_only' : 'pack',
+          copy_text: 'Synthetic post copy',
+        })),
+      }],
+    })
+    const context = await browser.newContext()
+    try {
+      const page = await context.newPage()
+      page.setDefaultTimeout(12_000)
+      page.on('pageerror', error => browserErrors.push(error.message))
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        await visit(page, '/campaigns', 'Campaigns', origin)
+        const matrix = page.getByRole('region', { name: 'Post channels', exact: true })
+        await matrix.getByRole('button', { name: 'ZH', exact: true }).click()
+        const juejin = matrix.getByRole('listitem', { name: '掘金', exact: true })
+        await juejin.getByText('Browser prefill', { exact: true }).waitFor()
+        await juejin.getByRole('button', { name: 'Handoff Pack', exact: true }).click()
+        const pack = page.getByRole('dialog', { name: '掘金 Handoff Pack', exact: true })
+        await pack.getByRole('button', { name: 'Copy prefill command', exact: true }).waitFor()
+      }
+    } finally {
+      await context.close()
+    }
+  })
+}
+
 async function verifyCampaignJourney(browser) {
   await withOwnerFixture(async ({ origin, seedCampaign }) => {
     const id = 'synthetic-campaign-id'
@@ -1273,6 +1311,7 @@ try {
   }
   await verifyOwnerJourney(browser)
   await verifyCampaignJourney(browser)
+  await verifyCampaignPrefillMode(browser)
   assert.deepEqual(browserErrors, [])
   assert.equal(screenshots.length, 20)
   console.log('PASS: synthetic agent-first journey at 1280px and 390px in light and dark.')

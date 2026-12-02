@@ -8,10 +8,11 @@ use http_body_util::BodyExt;
 use kirzner::{
     AppState, BusinessStore,
     campaigns_track::{CHANNELS, Error},
-    credentials::auth::Scope,
+    credentials::{Provider, auth::Scope},
     router,
 };
 use serde_json::{Value, json};
+use sqlx::{SqlitePool, migrate::Migrator, sqlite::SqliteConnectOptions};
 use std::{
     fs,
     path::PathBuf,
@@ -636,6 +637,7 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
             "total_campaigns":1, "posts_tracked":2, "posts_published":1, "channel_items_posted":2,
             "channel_items_pending":14, "total_owner_steps":6, "avg_owner_steps_per_post":3.0,
             "automated_channels_count":1,
+            "prefill_channels_count":0, "non_manual_channels_count":1,
         })
     );
     let publications = after["publications"].as_array().unwrap();
@@ -673,6 +675,232 @@ async fn owner_publication_is_idempotent_reversible_and_adds_only_the_campaign_r
         [("mark_posted".to_owned(), 2), ("reopen".to_owned(), 0)]
     );
     sql.close().await;
+}
+
+#[tokio::test]
+async fn prefill_mode_is_limited_to_browser_channels() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    let campaigns = store.campaign_store();
+    for channel in ["v2ex", "bluesky", "x", "linkedin"] {
+        let mut value = manifest();
+        let item = value["posts"][0]["channels"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|item| item["channel"] == channel)
+            .unwrap();
+        item["mode"] = json!("prefill");
+        assert!(matches!(
+            campaigns.import(&fixture.manifest(&value), &fixture.root).await,
+            Err(Error::Invalid(message))
+                if message == format!("Invalid mode prefill for campaign channel {channel}")
+        ));
+    }
+    assert!(campaigns.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn prefill_manifest_runs_preflight_and_loads_browser_drafts() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    let campaigns = store.campaign_store();
+    let providers = [
+        Provider::Juejin,
+        Provider::Zhihu,
+        Provider::Xiaohongshu,
+        Provider::WechatOa,
+    ];
+    let mut value = manifest();
+    for item in value["posts"][0]["channels"].as_array_mut().unwrap() {
+        if providers
+            .iter()
+            .any(|provider| item["channel"] == provider.as_str())
+        {
+            item["mode"] = json!("prefill");
+        }
+    }
+    campaigns
+        .import(&fixture.manifest(&value), &fixture.root)
+        .await
+        .unwrap();
+
+    let report = campaigns
+        .preflight("synthetic-warmup", None, &fixture.root)
+        .await
+        .unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    for provider in providers {
+        let draft = campaigns
+            .prefill_draft(
+                "synthetic-warmup",
+                "post-1",
+                provider,
+                &fixture.root,
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(draft.body, "Synthetic post copy");
+        // The two posts use prefill and pack, respectively.
+        let items: Vec<_> = report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["channel"] == provider.as_str())
+            .collect();
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert!(item["findings"].as_array().unwrap().iter().any(|finding| {
+                finding["code"] == "missing_browser_session" && finding["severity"] == "warning"
+            }));
+        }
+    }
+}
+
+#[tokio::test]
+async fn campaign_rollups_count_distinct_auto_prefill_and_non_manual_channels() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    let campaigns = store.campaign_store();
+    let mut value = manifest();
+    for post in value["posts"].as_array_mut().unwrap() {
+        let first = post["seq"] == 1;
+        for item in post["channels"].as_array_mut().unwrap() {
+            match (item["channel"].as_str().unwrap(), first) {
+                ("juejin" | "xiaohongshu" | "wechat_oa", true) | ("zhihu", _) => {
+                    item["mode"] = json!("prefill");
+                }
+                ("juejin", false) | ("x", true) => item["mode"] = json!("auto"),
+                _ => {}
+            }
+        }
+    }
+    campaigns
+        .import(&fixture.manifest(&value), &fixture.root)
+        .await
+        .unwrap();
+
+    let mut packs = manifest();
+    packs["slug"] = json!("synthetic-packs");
+    for post in packs["posts"].as_array_mut().unwrap() {
+        post["channels"][0]["mode"] = json!("pack");
+    }
+    campaigns
+        .import(&fixture.manifest(&packs), &fixture.root)
+        .await
+        .unwrap();
+
+    let app = fixture.app(&store);
+    let detail = request(&app, "GET", DETAIL, None, None).await.json();
+    assert_eq!(detail["automated_channels_count"], 3);
+    assert_eq!(detail["prefill_channels_count"], 4);
+    assert_eq!(detail["non_manual_channels_count"], 6);
+    let packs = request(&app, "GET", "/api/campaigns/synthetic-packs", None, None)
+        .await
+        .json();
+    assert_eq!(packs["automated_channels_count"], 0);
+    assert_eq!(packs["prefill_channels_count"], 0);
+    assert_eq!(packs["non_manual_channels_count"], 0);
+}
+
+#[tokio::test]
+async fn migration_0007_preserves_channel_items_and_friction() {
+    let fixture = Fixture::new();
+    let options: SqliteConnectOptions = fixture.database().parse().unwrap();
+    let pool = SqlitePool::connect_with(options.create_if_missing(true).foreign_keys(true))
+        .await
+        .unwrap();
+    let current = sqlx::migrate!("./migrations/sqlite");
+    let previous = Migrator::with_migrations(
+        current
+            .iter()
+            .filter(|migration| migration.version <= 6)
+            .cloned()
+            .collect(),
+    );
+    previous.run(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO campaigns VALUES ('old', 'old', 'Synthetic campaign', '', '2026-12-01',
+            '2026-12-02', '2026-12-01');
+         INSERT INTO campaign_posts VALUES ('old', 'post', 1, 'post', 'Synthetic post',
+            '2026-12-02', 'synthetic-approval', 'posted');
+         INSERT INTO campaign_channel_items VALUES
+            ('old', 'post', 'bluesky', 'auto-item', 'EN', 'auto', 'approved', 'Synthetic copy',
+                '[]', NULL, '', '[]', NULL, NULL, 0, 0, ''),
+            ('old', 'post', 'wechat_oa', 'pack-item', 'ZH', 'pack', 'posted', 'Synthetic copy',
+                '[]', NULL, '', '[]', 'https://example.com/post', '2026-12-02T00:00:00Z', 2, 2, '');
+         INSERT INTO campaign_friction_counts VALUES
+            (42, 'old', 'post', 'wechat_oa', 'mark_posted', 2, '2026-12-02T00:00:00Z');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    current.run(&pool).await.unwrap();
+    let rows: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id, mode, status, posted_url, owner_steps FROM campaign_channel_items ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                "auto-item".to_owned(),
+                "auto".to_owned(),
+                "approved".to_owned(),
+                None,
+                0,
+            ),
+            (
+                "pack-item".to_owned(),
+                "pack".to_owned(),
+                "posted".to_owned(),
+                Some("https://example.com/post".to_owned()),
+                2,
+            ),
+        ]
+    );
+    let friction: (i64, String, String, i64) =
+        sqlx::query_as("SELECT id, channel, action, owner_steps FROM campaign_friction_counts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(friction, (42, "wechat_oa".into(), "mark_posted".into(), 2));
+    let violations: i64 = sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(violations, 0);
+    assert!(
+        sqlx::query("DELETE FROM campaign_channel_items WHERE id = 'pack-item'")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("UPDATE campaign_channel_items SET mode = 'prefill' WHERE id = 'auto-item'")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    sqlx::query(
+        "INSERT INTO campaign_channel_items VALUES
+            ('old', 'post', 'juejin', 'prefill-item', 'ZH', 'prefill', 'approved',
+                'Synthetic copy', '[]', NULL, '', '[]', NULL, NULL, 0, 2, '')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mode: String =
+        sqlx::query_scalar("SELECT mode FROM campaign_channel_items WHERE id = 'prefill-item'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(mode, "prefill");
 }
 
 #[test]

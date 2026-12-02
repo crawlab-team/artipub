@@ -79,7 +79,13 @@ fn session(value: &str) -> Vec<u8> {
 async fn migration_0006_preserves_0005_data_and_constraints() {
     let scratch = Scratch::new();
     let pool = scratch.pool().await;
-    let current = sqlx::migrate!("./migrations/sqlite");
+    let current = Migrator::with_migrations(
+        sqlx::migrate!("./migrations/sqlite")
+            .iter()
+            .filter(|migration| migration.version <= 6)
+            .cloned()
+            .collect(),
+    );
     let previous = Migrator::with_migrations(
         current
             .iter()

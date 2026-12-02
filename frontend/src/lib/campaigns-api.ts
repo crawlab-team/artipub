@@ -16,7 +16,7 @@ export type CampaignAsset = {
 export type CampaignItem = {
   channel: CampaignChannel
   lang: 'EN' | 'ZH'
-  mode: 'auto' | 'pack' | 'manual_only'
+  mode: 'auto' | 'prefill' | 'pack' | 'manual_only'
   status: 'draft' | 'approved' | 'posted' | 'failed'
   copy_text: string
   tags: string[]
@@ -36,6 +36,8 @@ export type Campaign = CampaignOverview & {
   posts_tracked: number
   avg_owner_steps_per_post: number
   automated_channels_count: number
+  prefill_channels_count: number
+  non_manual_channels_count: number
   posts: CampaignPost[]
 }
 
