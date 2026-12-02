@@ -27,6 +27,14 @@ impl Database {
         Self { pool }
     }
 
+    pub(crate) async fn bluesky_app_passwords(&self) -> Result<Vec<Credential>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM credentials WHERE provider = 'bluesky' AND kind = 'app_password'",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub(super) async fn write(&self) -> Result<Transaction<'static, Sqlite>> {
         Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }

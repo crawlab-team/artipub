@@ -11,6 +11,13 @@ use std::{
 use time::OffsetDateTime;
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(crate) fn valid_bluesky_text(text: &str) -> bool {
+    !text.trim().is_empty()
+        && !text.contains('\0')
+        && text.len() <= 3000
+        && text.graphemes(true).count() <= 300
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CampaignAction {
     pub kind: String,
@@ -124,10 +131,7 @@ fn action(item: &PlanItem, c: &Campaign) -> Result<Option<CampaignAction>, Strin
             || item.tag.is_some()
             || item.commit.is_some()
             || item.assets.as_ref().is_some_and(|a| !a.is_empty())
-            || text.trim().is_empty()
-            || text.contains('\0')
-            || text.len() > 3000
-            || text.graphemes(true).count() > 300
+            || !valid_bluesky_text(&text)
         {
             return Err(format!("Invalid Bluesky text post: {}", item.id));
         }

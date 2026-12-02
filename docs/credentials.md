@@ -518,6 +518,36 @@ It fetches account counters and public metrics for confirmed post IDs saved by
 this publisher. These are Pay-Per-Use reads. Reply and post bodies are not
 persisted. Read the snapshots through `/api/monitoring/summary`.
 
+### Publish a staged Bluesky post
+
+```sh
+kirzner publish bluesky --campaign <slug> --post <post-slug>
+kirzner publish bluesky --campaign <slug> --post <post-slug> \
+  --approval-hash <reviewed-sha256>
+```
+
+The first command reads the staged copy, images, and credential metadata
+offline and prints the hash. Kirzner selects the sole active Bluesky app
+password. Pass `--credential <id>` on both commands to choose an account.
+Use `--allow-draft` and `--allow-held` on both commands to override a draft
+or hold, respectively. Copy allows 300 graphemes and 3,000 UTF-8 bytes.
+Attach up to four PNG, JPEG, or WebP images with alt text, each at most
+976,560 bytes.
+
+Kirzner checks the same Bluesky record key on each run for that campaign item
+and account. It records the URL and confirmation time only after public AppView
+read-back and prints a JSON receipt. If the command reports a pending,
+unverified, conflicting, or unknown result, check the reported record before
+changing the staged copy or switching accounts.
+
+If the error reports a confirmed public URL and campaign recording failed,
+reconcile with that URL. Set `status` to `"posted"`, `posted_url` to the
+confirmed URL, and `posted_at` to the publication time in RFC 3339 format in
+the manifest. Run `kirzner campaign-track import --upsert <manifest.json>`.
+For an approved or failed item, you can also send
+`POST /api/campaigns/<id>/posts/<post-id>/channels/bluesky/mark-posted`
+with `{"posted_url":"<url>"}`.
+
 ## 6. Threat model
 
 | Threat | Mitigation | Residual risk or non-goal |

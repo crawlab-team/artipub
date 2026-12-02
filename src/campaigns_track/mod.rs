@@ -2,9 +2,14 @@ mod assets;
 mod manifest;
 mod prefill;
 mod preflight;
+mod publish_bluesky;
 mod publish_x;
 
 pub use preflight::PreflightReport;
+pub use publish_bluesky::{
+    BlueskyCampaignPost, BlueskyCampaignPublishError, BlueskyCampaignReceipt,
+    bluesky_campaign_credential,
+};
 pub use publish_x::{
     XCampaignPost, XCampaignPublishError, XCampaignReceipt, x_campaign_credential,
 };
@@ -165,7 +170,7 @@ pub(crate) struct MarkPosted {
     posted_url: Option<String>,
     owner_steps: Option<u32>,
     #[serde(skip)]
-    confirmed_x: bool,
+    confirmed_publish: bool,
     #[serde(skip)]
     allow_draft: bool,
 }
@@ -496,7 +501,7 @@ impl CampaignStore {
                 ));
             }
             if let Transition::MarkPosted(input) = &transition
-                && input.confirmed_x
+                && input.confirmed_publish
                 && row.state.posted_url != input.posted_url
             {
                 return Err(Error::Conflict(

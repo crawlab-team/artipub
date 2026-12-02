@@ -54,10 +54,10 @@ struct Session {
     access_jwt: String,
 }
 
-#[derive(Deserialize)]
-pub(super) struct Receipt {
-    pub(super) uri: String,
-    pub(super) cid: String,
+#[derive(Debug, Deserialize)]
+pub(crate) struct Receipt {
+    pub(crate) uri: String,
+    pub(crate) cid: String,
 }
 
 #[derive(Deserialize)]
@@ -90,14 +90,14 @@ struct PublicPosts {
     posts: Vec<PublicPost>,
 }
 
-pub(super) struct Evidence {
-    pub(super) receipt: Receipt,
-    pub(super) url: String,
+pub(crate) struct Evidence {
+    pub(crate) receipt: Receipt,
+    pub(crate) url: String,
 }
 
 pub(super) enum Lookup {
     Missing,
-    Conflict(String),
+    Conflict(String, Option<Receipt>),
     Unverified(String),
     Pending(Evidence),
     UnverifiedView(Evidence, String),
@@ -512,18 +512,21 @@ impl Bluesky {
             Err(ApiError::Json(status)) if status.is_success() => {
                 return Lookup::Conflict(
                     "Bluesky PDS returned an invalid record at the saved key".into(),
+                    None,
                 );
             }
             Err(error) => return Lookup::Unverified(self.diagnostic(&error, "record lookup")),
         };
         let uri = at_uri(intent);
         let expected_facets = facets(&intent.text);
-        if !valid_receipt(&repo.receipt, intent)
+        let valid = valid_receipt(&repo.receipt, intent);
+        if !valid
             || expected_cid.is_some_and(|cid| cid != repo.receipt.cid)
             || !matches(&repo.value, intent, &expected_facets)
         {
             return Lookup::Conflict(
                 "Bluesky record differs from the approved post or saved receipt".into(),
+                valid.then_some(repo.receipt),
             );
         }
         let evidence = Evidence {
@@ -676,6 +679,111 @@ impl Bluesky {
             ),
         })
     }
+
+    pub(crate) async fn publish_staged(
+        &self,
+        account: &str,
+        text: &str,
+        request_key: &str,
+        directory: &Path,
+        images: &[ApprovedImage],
+    ) -> Result<Evidence, String> {
+        let mut intent = self.resolve(account, text, request_key).await?;
+        intent.images = images.iter().map(|image| image.identity.clone()).collect();
+        let lookup = self.lookup(&intent, None).await;
+        if !matches!(lookup, Lookup::Missing) {
+            return staged_readback(&intent, lookup, None);
+        }
+
+        let token = Zeroizing::new(self.session(&intent).await?);
+        let embed = if images.is_empty() {
+            match self.card(text).await {
+                Some(card) => self.upload_card(&intent, &token, card).await,
+                None => None,
+            }
+        } else {
+            Some(
+                self.upload_images(&intent, &token, directory, images)
+                    .await?,
+            )
+        };
+        let lookup = self.lookup(&intent, None).await;
+        if !matches!(lookup, Lookup::Missing) {
+            return staged_readback(&intent, lookup, None);
+        }
+
+        let receipt = self.create(&intent, &token, embed).await.map_err(|error| {
+            let status = if error.rejected {
+                "rejected"
+            } else {
+                "unknown write"
+            };
+            staged_diagnostic(&intent, status, &error.reason, None)
+        })?;
+        let lookup = self.lookup(&intent, Some(&receipt.cid)).await;
+        staged_readback(&intent, lookup, Some(&receipt))
+    }
+}
+
+fn staged_readback(
+    intent: &BlueskyIntent,
+    lookup: Lookup,
+    write: Option<&Receipt>,
+) -> Result<Evidence, String> {
+    let failure = match lookup {
+        Lookup::Public(mut evidence) => {
+            evidence.url = staged_url(intent);
+            return Ok(evidence);
+        }
+        Lookup::Pending(evidence) => staged_diagnostic(
+            intent,
+            "pending",
+            "AppView has not indexed the post",
+            Some(&evidence.receipt),
+        ),
+        Lookup::UnverifiedView(evidence, reason) => {
+            staged_diagnostic(intent, "unverified_view", &reason, Some(&evidence.receipt))
+        }
+        Lookup::Conflict(reason, record) => {
+            let mut message =
+                staged_diagnostic(intent, "conflict", &reason, write.or(record.as_ref()));
+            if let (Some(write), Some(record)) = (write, record)
+                && write.cid != record.cid
+            {
+                message.push_str(&format!(" Repository CID: {}.", record.cid));
+            }
+            message
+        }
+        Lookup::Unverified(reason) => staged_diagnostic(intent, "unverified", &reason, write),
+        Lookup::Missing => staged_diagnostic(
+            intent,
+            "unknown write",
+            "PDS record missing after createRecord",
+            write,
+        ),
+    };
+    Err(failure)
+}
+
+fn staged_url(intent: &BlueskyIntent) -> String {
+    format!(
+        "https://bsky.app/profile/{}/post/{}",
+        intent.account, intent.rkey
+    )
+}
+
+fn staged_diagnostic(
+    intent: &BlueskyIntent,
+    status: &str,
+    reason: &str,
+    receipt: Option<&Receipt>,
+) -> String {
+    let cid = receipt.map_or_else(String::new, |receipt| format!(", CID {}", receipt.cid));
+    format!(
+        "Bluesky {status}: {reason}. Record {}{cid}, URL {}.",
+        at_uri(intent),
+        staged_url(intent),
+    )
 }
 
 async fn read_response<T: serde::de::DeserializeOwned>(
@@ -842,4 +950,58 @@ fn valid_embed(embed: &Value, images: &[ImageIdentity]) -> bool {
                     && external.get("title").is_some_and(Value::is_string)
                     && external.get("description").is_some_and(Value::is_string)
             })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_readback_requires_public_appview_and_preserves_reconciliation_evidence() {
+        let intent = BlueskyIntent {
+            account: "example.bsky.social".into(),
+            did: "did:plc:synthetic".into(),
+            pds: "https://example.bsky.social".into(),
+            rkey: "2222222222222".into(),
+            text: "Synthetic post".into(),
+            collection: None,
+            images: Vec::new(),
+            reply: None,
+        };
+        let uri = at_uri(&intent);
+        let cid = "bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let evidence = || Evidence {
+            receipt: Receipt {
+                uri: uri.clone(),
+                cid: cid.into(),
+            },
+            url: format!(
+                "https://bsky.app/profile/{}/post/{}",
+                intent.did, intent.rkey
+            ),
+        };
+        let url = "https://bsky.app/profile/example.bsky.social/post/2222222222222";
+        let public = staged_readback(&intent, Lookup::Public(evidence()), None).unwrap();
+        assert_eq!(public.url, url);
+        let write = evidence().receipt;
+        for (lookup, status) in [
+            (Lookup::Pending(evidence()), "pending"),
+            (
+                Lookup::UnverifiedView(evidence(), "Synthetic mismatch".into()),
+                "unverified_view",
+            ),
+            (
+                Lookup::Conflict("Synthetic conflict".into(), Some(evidence().receipt)),
+                "conflict",
+            ),
+            (Lookup::Missing, "unknown write"),
+        ] {
+            let Err(message) = staged_readback(&intent, lookup, Some(&write)) else {
+                panic!("expected an unconfirmed result");
+            };
+            for detail in [status, &uri, cid, url] {
+                assert!(message.contains(detail), "{message}");
+            }
+        }
+    }
 }

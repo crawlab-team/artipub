@@ -1,7 +1,7 @@
 use super::{CampaignStore, Error, MarkPosted, Result, Transition, assets, prefill::hold_note};
 use crate::{credentials, storage::sha256, x};
 use serde::Serialize;
-use std::{fs, path::Path};
+use std::path::Path;
 
 pub struct XCampaignPost {
     campaign_id: String,
@@ -127,7 +127,7 @@ impl CampaignStore {
                 (&post.campaign_id, &post.post_id, "x"),
                 Transition::MarkPosted(MarkPosted {
                     posted_url: Some(receipt.published_url.clone()),
-                    confirmed_x: true,
+                    confirmed_publish: true,
                     allow_draft: post.allow_draft,
                     ..MarkPosted::default()
                 }),
@@ -200,24 +200,7 @@ impl StagedItem {
 }
 
 fn resolve_image(directory: &Path, asset: assets::Asset) -> Result<x::Image> {
-    if !assets::valid_digest(&asset.id)
-        || asset.sha256 != asset.id
-        || asset.stored_path != format!("files/{}", asset.id)
-    {
-        return Err(Error::invalid(format!(
-            "Invalid campaign asset metadata: {}",
-            asset.relative_path
-        )));
-    }
-    let path = directory.join(&asset.id);
-    if !fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
-        || !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
-    {
-        return Err(Error::invalid(format!(
-            "Campaign asset is missing or not a regular file: {}",
-            path.display()
-        )));
-    }
+    let path = asset.checked_content_path(directory)?;
     if sha256(&assets::read_image(&path)?) != asset.id {
         return Err(Error::invalid(format!(
             "Campaign asset SHA-256 does not match: {}",
@@ -239,6 +222,7 @@ fn resolve_image(directory: &Path, asset: assets::Asset) -> Result<x::Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn checks_staged_status_hold_and_copy() {

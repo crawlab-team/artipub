@@ -164,7 +164,7 @@ fn record_bluesky(
             record.cid = Some(evidence.receipt.cid);
             (RecordStatus::Unknown, "unknown", reason)
         }
-        bluesky::Lookup::Conflict(reason) | bluesky::Lookup::Unverified(reason) => {
+        bluesky::Lookup::Conflict(reason, _) | bluesky::Lookup::Unverified(reason) => {
             (RecordStatus::Unknown, "unknown", reason)
         }
         bluesky::Lookup::Missing => (
@@ -326,10 +326,10 @@ fn preflight_bluesky(
 ) -> Result<Option<CampaignResult>, String> {
     match lookup {
         bluesky::Lookup::Missing => Ok(None),
-        bluesky::Lookup::Conflict(_) if absence.is_some() => {
+        bluesky::Lookup::Conflict(..) if absence.is_some() => {
             record_bluesky(store, record.clone(), lookup).map(Some)
         }
-        bluesky::Lookup::Conflict(reason) | bluesky::Lookup::Unverified(reason) => {
+        bluesky::Lookup::Conflict(reason, _) | bluesky::Lookup::Unverified(reason) => {
             Ok(Some(blocked(&record.item, reason)))
         }
         lookup => record_bluesky(store, record.clone(), lookup).map(Some),
