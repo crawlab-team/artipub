@@ -206,6 +206,8 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 .monitoring-switch { display: none; }
 .monitoring-paths { display: grid; gap: 12px; }
 .monitoring-path { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: start; }
+.monitoring-publication { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 9rem) minmax(0, 15rem) minmax(0, 5rem); align-items: center; gap: 6px 12px; }
+.monitoring-publication > .badge { justify-self: start; }
 .path-meter { grid-column: 1 / -1; height: 5px; background: var(--soft); border-radius: 999px; overflow: hidden; }
 .path-meter span { display: block; height: 100%; background: var(--emerald); border-radius: inherit; }
 .experiment-selector { max-width: 42rem; }
@@ -238,6 +240,8 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   .primary-nav { grid-column: 1 / -1; grid-row: 2; }
   .primary-nav .nav-item { min-height: var(--control-h-touch); padding-inline: 2px; }
   .card-grid, .radar-layout, .facts { grid-template-columns: minmax(0, 1fr); }
+  .monitoring-publication { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .monitoring-publication > :empty { display: none; }
   .button { min-height: var(--control-h-touch); }
 }
 @media (max-width: 560px) {

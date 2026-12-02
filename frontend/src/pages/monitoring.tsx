@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { ActivityChart } from '../components/activity-chart'
 import { PageHeading, Status } from '../components/forms'
 import { KpiStrip, showNumber } from '../components/kpis'
-import { MonitoringLink, MonitoringNote, useMonitoring, type Attention } from '../components/monitoring'
+import { MonitoringLink, MonitoringNote, useMonitoring, type Attention, type PublicationEvent } from '../components/monitoring'
 import { OwnerUnlock } from '../components/owner-unlock'
 import { Button } from '../components/ui/button'
+import { channels, type CampaignChannel } from '../lib/campaigns-api'
 import { useOwnerAuth } from '../lib/owner-auth'
 
 const attentionLabels: Record<string, string> = {
@@ -28,6 +29,21 @@ function AttentionPanel({ attention, unreplied }: { attention: Attention[]; unre
       <ul className="compact-list">{attention.map(item => <li className="row" key={item.id}>
         <Status tone={item.kind === 'failed_publish' ? 'error' : 'warning'}>{attentionLabels[item.kind] ?? 'Attention needed'}</Status>
         <MonitoringLink url={item.post_url}>{item.kind === 'unreplied_comment' ? 'Open thread' : 'Open post'}</MonitoringLink>
+      </li>)}</ul>}
+  </section>
+}
+
+function CampaignPublications({ publications }: { publications: PublicationEvent[] }) {
+  return <section className="card" aria-labelledby="publications-title">
+    <h2 id="publications-title">Campaign Publications</h2>
+    {publications.length === 0 ? <p className="muted">No campaign publications recorded yet.</p> :
+      <ul className="compact-list" role="list">{publications.map(item => <li className="monitoring-publication" key={item.id}>
+        <div><strong>{item.title}</strong><p className="muted">{item.campaign_slug}</p></div>
+        <Status>{Object.hasOwn(channels, item.channel) ? channels[item.channel as CampaignChannel].name : item.channel}</Status>
+        <div className="muted">{item.posted_at &&
+          <time dateTime={item.posted_at}>{timestamp.format(new Date(item.posted_at))} UTC</time>}
+        </div>
+        <MonitoringLink url={item.posted_url}>Open live</MonitoringLink>
       </li>)}</ul>}
   </section>
 }
@@ -77,6 +93,7 @@ function MonitoringDashboard() {
       </section>
       <AttentionPanel attention={data.attention} unreplied={unreplied}/>
     </div>
+    <CampaignPublications publications={data.publications}/>
   </>
 }
 
