@@ -1,7 +1,7 @@
 use super::{CampaignStore, Error, MarkPosted, Result, Transition, assets, prefill::hold_note};
 use crate::{credentials, storage::sha256, x};
 use serde::Serialize;
-use std::{fs, path::Path};
+use std::path::Path;
 
 pub struct XCampaignPost {
     campaign_id: String,
@@ -222,6 +222,7 @@ fn resolve_image(directory: &Path, asset: assets::Asset) -> Result<x::Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn checks_staged_status_hold_and_copy() {

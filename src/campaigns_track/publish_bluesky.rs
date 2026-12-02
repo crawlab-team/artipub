@@ -84,7 +84,7 @@ pub enum BlueskyCampaignPublishError {
         url = .receipt.url,
     )]
     Reconcile {
-        receipt: BlueskyCampaignReceipt,
+        receipt: Box<BlueskyCampaignReceipt>,
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
@@ -192,7 +192,7 @@ impl CampaignStore {
                 Some(Ok(evidence)) => match audit {
                     Ok(()) => Ok(evidence),
                     Err(source) => Err(BlueskyCampaignPublishError::Reconcile {
-                        receipt: BlueskyCampaignReceipt::confirmed(evidence, hash),
+                        receipt: Box::new(BlueskyCampaignReceipt::confirmed(evidence, hash)),
                         source: Box::new(source),
                     }),
                 },
@@ -237,7 +237,7 @@ impl CampaignStore {
                 Ok(receipt)
             }
             Err(source) => Err(BlueskyCampaignPublishError::Reconcile {
-                receipt,
+                receipt: Box::new(receipt),
                 source: Box::new(source),
             }),
         }
