@@ -9,6 +9,7 @@ export type Credential = {
   current_version: number | null
   expires_at: string | null
   last_used_at: string | null
+  last_checked_at: string | null
   last_error_summary: string | null
 }
 
