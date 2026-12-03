@@ -6,7 +6,7 @@ usage() {
         'Usage: deploy-verify.sh --run-id ID --origin https://HOST[:PORT] [options]' \
         '       deploy-verify.sh --rollback BACKUP_DIR [--origin https://HOST[:PORT]] [--bin-path PATH] [--web-dir DIR] [--service UNIT]' \
         'Deploy options (defaults):' \
-        '  --repo OWNER/NAME   onsager-ai/kirzner' \
+        '  --repo OWNER/NAME   onsager-ai/kirzner (override allowed only with --restart-cmd)' \
         '  --bin-path PATH     $HOME/.local/bin/kirzner' \
         '  --web-dir DIR       $HOME/.local/share/kirzner-web/dist' \
         '  --backup-root DIR   $HOME/.local/state/kirzner/rollbacks' \
@@ -67,6 +67,10 @@ if [[ -n $restart_cmd ]]; then
     disposable=1
 elif [[ -n $allow_branch ]]; then
     die '--allow-branch is allowed only with --restart-cmd'
+fi
+[[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die 'Invalid --repo (expected OWNER/NAME)'
+if (( ! disposable )); then
+    [[ $repo == onsager-ai/kirzner ]] || die 'Promotion refused: production requires --repo onsager-ai/kirzner'
 fi
 if [[ -n $rollback_dir ]]; then
     [[ -z $run_id ]] || die 'Use --rollback separately from --run-id'

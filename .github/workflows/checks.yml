@@ -26,6 +26,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Shell syntax
         run: find . -type f -name '*.sh' -print0 | xargs -0 -r -n1 bash -n
+      - name: Verify deploy repository guards
+        run: bash scripts/release-gate/test-deploy-verify-guards.sh
       - run: node --check scripts/verify-credential-vectors.mjs && node --check scripts/verify-browser-prefill.mjs && node --check scripts/release-gate/validate-duhem-evidence.mjs
       - run: cargo fmt --all -- --check
       - run: node scripts/verify-credential-vectors.mjs
