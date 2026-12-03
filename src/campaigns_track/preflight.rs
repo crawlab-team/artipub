@@ -32,8 +32,7 @@ impl CampaignStore {
         .await?
         .ok_or(Error::NotFound)?;
         let rows = sqlx::query_as::<_, PreflightItem>(
-            "SELECT post.slug AS post, item.channel, item.mode, item.status,
-                    item.copy_text, item.alt_text, item.assets_json, item.notes
+            "SELECT post.slug AS post, item.*
              FROM campaign_posts post
              JOIN campaign_channel_items item ON item.campaign_id = post.campaign_id
                  AND item.post_id = post.id
@@ -218,15 +217,18 @@ struct PreflightItem {
     alt_text: String,
     assets_json: String,
     notes: String,
+    #[sqlx(default)]
+    hold_reason: Option<String>,
 }
 
 impl PreflightItem {
     fn check(self, data_dir: &Path, credentials: &[(String, String)]) -> ItemReport {
-        let hold_note = self
-            .notes
-            .lines()
-            .find(|line| hold_note(line))
-            .map(|line| line.trim().to_owned());
+        let hold_note = self.hold_reason.clone().or_else(|| {
+            self.notes
+                .lines()
+                .find(|line| hold_note(line))
+                .map(|line| line.trim().to_owned())
+        });
         let mut findings = Vec::new();
         if self.status != "posted" {
             self.check_copy(&mut findings);
@@ -467,6 +469,7 @@ mod tests {
             alt_text: String::new(),
             assets_json: "[]".into(),
             notes: String::new(),
+            hold_reason: None,
         }
     }
 

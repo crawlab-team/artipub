@@ -134,8 +134,7 @@ impl CampaignStore {
         allow_held: bool,
     ) -> Result<BlueskyCampaignPost> {
         let item = sqlx::query_as::<_, StagedItem>(
-            "SELECT item.campaign_id, item.post_id, item.copy_text, item.assets_json,
-                    item.status, item.notes
+            "SELECT item.*
              FROM campaign_channel_items item
              JOIN campaign_posts post ON post.campaign_id = item.campaign_id AND post.id = item.post_id
              JOIN campaigns campaign ON campaign.id = item.campaign_id
@@ -252,6 +251,8 @@ struct StagedItem {
     assets_json: String,
     status: String,
     notes: String,
+    #[sqlx(default)]
+    hold_reason: Option<String>,
 }
 
 impl StagedItem {
@@ -271,7 +272,7 @@ impl StagedItem {
                 "Campaign item is a draft. Pass --allow-draft to publish it.",
             ));
         }
-        if !allow_held && self.notes.lines().any(hold_note) {
+        if !allow_held && (self.hold_reason.is_some() || self.notes.lines().any(hold_note)) {
             return Err(Error::invalid(
                 "Campaign item is on hold. Pass --allow-held to publish it.",
             ));
@@ -360,6 +361,7 @@ mod tests {
             assets_json: "[]".into(),
             status: status.into(),
             notes: notes.into(),
+            hold_reason: None,
         }
     }
 

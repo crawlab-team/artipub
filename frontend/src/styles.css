@@ -243,13 +243,49 @@ details[open] > summary { margin-bottom: 6px; }
 .campaign-overview progress::-moz-progress-bar { background: var(--ink); }
 .campaign-metrics { gap: 6px 24px; color: var(--muted); }
 .campaign-metrics strong { color: var(--foreground); margin-inline-start: 4px; }
-.campaign-toolbar { margin-top: 12px; }
-.campaign-toolbar h2 { margin-block-end: 4px; }
-.campaign-channels { list-style: none; padding: 0; }
-.campaign-line { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 1fr) minmax(0, 2fr); align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); }
-.campaign-line strong, .campaign-line .muted { display: block; }
-.campaign-line > .badge { justify-self: start; }
-.campaign-line > .inline { justify-content: end; }
+.page:has(.campaign-overview) { font-size: 15px; }
+.campaign-post > h2 { margin-block-end: 0; }
+.campaign-readiness { border-top: 1px solid var(--line); }
+.campaign-readiness dl { display: grid; gap: 6px; }
+.campaign-readiness dl > div { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.campaign-readiness dt { font-weight: 650; }
+.campaign-readiness summary { color: var(--ink); }
+.campaign-workspace { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: 12px; }
+.campaign-channel-picker.field { display: none; }
+.campaign-selector select, .campaign-channel-picker select, .campaign-review-panel input { min-height: var(--control-h-touch); }
+.campaign-channels { display: grid; gap: 4px; list-style: none; padding: 0; }
+.campaign-channels button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  text-align: start;
+}
+.campaign-channels button:hover { background: var(--chip-bg); border-color: var(--line); }
+.campaign-channels button[aria-pressed="true"] { background: var(--raised); box-shadow: inset 3px 0 var(--ink); }
+.campaign-copy, .campaign-revision-note {
+  padding: 12px;
+  border-radius: var(--radius-control);
+  background: var(--raised);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.campaign-copy del { color: var(--error); background: var(--error-bg); }
+.campaign-copy ins { color: var(--good); background: var(--good-bg); }
+.campaign-count { font-variant-numeric: tabular-nums; }
+.campaign-tags { list-style: none; padding: 0; }
+.campaign-tags li { padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--chip-bg); }
+.campaign-review-panel { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); }
+form.campaign-review-panel { display: grid; justify-items: start; gap: 9px; }
+.campaign-review-panel .field { width: 100%; }
+.campaign-delivery { padding-top: 12px; border-top: 1px solid var(--line); }
+.campaign-delivery > * + * { margin-top: 9px; }
+.campaign-delivery a:not(.button), .campaign-pack-actions a:not(.button) { display: inline-flex; align-items: center; min-height: var(--control-h-touch); }
 .campaign-publication { align-items: end; max-width: 100%; }
 .campaign-publication > .field { flex: 1 1 12rem; }
 .campaign-publication > .error { flex-basis: 100%; }
@@ -355,8 +391,6 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   .field input, .field select { min-height: var(--control-h-touch); font-size: 16px; }
 }
 @media (max-width: 560px) {
-  .campaign-line { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
-  .campaign-line > .inline { grid-column: 1 / -1; justify-content: start; }
   .campaign-publication, .campaign-publication > .field { flex-basis: 100%; }
   .campaign-pack { inset: auto 0 0; width: 100%; height: auto; max-height: calc(100dvh - 24px); }
   .campaign-images { grid-template-columns: minmax(0, 1fr); }
@@ -367,4 +401,9 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   .monitoring-panels[data-panel="paths"] [data-monitoring-pane="replies"],
   .monitoring-panels[data-panel="replies"] [data-monitoring-pane="paths"] { display: none; }
   .matrix-line .badge::before { display: none; }
+}
+@media (width < 652px) {
+  .campaign-workspace { grid-template-columns: minmax(0, 1fr); }
+  .campaign-channel-list { display: none; }
+  .campaign-channel-picker.field { display: grid; }
 }

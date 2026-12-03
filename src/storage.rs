@@ -122,6 +122,7 @@ impl BusinessStore {
         .await?;
         let store = Self { pool };
         store.monitoring_store().migrate().await?;
+        store.campaign_store().migrate_review().await?;
         Ok(store)
     }
 

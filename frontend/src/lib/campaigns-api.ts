@@ -19,6 +19,13 @@ export type CampaignItem = {
   mode: 'auto' | 'prefill' | 'pack' | 'manual_only'
   status: 'draft' | 'approved' | 'posted' | 'failed'
   copy_text: string
+  previous_copy_text: string | null
+  approved_copy_text: string | null
+  draft_version: number
+  hold_reason: string | null
+  hold_at: string | null
+  revision_note: string | null
+  revision_requested_at: string | null
   tags: string[]
   target_url: string | null
   alt_text: string
@@ -45,7 +52,7 @@ export const campaignsPath = '/api/campaigns'
 export const campaignPath = (id: string) => `${campaignsPath}/${encodeURIComponent(id)}`
 export const campaignAssetPath = (campaign: string, id: string) => `${campaignPath(campaign)}/assets/${encodeURIComponent(id)}`
 
-export async function campaignRequest<T>(path: string, method = 'GET', body?: { posted_url?: string }): Promise<T> {
+export async function campaignRequest<T>(path: string, method = 'GET', body?: object): Promise<T> {
   const response = await fetch(path, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
