@@ -121,6 +121,7 @@ mod tests {
     use serde_json::json;
     use std::{
         path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -128,13 +129,15 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
             let path = std::env::temp_dir().join(format!(
-                "kirzner-prefill-test-{}-{nonce}",
-                std::process::id()
+                "kirzner-prefill-test-{}-{}-{nonce}",
+                std::process::id(),
+                NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir(&path).unwrap();
             Self(path)
