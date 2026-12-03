@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campaign review cockpit · Kirzner prototype</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    color: var(--foreground, light-dark(#18181b, #ededee));
+    font: 15px/1.42 var(--font-sans, "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; font-size: max(15px, 1em); overflow-wrap: anywhere; }
+  main { display: grid; gap: 14px; padding-block: 4px 10px; }
+  h1, h2, h3, p, ul, dl, dd { margin: 0; }
+  h1, h2, h3 { font-weight: 680; line-height: 1.2; letter-spacing: -.02em; }
+  h1 { font-size: 25px; }
+  h2 { font-size: 18px; }
+  h3 { font-size: 16px; }
+  small { font-size: inherit; }
+  button, input, select { font: inherit; font-size: max(15px, 1em); color: inherit; min-width: 0; }
+  button, select { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .66; }
+  :focus-visible { outline: 2px solid var(--primary, light-dark(#2f7355, #6ec0a0)); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 12px; align-items: start; }
+  .stack { display: grid; gap: 10px; min-width: 0; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .between { justify-content: space-between; }
+  .muted { color: var(--muted-foreground, light-dark(#52525b, #a7aab2)); }
+  .id, .count { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); }
+  .count { font-variant-numeric: tabular-nums; }
+  .label { font-weight: 650; }
+
+  .surface {
+    min-width: 0;
+    background: var(--card, light-dark(#ffffff, #131417));
+    border: 1px solid var(--border, light-dark(#dedee2, #303136));
+    border-radius: var(--radius, 6px);
+  }
+
+  .inset { padding: 14px; }
+  .control, select, input[type="text"] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 38px;
+    padding: 6px 10px;
+    border: 1px solid var(--border, light-dark(#dedee2, #303136));
+    border-radius: var(--radius, 5px);
+    background: var(--card, light-dark(#ffffff, #131417));
+  }
+  .control { font-weight: 650; }
+  .control:hover:enabled, .channel:hover { background: var(--muted, light-dark(#f3f3f5, #1c1d21)); }
+  .control[aria-pressed="true"], .channel[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--success, light-dark(#2f7355, #6ec0a0)) 10%, var(--card, light-dark(#ffffff, #131417)));
+  }
+  .control[aria-pressed="true"] {
+    border-color: color-mix(in srgb, var(--success, light-dark(#2f7355, #6ec0a0)) 65%, var(--border, light-dark(#dedee2, #303136)));
+  }
+  .primary, .primary:hover:enabled {
+    background: var(--primary, light-dark(#2f7355, #6ec0a0));
+    border-color: transparent;
+    color: var(--primary-foreground, light-dark(#ffffff, #06241f));
+  }
+  select, input[type="text"] { display: block; width: 100%; }
+  .navigation .stack { gap: 5px; }
+  .post-heading { padding-block: 4px 1px; }
+  .post-heading .row { gap: 4px 10px; }
+
+  .readiness { gap: 10px; }
+  .metric { font-variant-numeric: tabular-nums; }
+  .metric strong { font-weight: 700; }
+  .readiness-items { gap: 5px 12px; }
+  .readiness-items > div { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; }
+  .readiness-items dd { color: var(--muted-foreground, light-dark(#52525b, #a7aab2)); }
+
+  .badge {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    max-width: 100%;
+    padding: 3px 8px;
+    line-height: 1.25;
+    border-radius: 999px;
+    color: var(--muted-foreground, light-dark(#52525b, #a7aab2));
+    background: var(--secondary, light-dark(#f4f4f5, #232429));
+  }
+  .badge::before { content: ""; width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: currentColor; align-self: center; }
+  .good {
+    color: var(--success, light-dark(#236448, #8cd2b7));
+    background: color-mix(in srgb, var(--success, light-dark(#236448, #8cd2b7)) 10%, var(--card, light-dark(#ffffff, #131417)));
+  }
+  .warning {
+    color: var(--warning, light-dark(#8b480c, #efbc6b));
+    background: color-mix(in srgb, var(--warning, light-dark(#8b480c, #efbc6b)) 10%, var(--card, light-dark(#ffffff, #131417)));
+  }
+  .error { color: var(--destructive, light-dark(#a82222, #ffa1a1)); }
+
+  .channels { list-style: none; padding: 0; }
+  .list-heading { padding: 14px; }
+  .channel {
+    display: grid;
+    gap: 3px;
+    width: 100%;
+    min-height: 54px;
+    padding: 8px 14px;
+    border: 0;
+    border-top: 1px solid var(--border, light-dark(#dedee2, #303136));
+    background: transparent;
+    text-align: start;
+  }
+  .channel[aria-pressed="true"] {
+    box-shadow: inset 3px 0 var(--success, light-dark(#2f7355, #6ec0a0));
+  }
+  .channel .badge { justify-self: start; }
+  .channel:focus-visible { outline-offset: -3px; }
+  .mobile-picker { display: none; }
+  .copy-block {
+    padding: 12px;
+    border-radius: var(--radius, 6px);
+    background: var(--muted, light-dark(#f3f3f5, #1c1d21));
+    white-space: pre-wrap;
+  }
+  .detail { gap: 14px; }
+  .review-actions, .delivery {
+    border-top: 1px solid var(--border, light-dark(#dedee2, #303136));
+    padding-top: 12px;
+  }
+  .note-panel { background: var(--muted, light-dark(#f3f3f5, #1c1d21)); border-radius: var(--radius, 6px); padding: 10px; }
+  .note-field { gap: 4px; }
+  .control { text-align: center; }
+  del { color: var(--destructive, light-dark(#a82222, #ffa1a1)); }
+  ins { color: var(--success, light-dark(#236448, #8cd2b7)); text-underline-offset: 3px; }
+  @media (max-width: 651px) {
+    .control, select, input[type="text"] { min-height: 44px; }
+    .channel-list { display: none; }
+    .mobile-picker { display: grid; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="navigation grid">
+    <label class="stack" for="campaign">
+      <span class="label">Campaign</span>
+      <select id="campaign"></select>
+    </label>
+    <div class="stack">
+      <span class="label" id="posts-label">Post</span>
+      <div class="row" id="posts" role="group" aria-labelledby="posts-label"></div>
+    </div>
+  </div>
+
+  <header class="post-heading stack">
+    <h1 id="post-title"></h1>
+    <p class="row muted"><span class="id" id="post-id"></span><span aria-hidden="true">·</span><time id="post-date"></time><span aria-hidden="true">·</span><span>Synthetic campaign data</span></p>
+  </header>
+
+  <section class="surface inset stack readiness" aria-labelledby="readiness-title">
+    <div class="row between">
+      <h2 id="readiness-title">Channel readiness</h2>
+      <p class="metric muted">Owner steps per post <strong>35 baseline → 8 target</strong></p>
+    </div>
+    <dl class="grid readiness-items" id="readiness-items"></dl>
+  </section>
+
+  <div class="grid workspace">
+    <section class="surface channel-list" aria-labelledby="channels-title">
+      <header class="list-heading"><h2 id="channels-title">Post channels</h2></header>
+      <ul class="channels" id="channels"></ul>
+    </section>
+
+    <label class="mobile-picker stack" for="channel-picker">
+      <span class="label">Post channel</span>
+      <select id="channel-picker"></select>
+    </label>
+
+    <section class="surface inset stack detail" aria-labelledby="detail-title">
+      <header class="row between">
+        <div class="stack note-field">
+          <h2 id="detail-title" tabindex="-1"></h2>
+          <p class="muted" id="channel-readiness"></p>
+        </div>
+        <span id="review-state" class="badge"></span>
+      </header>
+
+      <div class="stack">
+        <div class="row" role="group" aria-label="Copy view">
+          <button class="control" type="button" id="view-copy" aria-controls="copy">View copy</button>
+          <button class="control" type="button" id="view-diff" aria-controls="diff">Diff vs saved</button>
+        </div>
+        <div class="row between">
+          <h3 id="draft-label">Agent draft</h3>
+          <span class="count muted" id="count"></span>
+        </div>
+        <p class="copy-block" id="copy" aria-labelledby="draft-label"></p>
+        <div id="diff" class="copy-block" aria-label="Changes since the saved copy" hidden></div>
+      </div>
+
+      <div class="stack review-actions">
+        <div class="row" aria-label="Review actions" role="group">
+          <button class="control primary" type="button" id="approve">Approve</button>
+          <button class="control" type="button" id="hold" aria-controls="hold-panel" aria-expanded="false">Hold</button>
+          <button class="control" type="button" id="clear-hold" hidden>Clear hold</button>
+          <button class="control" type="button" id="revise" aria-controls="revision-panel" aria-expanded="false">Ask for revision</button>
+        </div>
+        <p id="hold-note-saved" class="muted" hidden></p>
+
+        <div class="stack note-panel" id="hold-panel" hidden>
+          <label for="hold-note" class="stack note-field">
+            <span class="label">Hold note <span class="muted">(optional)</span></span>
+            <input id="hold-note" type="text" maxlength="140">
+          </label>
+          <div class="row" id="hold-reasons" role="group" aria-label="Choose a reason to hold"></div>
+        </div>
+
+        <form class="stack note-panel" id="revision-panel" hidden>
+          <label for="revision-note" class="stack note-field">
+            <span class="label">Note to the agent</span>
+            <input id="revision-note" type="text" maxlength="160" placeholder="What should change?">
+          </label>
+          <div class="row" id="revision-chips" role="group" aria-label="Revision suggestions"></div>
+          <div class="row">
+            <button class="control primary" type="submit" id="send-revision" disabled>Send to agent</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="stack delivery">
+        <div class="row"><button class="control" type="button" id="delivery-action"></button></div>
+        <p class="muted" id="delivery-note"></p>
+      </div>
+      <p id="notice" role="status" class="muted" hidden></p>
+    </section>
+  </div>
+</main>
+<script>
+  const platforms = {
+    bluesky: { name: 'Bluesky', readiness: 'API ready', action: 'Publish via API', limit: 300 },
+    x: { name: 'X', readiness: 'Setup pending', action: 'Publish via API', limit: 280 },
+    wechat: { name: 'WeChat OA', readiness: 'Browser prefill', action: 'Open prefill' },
+    zhihu: { name: '知乎', readiness: 'Browser prefill', action: 'Open prefill' },
+    juejin: { name: '掘金', readiness: 'Browser prefill', action: 'Open prefill' },
+    v2ex: { name: 'V2EX', readiness: 'Manual only' },
+    rednote: { name: '小红书', readiness: 'Manual only' },
+  };
+  const readinessTones = { 'API ready': 'good', 'Setup pending': 'warning' };
+
+  function post(seq, title, date, copy, holds = {}) {
+    const channels = Object.fromEntries(Object.keys(platforms).map((key, i) => {
+      const saved = copy[i];
+      const draft = seq === 2 && key === 'x'
+        ? saved + ' With adapters for OpenCode, Pi, and Grok Build, teams can carry their repo conventions from one coding tool to the next. See how shared instructions work in our v0.3 example.'
+        : seq === 2 && key === 'bluesky'
+          ? saved.replace('Your agents should pick up', 'Give your agents').replace(', wherever they run', ' across tools')
+          : saved;
+      return [key, {
+        saved, draft, approved: false, revising: false, version: 1,
+        hold: holds[key] ? { reason: key === 'zhihu' ? 'Wording' : 'Waiting on launch', note: holds[key] } : null,
+      }];
+    }));
+    return { id: 'post-' + seq, seq, title, date, channels };
+  }
+
+  const campaigns = [
+    {
+      id: 'awb-launch-warmup', label: 'awb-launch-warmup',
+      posts: [
+        post(2, 'Rules that travel with your agents', '2026-12-03', [
+          'Your agents should pick up the same repo rules, wherever they run. Agent Workbench v0.3 keeps shared instructions together so one update reaches the tools your team already uses.',
+          'Your repo rules should travel with your agents. Agent Workbench v0.3 keeps shared instructions in one place across your coding tools.',
+          '团队换了编码工具，仓库里的约定也应该跟过去。Agent Workbench v0.3 把共享规则放在一处，更新一次就能在多个工具里使用。',
+          '同一个仓库，用不同的编码工具时，怎么让 agent 遵守同一套规则？我们在 Agent Workbench v0.3 里试了共享规则的做法。',
+          '工具可以换，仓库约定不用重写。看看 Agent Workbench v0.3 怎么在多个编码工具间复用规则。',
+          '分享一个小工具 Agent Workbench：仓库规则集中维护，在不同编码工具里共用。欢迎交流你们怎么处理这件事。',
+          '换个编码工具，还要重新写一遍规则？我们试了把团队约定放在仓库里一起维护。',
+        ], { wechat: 'Awaiting image approval' }),
+        post(4, 'What changed in the handoff', '2026-12-05', [
+          'A good handoff carries the work forward. Our v0.3 example shows how a second agent picks up the branch, the decision, and the next check from the same brief.',
+          'What do you put in an agent handoff? We keep the branch, the last decision, and the next check in the same brief.',
+          '交接时留下分支、上一次决定和下一步验证。下一位接手的 agent 就能直接开始工作。',
+          '多个 agent 接力开发时，哪些信息值得写进交接？我们用一个真实感的例子来拆解。',
+          '一个交接示例：怎么记录分支、决策和下一步验证，让接手的 agent 快速开工。',
+          '你们的 agent 交接一般写到什么程度？我们现在把分支和待验证的事情放在同一份说明里。',
+          '一次好交接，只需要先写清三件事：分支、已做的决定、下一步验证。',
+        ], { bluesky: 'Awaiting demo link', zhihu: 'Review Chinese wording' }),
+        post(6, 'A closer look at the adapters', '2026-12-08', [
+          'Agent Workbench v0.3 adds adapters for OpenCode, Pi, and Grok Build. Here is how they read the same shared instructions.',
+          'New in AWB v0.3: adapters for OpenCode, Pi, and Grok Build, using the same shared repo instructions.',
+          'v0.3 新增 OpenCode、Pi 和 Grok Build 适配。我们演示它们如何读取同一份仓库规则。',
+          'OpenCode、Pi、Grok Build 如何共用一套规则？这里是适配的实现思路。',
+          'Agent Workbench v0.3 适配器速览：OpenCode、Pi 和 Grok Build。',
+          'Agent Workbench v0.3 的适配器支持三个新工具，欢迎试用并分享反馈。',
+          '三个编码工具，一份仓库规则。来看 v0.3 的适配示例。',
+        ], { rednote: 'Awaiting screenshots' }),
+      ],
+    },
+    {
+      id: 'tolmap-december-notes', label: 'Tolmap December notes',
+      posts: [
+        post(1, 'December update preview', '2026-12-10', [
+          'A preview of the December Tolmap update, with a short walkthrough of the latest map changes.',
+          'A quick walkthrough of the December Tolmap update.',
+          '来看看 Tolmap 十二月更新，几分钟了解这次地图的变化。',
+          'Tolmap 十二月更新：这次地图有哪些变化？',
+          'Tolmap 十二月更新速览。',
+          '分享一下 Tolmap 十二月更新，欢迎提意见。',
+          'Tolmap 十二月更新预览，跟着演示一起看。',
+        ], { x: 'Awaiting release notes' }),
+      ],
+    },
+  ];
+
+  const $ = id => document.getElementById(id);
+  const channelRows = {};
+  let campaign = campaigns[0];
+  let selectedPost = campaign.posts[0];
+  let key = 'bluesky';
+  let comparing = false;
+  let panel = '';
+  const item = () => selectedPost.channels[key];
+  const chars = value => Array.from(value).length;
+  const suggestions = ['Trim under 280 chars', 'Less hype', 'Add release link'];
+  const releaseLink = 'https://example.com/awb/v0.3';
+
+  function node(tag, classes, value) {
+    const element = document.createElement(tag);
+    if (classes) element.className = classes;
+    if (value !== undefined) element.textContent = value;
+    return element;
+  }
+
+  function showNotice(message = '') {
+    $('notice').hidden = !message;
+    $('notice').textContent = message;
+  }
+
+  function renderPostButtons() {
+    $('posts').replaceChildren(...campaign.posts.map(post => {
+      const button = node('button', 'control', post.id);
+      button.type = 'button';
+      button.dataset.post = post.id;
+      button.onclick = () => {
+        selectedPost = post;
+        renderPost();
+        openChannel('bluesky');
+      };
+      return button;
+    }));
+  }
+
+  function renderPost() {
+    $('post-title').textContent = selectedPost.title;
+    $('post-id').textContent = selectedPost.id;
+    $('post-date').dateTime = selectedPost.date;
+    $('post-date').textContent = new Intl.DateTimeFormat('en', {
+      month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+    }).format(new Date(selectedPost.date));
+    for (const button of $('posts').children) {
+      button.setAttribute('aria-pressed', button.dataset.post === selectedPost.id);
+    }
+  }
+
+  function reviewLabel(state) {
+    if (state.hold) return 'Hold: ' + state.hold.reason;
+    if (state.revising) return 'Agent is revising';
+    return state.approved ? 'Approved' : 'Needs review';
+  }
+
+  function reviewTone(state) {
+    return state.hold ? ' warning' : state.approved ? ' good' : '';
+  }
+
+  function renderRows() {
+    $('channel-picker').value = key;
+    for (const [channel, row] of Object.entries(channelRows)) {
+      const state = selectedPost.channels[channel];
+      const label = reviewLabel(state);
+      row.button.setAttribute('aria-pressed', channel === key);
+      row.status.className = 'badge' + reviewTone(state);
+      row.status.textContent = label;
+      row.option.textContent = platforms[channel].name + ' · ' + label;
+    }
+  }
+
+  function openChannel(channel, moveFocus = false) {
+    key = channel;
+    comparing = item().version > 1 && !item().approved;
+    resetPanel();
+    showNotice();
+    render();
+    if (moveFocus) $('detail-title').focus();
+  }
+
+  function resetPanel() {
+    panel = '';
+    $('hold-note').value = '';
+    $('revision-note').value = '';
+    for (const chip of $('revision-chips').children) chip.setAttribute('aria-pressed', 'false');
+  }
+
+  function togglePanel(next, focusId) {
+    panel = panel === next ? '' : next;
+    render();
+    if (panel) $(focusId).focus();
+  }
+
+  function renderDiff(saved, draft) {
+    const target = $('diff');
+    target.replaceChildren();
+    if (saved === draft) {
+      target.textContent = 'No changes since the saved copy.';
+      return;
+    }
+    const before = saved.match(/\s+|[^\s]+/gu) ?? [];
+    const after = draft.match(/\s+|[^\s]+/gu) ?? [];
+    let start = 0;
+    let end = 0;
+    while (start < Math.min(before.length, after.length) && before[start] === after[start]) start++;
+    while (end < Math.min(before.length, after.length) - start &&
+      before[before.length - end - 1] === after[after.length - end - 1]) end++;
+    const removed = before.slice(start, before.length - end).join('');
+    const added = after.slice(start, after.length - end).join('');
+    target.append(before.slice(0, start).join(''));
+    if (removed) target.append(node('del', '', removed));
+    if (removed && added) target.append(' ');
+    if (added) target.append(node('ins', '', added));
+    if (end) target.append(before.slice(-end).join(''));
+  }
+
+  function render() {
+    const state = item();
+    const platform = platforms[key];
+    const count = chars(state.draft);
+    const over = Boolean(platform.limit && count > platform.limit);
+    const setupPending = platform.readiness === 'Setup pending';
+    const hasDelivery = Boolean(platform.action);
+    const note = state.hold?.note ?? '';
+
+    renderRows();
+    $('detail-title').textContent = platform.name + ' review';
+    $('channel-readiness').textContent = platform.readiness;
+    $('review-state').className = 'badge' + reviewTone(state);
+    $('review-state').textContent = reviewLabel(state);
+    $('draft-label').textContent = state.version > 1 ? 'Agent draft · v' + state.version : 'Agent draft';
+    $('count').textContent = platform.limit
+      ? count + ' / ' + platform.limit + (over ? ' · Over limit' : '')
+      : count + ' characters';
+    $('count').className = over ? 'count badge warning' : 'count muted';
+    $('copy').textContent = state.draft;
+    $('copy').hidden = comparing;
+    $('diff').hidden = !comparing;
+    if (comparing) renderDiff(state.saved, state.draft);
+    $('view-copy').setAttribute('aria-pressed', !comparing);
+    $('view-diff').setAttribute('aria-pressed', comparing);
+
+    $('approve').disabled = state.approved || Boolean(state.hold) || state.revising || over;
+    $('hold').hidden = Boolean(state.hold);
+    $('clear-hold').hidden = !state.hold;
+    $('hold-note-saved').hidden = !note;
+    $('hold-note-saved').textContent = note;
+    $('hold').setAttribute('aria-expanded', panel === 'hold');
+    $('revise').disabled = state.revising;
+    $('revise').setAttribute('aria-expanded', panel === 'revision');
+    $('hold-panel').hidden = panel !== 'hold';
+    $('revision-panel').hidden = panel !== 'revision';
+    updateSendButton();
+
+    $('delivery-action').hidden = !hasDelivery;
+    $('delivery-action').textContent = platform.action ?? '';
+    $('delivery-action').disabled = Boolean(state.hold) || !state.approved || state.revising || over || setupPending;
+    if (state.hold) $('delivery-note').textContent = 'Delivery locked while this channel is on hold.';
+    else if (state.revising) $('delivery-note').textContent = 'The agent is preparing a new draft.';
+    else if (over) $('delivery-note').textContent = 'Request a shorter draft before approving.';
+    else if (!state.approved) $('delivery-note').textContent = hasDelivery
+      ? 'Approve the draft to enable delivery' + (setupPending ? ' once X is connected.' : '.')
+      : 'Approve the draft for manual posting.';
+    else if (setupPending) $('delivery-note').textContent = 'Connect the X account to enable API publishing.';
+    else if (!hasDelivery) $('delivery-note').textContent = 'Approved for manual posting.';
+    else $('delivery-note').textContent = 'Ready for simulated delivery.';
+  }
+
+  function selectedSuggestions() {
+    return Array.from($('revision-chips').children)
+      .filter(chip => chip.getAttribute('aria-pressed') === 'true')
+      .map(chip => chip.textContent);
+  }
+
+  function updateSendButton() {
+    $('send-revision').disabled = item().revising ||
+      (!selectedSuggestions().length && !$('revision-note').value.trim());
+  }
+
+  function simulatedRewrite(state, platform, requests) {
+    const chinese = /\p{Script=Han}/u.test(state.saved);
+    const instructions = requests.join(' ');
+    const plain = /less hype|plain|tone/i.test(instructions);
+    const trim = /short|trim|280/i.test(instructions);
+    const link = /link|url/i.test(instructions);
+    let copy = state.draft.replace('\n\n' + releaseLink, '');
+    if (trim || plain || !link) {
+      const firstSentence = state.saved.split(chinese ? /(?<=。)/u : /(?<=[.!?])\s+/u)[0];
+      const lead = chinese ? '一个具体例子：' : 'One example from AWB v0.3. ';
+      copy = trim ? firstSentence : lead + firstSentence;
+      if (copy === state.draft) copy = trim ? lead + firstSentence : firstSentence;
+    }
+    const suffix = link || state.draft.includes(releaseLink) ? '\n\n' + releaseLink : '';
+    const limit = Math.min(platform.limit ?? Infinity, trim ? 279 : Infinity);
+    if (chars(copy + suffix) > limit) {
+      copy = Array.from(copy).slice(0, limit - chars(suffix) - 1).join('').trimEnd() + '…';
+    }
+    return copy + suffix;
+  }
+
+  for (const entry of campaigns) {
+    const option = node('option', '', entry.label);
+    option.value = entry.id;
+    $('campaign').append(option);
+  }
+
+  for (const [channel, platform] of Object.entries(platforms)) {
+    const li = node('li');
+    const button = node('button', 'channel');
+    button.type = 'button';
+    button.setAttribute('aria-controls', 'detail-title');
+    const status = node('span', 'badge');
+    const option = node('option');
+    option.value = channel;
+    button.append(node('strong', '', platform.name), status);
+    button.onclick = event => openChannel(channel, event.detail === 0);
+    li.append(button);
+    channelRows[channel] = { button, status, option };
+    $('channels').append(li);
+    $('channel-picker').append(option);
+  }
+
+  const groups = {};
+  for (const platform of Object.values(platforms)) {
+    (groups[platform.readiness] ??= []).push(platform.name);
+  }
+  for (const [readiness, names] of Object.entries(groups)) {
+    const entry = node('div');
+    entry.append(node('dt', 'badge ' + (readinessTones[readiness] ?? ''), readiness),
+      node('dd', '', names.join(' · ')));
+    $('readiness-items').append(entry);
+  }
+
+  for (const reason of ['Timing', 'Wording', 'Waiting on launch', 'Platform gate']) {
+    const button = node('button', 'control', reason);
+    button.type = 'button';
+    button.onclick = () => {
+      item().hold = { reason, note: $('hold-note').value.trim() };
+      resetPanel();
+      render();
+      showNotice('Hold applied.');
+      $('clear-hold').focus();
+    };
+    $('hold-reasons').append(button);
+  }
+
+  for (const suggestion of suggestions) {
+    const button = node('button', 'control', suggestion);
+    button.type = 'button';
+    button.setAttribute('aria-pressed', 'false');
+    button.onclick = () => {
+      button.setAttribute('aria-pressed', button.getAttribute('aria-pressed') !== 'true');
+      updateSendButton();
+    };
+    $('revision-chips').append(button);
+  }
+
+  $('campaign').onchange = event => {
+    campaign = campaigns.find(entry => entry.id === event.target.value);
+    selectedPost = campaign.posts[0];
+    renderPostButtons();
+    renderPost();
+    openChannel('bluesky');
+  };
+  $('channel-picker').onchange = event => openChannel(event.target.value);
+  $('view-copy').onclick = () => { comparing = false; render(); };
+  $('view-diff').onclick = () => { comparing = true; render(); };
+
+  $('approve').onclick = () => {
+    item().approved = true;
+    resetPanel();
+    render();
+    showNotice('Draft approved.');
+    if (!$('delivery-action').hidden && !$('delivery-action').disabled) $('delivery-action').focus();
+    else $('detail-title').focus();
+  };
+  $('hold').onclick = () => togglePanel('hold', 'hold-note');
+  $('clear-hold').onclick = () => {
+    item().hold = null;
+    render();
+    showNotice('Hold cleared.');
+    $('hold').focus();
+  };
+  $('revise').onclick = () => togglePanel('revision', 'revision-note');
+  $('revision-note').oninput = updateSendButton;
+  $('revision-panel').onsubmit = event => {
+    event.preventDefault();
+    if ($('send-revision').disabled) return;
+    const state = item();
+    const platform = platforms[key];
+    const requests = [...selectedSuggestions(), $('revision-note').value.trim()];
+    state.revising = true;
+    resetPanel();
+    render();
+    showNotice('Revision sent to the agent.');
+    $('detail-title').focus();
+    setTimeout(() => {
+      state.draft = simulatedRewrite(state, platform, requests);
+      state.version++;
+      state.approved = false;
+      state.revising = false;
+      if (item() === state) {
+        comparing = true;
+        render();
+        showNotice('New agent draft ready to review.');
+      } else {
+        renderRows();
+      }
+    }, 300);
+  };
+
+  $('delivery-action').onclick = () => {
+    showNotice(platforms[key].readiness === 'API ready'
+      ? 'Simulated API publish completed.'
+      : 'Simulated browser prefill opened.');
+  };
+
+  renderPostButtons();
+  renderPost();
+  openChannel(key);
+</script>
+</body>
+</html>
