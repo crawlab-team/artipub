@@ -677,9 +677,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let allowed_origins = kirzner::http::parse_allowed_origins(
         &std::env::var("KIRZNER_ALLOWED_ORIGINS").unwrap_or_default(),
     )?;
-    let frontend = PathBuf::from(
-        std::env::var("KIRZNER_FRONTEND_DIR").unwrap_or_else(|_| "frontend/dist".into()),
-    );
+    let frontend = frontend_dir(std::env::var_os("KIRZNER_FRONTEND_DIR"));
     if !frontend.join("index.html").is_file() {
         eprintln!(
             "Frontend build absent. Run npm --prefix frontend ci and npm --prefix frontend run build. The API is available."
@@ -693,6 +691,10 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     )
     .await?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn frontend_dir(configured: Option<OsString>) -> PathBuf {
+    configured.map_or_else(|| PathBuf::from("frontend/dist"), PathBuf::from)
 }
 
 async fn open_business_store(data: &Path) -> Result<BusinessStore, Box<dyn std::error::Error>> {
@@ -1434,6 +1436,16 @@ fn print_publish_status(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frontend_dir_uses_staged_override_and_preserves_default() {
+        assert_eq!(frontend_dir(None), PathBuf::from("frontend/dist"));
+        assert_eq!(
+            frontend_dir(Some(OsString::from("/tmp/release/dist"))),
+            PathBuf::from("/tmp/release/dist")
+        );
+    }
+
     use credentials::{
         Actor, Provider,
         crypto::{Keys, MasterKey},

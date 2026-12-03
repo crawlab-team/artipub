@@ -29,23 +29,28 @@ web_dir="${HOME}/.local/share/kirzner-web/dist"
 backup_root="${HOME}/.local/state/kirzner/rollbacks"
 service=kirzner.service
 data_dir="${HOME}/.local/share/kirzner"
+restart_cmd=
+allow_branch=
+bin_explicit=0; web_explicit=0; backup_explicit=0; data_explicit=0
 rollback_dir=
 
 while (( $# )); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
-        --run-id|--origin|--repo|--bin-path|--web-dir|--backup-root|--service|--data-dir|--rollback)
+        --run-id|--origin|--repo|--bin-path|--web-dir|--backup-root|--service|--data-dir|--rollback|--restart-cmd|--allow-branch)
             [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "Missing value for $1"
             case "$1" in
                 --run-id) run_id=$2 ;;
                 --origin) origin=$2 ;;
                 --repo) repo=$2 ;;
-                --bin-path) bin_path=$2 ;;
-                --web-dir) web_dir=$2 ;;
-                --backup-root) backup_root=$2 ;;
+                --bin-path) bin_path=$2; bin_explicit=1 ;;
+                --web-dir) web_dir=$2; web_explicit=1 ;;
+                --backup-root) backup_root=$2; backup_explicit=1 ;;
                 --service) service=$2 ;;
-                --data-dir) data_dir=$2 ;;
+                --data-dir) data_dir=$2; data_explicit=1 ;;
                 --rollback) rollback_dir=$2 ;;
+                --restart-cmd) restart_cmd=$2 ;;
+                --allow-branch) allow_branch=$2 ;;
             esac
             shift 2
             ;;
@@ -53,46 +58,63 @@ while (( $# )); do
     esac
 done
 
+disposable=0
+if [[ -n $restart_cmd ]]; then
+    [[ $restart_cmd == /* && -x $restart_cmd ]] || die '--restart-cmd must be an absolute executable path'
+    [[ $bin_explicit == 1 && $web_explicit == 1 && $backup_explicit == 1 && $data_explicit == 1 ]] || die '--restart-cmd requires explicit --bin-path, --web-dir, --backup-root, and --data-dir'
+    disposable=1
+elif [[ -n $allow_branch ]]; then
+    die '--allow-branch is allowed only with --restart-cmd'
+fi
 if [[ -n $rollback_dir ]]; then
     [[ -z $run_id ]] || die 'Use --rollback separately from --run-id'
     rollback_dir=$(realpath -m -- "$rollback_dir")
-    [[ -f $rollback_dir/manifest &&
-        -f $rollback_dir/kirzner && -s $rollback_dir/kirzner &&
-        -f $rollback_dir/dist/index.html && -s $rollback_dir/dist/index.html ]] ||
-        die "Incomplete backup: $rollback_dir"
+    [[ -f $rollback_dir/manifest && -f $rollback_dir/kirzner && -s $rollback_dir/kirzner && -f $rollback_dir/dist/index.html && -s $rollback_dir/dist/index.html ]] || die "Incomplete backup: $rollback_dir"
 else
     [[ $run_id =~ ^[0-9]+$ ]] || die 'Provide a numeric --run-id'
     backup_root=$(realpath -m -- "$backup_root")
-    [[ $backup_root != /tmp && $backup_root != /tmp/* ]] || die 'Choose a persistent --backup-root outside /tmp'
+    [[ $backup_root != /tmp && $backup_root != /tmp/* ]] || { (( disposable )) || die 'Choose a persistent --backup-root outside /tmp'; }
 fi
-if [[ -z $rollback_dir || -n $origin ]]; then
-    [[ $origin =~ ^https://[^/?#@[:space:]]+/?$ ]] || die 'Provide an HTTPS --origin without a path or credentials'
+if [[ -n $origin ]]; then
+    if (( disposable )); then
+        [[ $origin =~ ^http://127[.]0[.]0[.]1:[0-9]+/?$ ]] || die 'Disposable --origin must be http://127.0.0.1:<port>'
+    else
+        [[ $origin =~ ^https://[^/?#@[:space:]]+/?$ ]] || die 'Provide an HTTPS --origin without a path or credentials'
+    fi
     origin=${origin%/}
-fi
+elif [[ -z $rollback_dir ]]; then die 'Provide --origin'; fi
 
-[[ ! -L $bin_path && ! -L ${web_dir%/} ]] || die 'Use live paths that are not symbolic links'
-bin_path=$(realpath -m -- "$bin_path")
-web_dir=$(realpath -m -- "$web_dir")
-[[ $web_dir != / && $bin_path != "$web_dir" && $bin_path != "$web_dir/"* ]] ||
-    die 'Use separate paths for the binary and dist directory'
-if [[ -n $rollback_dir ]]; then
-    [[ $rollback_dir != "$web_dir" && $rollback_dir != "$web_dir/"* ]] ||
-        die 'The backup must be outside the live dist directory'
+[[ ! -L $bin_path && ! -L ${web_dir%/} ]] || die 'Target paths must not be symbolic links'
+bin_path=$(realpath -m -- "$bin_path"); web_dir=$(realpath -m -- "$web_dir")
+data_dir=$(realpath -m -- "$data_dir")
+backup_root=$(realpath -m -- "$backup_root")
+[[ $web_dir != / && $bin_path != "$web_dir" && $bin_path != "$web_dir/"* ]] || die 'Use separate paths for the binary and dist directory'
+if (( disposable )); then
+    live_paths=("$HOME/.local/bin/kirzner" "$HOME/.local/share/kirzner-web/dist" "$HOME/.local/state/kirzner/rollbacks" "$HOME/.local/share/kirzner")
+    targets=("$bin_path" "$web_dir" "$backup_root" "$data_dir")
+    for target in "${targets[@]}"; do for live in "${live_paths[@]}"; do
+        live=$(realpath -m -- "$live")
+        [[ $target != "$live" && $target != "$live/"* ]] || die "Disposable target overlaps live path: $target"
+    done; done
 else
-    [[ $backup_root != "$web_dir" && $backup_root != "$web_dir/"* ]] ||
-        die 'The backup root must be outside the live dist directory'
+    [[ -z $allow_branch ]] || die '--allow-branch is not valid in production mode'
 fi
+if [[ -n $rollback_dir ]]; then [[ $rollback_dir != "$web_dir" && $rollback_dir != "$web_dir/"* ]] || die 'The backup must be outside the target dist directory';
+else [[ $backup_root != "$web_dir" && $backup_root != "$web_dir/"* ]] || die 'The backup root must be outside the target dist directory'; fi
 
 restart_service() {
-    systemctl --user restart -- "$service" || return
+    if (( disposable )); then
+        "$restart_cmd" || return
+    else
+        systemctl --user restart -- "$service" || return
+    fi
     if [[ -z $origin ]]; then
-        systemctl --user is-active --quiet -- "$service"
-        return
+        if (( disposable )); then return 0; else systemctl --user is-active --quiet -- "$service"; return; fi
     fi
 
     local deadline=$((SECONDS + 15)) remaining
     while (( SECONDS < deadline )); do
-        systemctl --user is-active --quiet -- "$service" || return
+        if (( ! disposable )); then systemctl --user is-active --quiet -- "$service" || return; fi
         remaining=$((deadline - SECONDS))
         (( remaining > 0 )) || break
         if curl -q --noproxy '*' -fsS --globoff --connect-timeout 2 \
@@ -200,18 +222,56 @@ trap 'exit 143' TERM
 umask 077
 
 if [[ -z $rollback_dir ]]; then
-    run_info=$(GH_PROMPT_DISABLED=1 gh run view "$run_id" --repo "$repo" \
-        --json status,conclusion,headSha --jq '[.status, .conclusion, .headSha] | @tsv')
-    IFS=$'\t' read -r status conclusion commit_sha <<< "$run_info"
-    [[ $status == completed && $conclusion == success && $commit_sha =~ ^[0-9a-f]{40}$ ]] ||
-        die "Run $run_id must be completed successfully"
+    api="repos/$repo/actions/runs/$run_id"
+    run_json=$(GH_PROMPT_DISABLED=1 gh api "$api")
+    workflow=$(jq -r '.path // ""' <<<"$run_json")
+    event=$(jq -r '.event // ""' <<<"$run_json")
+    branch=$(jq -r '.head_branch // ""' <<<"$run_json")
+    run_ref="refs/heads/$branch"
+    run_attempt=$(jq -r '.run_attempt // 0' <<<"$run_json")
+    commit_sha=$(jq -r '.head_sha // ""' <<<"$run_json")
+    [[ $workflow == .github/workflows/checks.yml && $commit_sha =~ ^[0-9a-f]{40}$ && $run_attempt =~ ^[1-9][0-9]*$ ]] || die 'Promotion refused: run workflow, attempt, or head SHA is invalid'
+    if (( disposable )); then
+        if [[ -n $allow_branch ]]; then [[ $branch == "$allow_branch" && ( $event == push || $event == workflow_dispatch ) ]] || die 'Promotion refused: run branch/event is not allowed';
+        else [[ $branch == main && $event == push ]] || die 'Promotion refused: production requires push on main'; fi
+    else [[ $event == push && $branch == main ]] || die 'Promotion refused: production requires push on main'; fi
+    jobs=$(GH_PROMPT_DISABLED=1 gh api "$api/attempts/$run_attempt/jobs?per_page=100")
+    for name in duhem-release-gate browser-journey build-and-test release-bundle; do
+        matches=$(jq -c --arg name "$name" '[.jobs[] | select(.name == $name)]' <<<"$jobs")
+        count=$(jq 'length' <<<"$matches")
+        if [[ $name == duhem-release-gate ]] && [[ $count != 1 || $(jq -r '.[0].status // "missing"' <<<"$matches") != completed || $(jq -r '.[0].conclusion // "missing"' <<<"$matches") != success ]]; then
+            die "Promotion refused: duhem-release-gate job status=$(jq -r '.[0].status // "missing"' <<<"$matches") conclusion=$(jq -r '.[0].conclusion // "missing"' <<<"$matches") ($(jq -r '.[0].html_url // "unknown"' <<<"$matches"))"
+        fi
+        [[ $count == 1 && $(jq -r '.[0].status' <<<"$matches") == completed && $(jq -r '.[0].conclusion' <<<"$matches") == success ]] || die "Promotion refused: $name did not complete successfully"
+    done
+    [[ $(jq -r '.status' <<<"$run_json") == completed && $(jq -r '.conclusion' <<<"$run_json") == success ]] || die 'Promotion refused: workflow run did not complete successfully'
+    artifact_name="kirzner-release-bundle-attempt-$run_attempt"
+    artifacts=$(GH_PROMPT_DISABLED=1 gh api "$api/artifacts?per_page=100")
+    artifact=$(jq -c --arg name "$artifact_name" '[.artifacts[] | select(.name == $name and .expired == false)]' <<<"$artifacts")
+    [[ $(jq 'length' <<<"$artifact") == 1 ]] || die "Promotion refused: expected one unexpired $artifact_name artifact"
+    artifact_id=$(jq -r '.[0].id' <<<"$artifact")
     downloads=$(mktemp -d)
-    GH_PROMPT_DISABLED=1 gh run download "$run_id" --repo "$repo" --dir "$downloads" \
-        --name kirzner-linux-x86_64 --name kirzner-frontend-dist
-    new_binary="$downloads/kirzner-linux-x86_64/kirzner"
-    new_dist="$downloads/kirzner-frontend-dist"
-    [[ -s $new_binary && -s $new_dist/index.html ]] || die 'Run artifacts are missing the binary or frontend index'
+    GH_PROMPT_DISABLED=1 gh api "repos/$repo/actions/artifacts/$artifact_id/zip" > "$downloads/artifact.zip"
+    unzip -q "$downloads/artifact.zip" -d "$downloads/package"
+    att="$downloads/package/release-gate-attestation.json"
+    archive="$downloads/package/kirzner-release.tar.gz"
+    [[ -s $att && -s $archive && -s $downloads/package/kirzner-release.tar.gz.sha256 ]] || die 'Promotion refused: release artifact files are incomplete'
+    att_json=$(cat "$att")
+    jq -e --arg repo "$repo" --arg run "$run_id" --argjson attempt "$run_attempt" --arg sha "$commit_sha" --arg event "$event" --arg ref "$run_ref" \
+      '.repo==$repo and .workflow==".github/workflows/checks.yml" and .job=="duhem-release-gate" and .journey_job=="browser-journey" and ((.run_id|tostring)==$run) and .run_attempt==$attempt and .duhem_version=="0.9.7" and .duhem_verdict=="pass" and (.duhem_run_id|test("^[0-9A-HJKMNP-TV-Z]{26}$")) and .build_commit==$sha and .head_sha==$sha and .event==$event and .ref==$ref' <<<"$att_json" >/dev/null || die 'Promotion refused: release attestation does not match the qualifying run'
+    bundle_hash=$(sha256sum "$archive" | cut -d' ' -f1)
+    expected_hash=$(awk 'NR==1 {print $1}' "$downloads/package/kirzner-release.tar.gz.sha256")
+    att_hash=$(jq -r '.bundle_sha256 // ""' <<<"$att_json")
+    [[ $bundle_hash == "$expected_hash" && $bundle_hash == "$att_hash" ]] || die 'Promotion refused: bundle digest does not match checksum and attestation'
+    tar -tzf "$archive" | while IFS= read -r member; do [[ $member != /* && "/$member/" != *"/../"* ]] || { echo "Unsafe archive member: $member" >&2; exit 1; }; done
+    tar -tvzf "$archive" | while IFS= read -r entry; do [[ ${entry:0:1} != l && ${entry:0:1} != h ]] || { echo "Links are not allowed in release bundle: $entry" >&2; exit 1; }; done
+    stage="$downloads/stage"; mkdir -p "$stage"
+    tar -xzf "$archive" -C "$stage"
+    new_binary="$stage/kirzner"; new_dist="$stage/dist"
+    [[ -s $new_binary && -s $new_dist/index.html && -s $stage/THIRD_PARTY_NOTICES.md ]] || die 'Promotion refused: verified bundle contents are incomplete'
+    [[ $(sha256sum "$new_binary" | cut -d' ' -f1) == "$(jq -r '.binary_sha256' <<<"$att_json")" ]] || die 'Promotion refused: binary digest mismatch'
     bundle=$(find_bundle "$new_dist")
+    [[ $bundle == "$(jq -r '.dist_index_bundle' <<<"$att_json")" ]] || die 'Promotion refused: dist entry bundle mismatch'
 fi
 
 mkdir -- "$lock_dir" || die "Could not acquire deployment lock: $lock_dir"
@@ -240,6 +300,7 @@ prior_sum=$(sha256sum < "$backup_dir/kirzner")
 script_path=$(realpath -- "${BASH_SOURCE[0]}")
 printf -v rollback_command '%q ' /bin/bash "$script_path" --rollback "$backup_dir" \
     --origin "$origin" --bin-path "$bin_path" --web-dir "$web_dir" --service "$service"
+if (( disposable )); then rollback_command+=" --backup-root $(printf %q "$backup_root") --data-dir $(printf %q "$data_dir") --restart-cmd $(printf %q "$restart_cmd")"; [[ -z $allow_branch ]] || rollback_command+=" --allow-branch $(printf %q "$allow_branch")"; fi
 rollback_command=${rollback_command% }
 {
     printf 'Prior binary SHA-256: %s\n' "${prior_sum%% *}"

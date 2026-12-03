@@ -26,6 +26,8 @@ const markdown = [
 const variants = [
   { width: 1280, height: 900, theme: 'light', draft: 'zhihu', name: 'Zhihu', badge: 'Verified', manual: 'v2ex' },
   { width: 1280, height: 900, theme: 'dark', draft: 'wechat_oa', name: 'WeChat Official Account', badge: 'Draft Box', manual: 'generic' },
+  { width: 360, height: 800, theme: 'light', draft: 'juejin', name: 'Juejin', badge: 'Verified', manual: 'csdn' },
+  { width: 360, height: 800, theme: 'dark', draft: 'xiaohongshu', name: 'Xiaohongshu', badge: 'Verified', manual: 'wechat_oa' },
   { width: 390, height: 844, theme: 'light', draft: 'segmentfault', name: 'SegmentFault', badge: 'Verified', manual: 'jianshu' },
   { width: 390, height: 844, theme: 'dark', draft: 'cnblogs', name: 'CNBlogs', badge: 'Verified', manual: 'oschina' },
 ]
@@ -223,7 +225,7 @@ async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = 
   assert.equal(layout.body, 14, `Body font at ${width}: ${layout.body}px`)
   assert.deepEqual(layout.small, [])
   assert.equal(layout.dark, theme === 'dark')
-  assert.ok(layout.grids.every(count => count <= (width === 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
+  assert.ok(layout.grids.every(count => count <= (width <= 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
   assert.equal(await page.locator('main form:visible').count(), forms)
   assert.equal(await page.locator('main textarea:visible, main input:visible').count(), inputs)
 }
@@ -1417,6 +1419,7 @@ await context.tracing.start({ screenshots: true, snapshots: true, sources: true 
 const page = await context.newPage()
 page.setDefaultTimeout(12_000)
 page.on('pageerror', error => browserErrors.push(error.message))
+page.on('console', message => { if (message.type() === 'error') browserErrors.push(message.text()) })
 
 try {
   await verifyInstallAssets()
@@ -1480,8 +1483,8 @@ try {
   await verifyCampaignJourney(browser)
   await verifyCampaignPrefillMode(browser)
   assert.deepEqual(browserErrors, [])
-  assert.equal(screenshots.length, 22)
-  console.log('PASS: synthetic agent-first journey at 1280px and 390px in light and dark.')
+  assert.equal(screenshots.length, 30)
+  console.log('PASS: synthetic agent-first journey at 1280px, 390px, and 360px in light and dark.')
 } finally {
   await context.tracing.stop({ path: `${artifacts}/browser-trace.zip` })
   await writeFile(`${artifacts}/founder-friction.json`, JSON.stringify({ synthetic: true, screenshots, browserErrors }, null, 2) + '\n')

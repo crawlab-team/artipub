@@ -1,0 +1,328 @@
+verification: Kirzner staged mobile release gate
+inputs:
+  url_360_light: { type: string }
+  url_360_dark: { type: string }
+  url_390_light: { type: string }
+  url_390_dark: { type: string }
+criteria:
+  - id: mobile-360-light
+    description: Kirzner routes render at 360×800 in light mode.
+    checks:
+      - id: mobile-360-light
+        steps:
+          - id: viewport
+            uses: ui/emulate
+            with: { viewport: { width: 360, height: 800 }, color_scheme: light }
+          - &routes
+            id: routes
+            steps:
+              - id: home
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_360_light, "/")' }
+              - uses: ui/assert-element
+                with: { locator: { css: main }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: 'nav[aria-label="Publishing"]' }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Publishing queue")' }, expected: visible }
+              - id: home_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: home_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: home_console
+                uses: ui/observe-console
+                with: { window: { from_step: home, duration: 3s } }
+              - id: campaigns
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_360_light, "/campaigns")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Campaigns")' }, expected: visible }
+              - id: campaigns_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: campaigns_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: campaigns_console
+                uses: ui/observe-console
+                with: { window: { from_step: campaigns, duration: 3s } }
+              - id: monitoring
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_360_light, "/monitoring")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Monitoring")' }, expected: visible }
+              - id: monitoring_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: monitoring_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: monitoring_console
+                uses: ui/observe-console
+                with: { window: { from_step: monitoring, duration: 3s } }
+              - id: credentials
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_360_light, "/credentials")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Credentials")' }, expected: visible }
+              - id: credentials_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: credentials_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: credentials_console
+                uses: ui/observe-console
+                with: { window: { from_step: credentials, duration: 3s } }
+        assertions: &assertions
+          - $steps.viewport.outputs.viewport.width == 360
+          - $steps.viewport.outputs.viewport.height == 800
+          - $steps.home_width.outputs.value <= $steps.home_client.outputs.value
+          - $steps.campaigns_width.outputs.value <= $steps.campaigns_client.outputs.value
+          - $steps.monitoring_width.outputs.value <= $steps.monitoring_client.outputs.value
+          - $steps.credentials_width.outputs.value <= $steps.credentials_client.outputs.value
+          - $steps.home_console.outputs.complete == true
+          - $steps.home_console.outputs.console_error_count == 0
+          - $steps.home_console.outputs.page_error_count == 0
+          - $steps.campaigns_console.outputs.complete == true
+          - $steps.campaigns_console.outputs.console_error_count == 0
+          - $steps.campaigns_console.outputs.page_error_count == 0
+          - $steps.monitoring_console.outputs.complete == true
+          - $steps.monitoring_console.outputs.console_error_count == 0
+          - $steps.monitoring_console.outputs.page_error_count == 0
+          - $steps.credentials_console.outputs.complete == true
+          - $steps.credentials_console.outputs.console_error_count == 0
+          - $steps.credentials_console.outputs.page_error_count == 0
+  - id: mobile-360-dark
+    description: Kirzner routes render at 360×800 in dark mode.
+    checks:
+      - id: mobile-360-dark
+        steps:
+          - id: viewport
+            uses: ui/emulate
+            with: { viewport: { width: 360, height: 800 }, color_scheme: dark }
+          - id: routes
+            steps:
+              - id: home
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_360_dark, "/")' }
+              - uses: ui/assert-element
+                with: { locator: { css: main }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: 'nav[aria-label="Publishing"]' }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Publishing queue")' }, expected: visible }
+              - id: home_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: home_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: home_console
+                uses: ui/observe-console
+                with: { window: { from_step: home, duration: 3s } }
+              - id: campaigns
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_360_dark, "/campaigns")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Campaigns")' }, expected: visible }
+              - id: campaigns_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: campaigns_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: campaigns_console
+                uses: ui/observe-console
+                with: { window: { from_step: campaigns, duration: 3s } }
+              - id: monitoring
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_360_dark, "/monitoring")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Monitoring")' }, expected: visible }
+              - id: monitoring_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: monitoring_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: monitoring_console
+                uses: ui/observe-console
+                with: { window: { from_step: monitoring, duration: 3s } }
+              - id: credentials
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_360_dark, "/credentials")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Credentials")' }, expected: visible }
+              - id: credentials_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: credentials_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: credentials_console
+                uses: ui/observe-console
+                with: { window: { from_step: credentials, duration: 3s } }
+        assertions: *assertions
+  - id: mobile-390-light
+    description: Kirzner routes render at 390×844 in light mode.
+    checks:
+      - id: mobile-390-light
+        steps:
+          - id: viewport
+            uses: ui/emulate
+            with: { viewport: { width: 390, height: 844 }, color_scheme: light }
+          - id: routes
+            steps:
+              - id: home
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_390_light, "/")' }
+              - uses: ui/assert-element
+                with: { locator: { css: main }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: 'nav[aria-label="Publishing"]' }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Publishing queue")' }, expected: visible }
+              - id: home_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: home_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: home_console
+                uses: ui/observe-console
+                with: { window: { from_step: home, duration: 3s } }
+              - id: campaigns
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_390_light, "/campaigns")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Campaigns")' }, expected: visible }
+              - id: campaigns_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: campaigns_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: campaigns_console
+                uses: ui/observe-console
+                with: { window: { from_step: campaigns, duration: 3s } }
+              - id: monitoring
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_390_light, "/monitoring")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Monitoring")' }, expected: visible }
+              - id: monitoring_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: monitoring_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: monitoring_console
+                uses: ui/observe-console
+                with: { window: { from_step: monitoring, duration: 3s } }
+              - id: credentials
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_390_light, "/credentials")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Credentials")' }, expected: visible }
+              - id: credentials_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: credentials_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: credentials_console
+                uses: ui/observe-console
+                with: { window: { from_step: credentials, duration: 3s } }
+        assertions: &assert390
+          - $steps.viewport.outputs.viewport.width == 390
+          - $steps.viewport.outputs.viewport.height == 844
+          - $steps.home_width.outputs.value <= $steps.home_client.outputs.value
+          - $steps.campaigns_width.outputs.value <= $steps.campaigns_client.outputs.value
+          - $steps.monitoring_width.outputs.value <= $steps.monitoring_client.outputs.value
+          - $steps.credentials_width.outputs.value <= $steps.credentials_client.outputs.value
+          - $steps.home_console.outputs.complete == true
+          - $steps.home_console.outputs.console_error_count == 0
+          - $steps.home_console.outputs.page_error_count == 0
+          - $steps.campaigns_console.outputs.complete == true
+          - $steps.campaigns_console.outputs.console_error_count == 0
+          - $steps.campaigns_console.outputs.page_error_count == 0
+          - $steps.monitoring_console.outputs.complete == true
+          - $steps.monitoring_console.outputs.console_error_count == 0
+          - $steps.monitoring_console.outputs.page_error_count == 0
+          - $steps.credentials_console.outputs.complete == true
+          - $steps.credentials_console.outputs.console_error_count == 0
+          - $steps.credentials_console.outputs.page_error_count == 0
+  - id: mobile-390-dark
+    description: Kirzner routes render at 390×844 in dark mode.
+    checks:
+      - id: mobile-390-dark
+        steps:
+          - id: viewport
+            uses: ui/emulate
+            with: { viewport: { width: 390, height: 844 }, color_scheme: dark }
+          - id: routes
+            steps:
+              - id: home
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_390_dark, "/")' }
+              - uses: ui/assert-element
+                with: { locator: { css: main }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: 'nav[aria-label="Publishing"]' }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Publishing queue")' }, expected: visible }
+              - id: home_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: home_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: home_console
+                uses: ui/observe-console
+                with: { window: { from_step: home, duration: 3s } }
+              - id: campaigns
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_390_dark, "/campaigns")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Campaigns")' }, expected: visible }
+              - id: campaigns_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: campaigns_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: campaigns_console
+                uses: ui/observe-console
+                with: { window: { from_step: campaigns, duration: 3s } }
+              - id: monitoring
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_390_dark, "/monitoring")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Monitoring")' }, expected: visible }
+              - id: monitoring_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: monitoring_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: monitoring_console
+                uses: ui/observe-console
+                with: { window: { from_step: monitoring, duration: 3s } }
+              - id: credentials
+                uses: ui/navigate
+                with: { url: '$runtime.concat($inputs.url_390_dark, "/credentials")' }
+              - uses: ui/assert-element
+                with: { locator: { css: '.page-heading h1:text-is("Credentials")' }, expected: visible }
+              - id: credentials_width
+                uses: ui/extract
+                with: { locator: { css: html }, property: scrollWidth }
+              - id: credentials_client
+                uses: ui/extract
+                with: { locator: { css: html }, property: clientWidth }
+              - id: credentials_console
+                uses: ui/observe-console
+                with: { window: { from_step: credentials, duration: 3s } }
+        assertions: *assert390
