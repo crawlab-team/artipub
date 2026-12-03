@@ -236,7 +236,7 @@ function ConnectX({ session, credentials }: { session: OwnerSession; credentials
     <h2 id="connect-x-heading">X account</h2>
     <p>Connect an X account to publish and monitor activity.</p>
     <Button type="button" disabled={busy} onClick={() => void connect()}>{connected ? 'Reconnect X' : 'Connect X'}</Button>
-    <p className="muted">After you approve on X, you&apos;ll come back here and your X account will show as connected.</p>
+    <p className="muted">X will show a short confirmation; then return to Credentials.</p>
     {error && <p role="alert" className="error">{error}</p>}
   </section>
 }
