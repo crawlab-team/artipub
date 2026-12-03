@@ -1,14 +1,7 @@
 use super::{CampaignStore, Error, Result, assets::Asset, valid_digest};
 use crate::{browser_runner::Draft, credentials::Provider};
 use regex::Regex;
-use std::{
-    fs,
-    path::Path,
-    sync::{
-        LazyLock,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::{fs, path::Path, sync::LazyLock};
 
 impl CampaignStore {
     pub async fn prefill_draft(
@@ -128,6 +121,7 @@ mod tests {
     use serde_json::json;
     use std::{
         path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
 
