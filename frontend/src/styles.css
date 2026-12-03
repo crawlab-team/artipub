@@ -403,6 +403,7 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   .matrix-line .badge::before { display: none; }
 }
 @media (width < 652px) {
+  .campaign-post { min-height: 44px; }
   .campaign-workspace { grid-template-columns: minmax(0, 1fr); }
   .campaign-channel-list { display: none; }
   .campaign-channel-picker.field { display: grid; }

@@ -210,21 +210,38 @@ impl CampaignStore {
             sqlx::query_scalar("SELECT name FROM pragma_table_info('campaign_channel_items')")
                 .fetch_all(&mut *tx)
                 .await?;
-        for (name, definition) in [
-            ("previous_copy_text", "TEXT"),
-            ("approved_copy_text", "TEXT"),
-            ("draft_version", "INTEGER NOT NULL DEFAULT 1"),
-            ("hold_reason", "TEXT"),
-            ("hold_at", "TEXT"),
-            ("revision_note", "TEXT"),
-            ("revision_requested_at", "TEXT"),
+        for (name, alter_sql) in [
+            (
+                "previous_copy_text",
+                "ALTER TABLE campaign_channel_items ADD COLUMN previous_copy_text TEXT",
+            ),
+            (
+                "approved_copy_text",
+                "ALTER TABLE campaign_channel_items ADD COLUMN approved_copy_text TEXT",
+            ),
+            (
+                "draft_version",
+                "ALTER TABLE campaign_channel_items ADD COLUMN draft_version INTEGER NOT NULL DEFAULT 1",
+            ),
+            (
+                "hold_reason",
+                "ALTER TABLE campaign_channel_items ADD COLUMN hold_reason TEXT",
+            ),
+            (
+                "hold_at",
+                "ALTER TABLE campaign_channel_items ADD COLUMN hold_at TEXT",
+            ),
+            (
+                "revision_note",
+                "ALTER TABLE campaign_channel_items ADD COLUMN revision_note TEXT",
+            ),
+            (
+                "revision_requested_at",
+                "ALTER TABLE campaign_channel_items ADD COLUMN revision_requested_at TEXT",
+            ),
         ] {
             if !existing.iter().any(|column| column == name) {
-                sqlx::query(&format!(
-                    "ALTER TABLE campaign_channel_items ADD COLUMN {name} {definition}"
-                ))
-                .execute(&mut *tx)
-                .await?;
+                sqlx::query(alter_sql).execute(&mut *tx).await?;
             }
         }
         tx.commit().await
@@ -322,6 +339,7 @@ impl CampaignStore {
                     continue;
                 }
                 let status = match &existing {
+                    _ if input.status == "posted" => "posted",
                     Some(item) if item.copy_text == input.copy_text => item.status.as_str(),
                     Some(item) if item.status == "approved" || item.revision_note.is_some() => {
                         "draft"
@@ -359,8 +377,8 @@ impl CampaignStore {
                 sqlx::query(
                     "INSERT INTO campaign_channel_items (campaign_id, post_id, channel, id, lang, mode, status,
                      copy_text, tags_json, target_url, alt_text, assets_json, posted_url, posted_at,
-                     owner_steps, pack_steps, notes)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     owner_steps, pack_steps, notes, approved_copy_text)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(campaign_id, post_id, channel) DO UPDATE SET
                          previous_copy_text = CASE WHEN copy_text <> excluded.copy_text THEN copy_text ELSE previous_copy_text END,
                          draft_version = draft_version + (copy_text <> excluded.copy_text),
@@ -371,7 +389,9 @@ impl CampaignStore {
                          alt_text = excluded.alt_text, assets_json = excluded.assets_json,
                          posted_url = excluded.posted_url, posted_at = excluded.posted_at,
                          owner_steps = excluded.owner_steps, pack_steps = excluded.pack_steps,
-                         notes = excluded.notes",
+                         notes = excluded.notes,
+                         approved_copy_text = CASE WHEN excluded.status = 'approved'
+                             THEN excluded.copy_text ELSE approved_copy_text END",
                 )
                 .bind(id)
                 .bind(post_id)
@@ -390,6 +410,7 @@ impl CampaignStore {
                 .bind(i64::from(owner_steps))
                 .bind(i64::from(pack_steps))
                 .bind(&input.notes)
+                .bind((status == "approved").then_some(input.copy_text.as_str()))
                 .execute(&mut *tx)
                 .await?;
                 if posted {

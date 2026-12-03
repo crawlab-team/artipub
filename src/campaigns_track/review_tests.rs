@@ -76,6 +76,38 @@ async fn review_migration_is_additive_and_idempotent() {
 }
 
 #[tokio::test]
+async fn upsert_imports_posted_manifest_state_and_publication_details() {
+    let store = store().await;
+    let dir = std::env::temp_dir().join(format!("kirzner-upsert-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest_path = dir.join("manifest.json");
+    let manifest = serde_json::json!({
+        "id":"campaign", "slug":"campaign", "title":"Synthetic campaign",
+        "description":"", "start_date":"2026-12-01", "end_date":"2026-12-02",
+        "posts":[{"seq":1, "slug":"post", "title":"Synthetic post",
+            "target_date":"2026-12-01", "approval_ref":"synthetic-approval",
+            "channels":[{"channel":"x", "mode":"pack", "status":"posted",
+                "copy_text":"Synthetic X copy", "posted_url":"https://example.com/live",
+                "posted_at":"2026-12-01T09:00:00Z", "owner_steps":4}]}]
+    });
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    let detail = store.upsert(&manifest_path, &dir).await.unwrap();
+    let posted = detail.posts[0]
+        .channels
+        .iter()
+        .find(|channel| channel.state.channel == "x")
+        .unwrap();
+    assert_eq!(posted.state.status, "posted");
+    assert_eq!(
+        posted.state.posted_url.as_deref(),
+        Some("https://example.com/live")
+    );
+    assert_eq!(posted.state.owner_steps, 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn review_approval_snapshots_copy_and_respects_character_limits() {
     let store = store().await;
     for (channel, limit) in [("x", 280), ("bluesky", 300)] {

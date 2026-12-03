@@ -65,11 +65,12 @@ export function CampaignsPage() {
       <h2>No campaigns imported yet</h2>
       <p className="muted">Import an approved manifest with <code>kirzner campaign-track import</code>.</p>
     </section>}
-    {campaigns.length > 1 && <label className="field campaign-selector">Campaign
-      <select value={id} onChange={event => setSelected(event.target.value)}>
+    {campaigns.length > 1 && <div className="field campaign-selector">
+      <label htmlFor="campaign-selector">Campaign</label>
+      <select id="campaign-selector" value={id} onChange={event => setSelected(event.target.value)}>
         {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.title}</option>)}
       </select>
-    </label>}
+    </div>}
     {id && <CampaignView key={id} id={id}/>}
     <ArticlePublishingStatus/>
   </>
@@ -227,13 +228,14 @@ function CampaignView({ id }: { id: string }) {
           </li>)}
         </ul>
       </section>
-      <label className="field campaign-channel-picker">Post channel
-        <select value={item.channel} onChange={event => setSelectedChannel(event.target.value as CampaignChannel)}>
+      <div className="field campaign-channel-picker">
+        <label htmlFor="campaign-channel-picker">Post channel</label>
+        <select id="campaign-channel-picker" value={item.channel} onChange={event => setSelectedChannel(event.target.value as CampaignChannel)}>
           {post.channels.map(candidate => <option key={candidate.channel} value={candidate.channel}>
             {channels[candidate.channel].name} · {reviewLabel(candidate)}
           </option>)}
         </select>
-      </label>
+      </div>
       <ChannelReview key={JSON.stringify([post.id, item.channel, item.draft_version])} campaign={id}
         item={item} pending={change.isPending} review={(action, onSuccess) =>
           change.mutate({ ...action, post: post.id, channel: item.channel }, { onSuccess })}
