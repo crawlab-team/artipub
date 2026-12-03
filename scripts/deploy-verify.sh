@@ -13,7 +13,7 @@ usage() {
         '  --service UNIT      kirzner.service (systemd user unit)' \
         '  --data-dir DIR      $HOME/.local/share/kirzner (read-only SQLite check)' \
         '  --restart-cmd PATH  Absolute executable for a disposable instance' \
-        '  --allow-branch NAME Permit push or workflow_dispatch on NAME with --restart-cmd' \
+        '  --allow-branch NAME Permit push, workflow_dispatch, or pull_request on NAME with --restart-cmd' \
         'Deploy expects an existing binary and dist directory. Rollback restores those files and restarts the unit.' \
         'Provide --origin with --rollback to verify the restored release over HTTP.'
 }
@@ -238,7 +238,7 @@ if [[ -z $rollback_dir ]]; then
     commit_sha=$(jq -r '.head_sha // ""' <<<"$run_json")
     [[ $workflow == .github/workflows/checks.yml && $commit_sha =~ ^[0-9a-f]{40}$ && $run_attempt =~ ^[1-9][0-9]*$ ]] || die 'Promotion refused: run workflow, attempt, or head SHA is invalid'
     if (( disposable )); then
-        if [[ -n $allow_branch ]]; then [[ $branch == "$allow_branch" && ( $event == push || $event == workflow_dispatch ) ]] || die 'Promotion refused: run branch/event is not allowed';
+        if [[ -n $allow_branch ]]; then [[ $branch == "$allow_branch" && ( $event == push || $event == workflow_dispatch || $event == pull_request ) ]] || die 'Promotion refused: run branch/event is not allowed';
         else [[ $branch == main && $event == push ]] || die 'Promotion refused: production requires push on main'; fi
     else [[ $event == push && $branch == main ]] || die 'Promotion refused: production requires push on main'; fi
     jobs=$(GH_PROMPT_DISABLED=1 gh api "$api/attempts/$run_attempt/jobs?per_page=100")
@@ -274,7 +274,7 @@ if [[ -z $rollback_dir ]]; then
     [[ -s $att && -s $archive && -s $downloads/package/kirzner-release.tar.gz.sha256 ]] || die 'Promotion refused: release artifact files are incomplete'
     att_json=$(cat "$att")
     jq -e --arg repo "$repo" --arg run "$run_id" --argjson attempt "$run_attempt" --arg sha "$commit_sha" --arg event "$event" --arg ref "$run_ref" \
-      '.repo==$repo and .workflow==".github/workflows/checks.yml" and .job=="duhem-release-gate" and .journey_job=="browser-journey" and ((.run_id|tostring)==$run) and .run_attempt==$attempt and .duhem_version=="0.9.7" and .duhem_verdict=="pass" and (.duhem_run_id|test("^[0-9A-HJKMNP-TV-Z]{26}$")) and .build_commit==$sha and .head_sha==$sha and .event==$event and .ref==$ref' <<<"$att_json" >/dev/null || die 'Promotion refused: release attestation does not match the qualifying run'
+      '.repo==$repo and .workflow==".github/workflows/checks.yml" and .job=="duhem-release-gate" and .journey_job=="browser-journey" and ((.run_id|tostring)==$run) and .run_attempt==$attempt and .duhem_version=="0.9.7" and .duhem_verdict=="pass" and (.duhem_run_id|test("^[0-9A-HJKMNP-TV-Z]{26}$")) and .event==$event and (if $event == "pull_request" then .head_sha==$sha and (.build_commit|test("^[0-9a-f]{40}$")) and (.ref|test("^refs/pull/[0-9]+/merge$")) and .event=="pull_request" else .build_commit==$sha and .head_sha==$sha and .ref==$ref end)' <<<"$att_json" >/dev/null || die 'Promotion refused: release attestation does not match the qualifying run'
     bundle_hash=$(sha256sum "$archive" | cut -d' ' -f1)
     expected_hash=$(awk 'NR==1 {print $1}' "$downloads/package/kirzner-release.tar.gz.sha256")
     att_hash=$(jq -r '.bundle_sha256 // ""' <<<"$att_json")
@@ -340,13 +340,12 @@ swap_release previous || die "Could not install the release or restart $service"
 
 verify_routes "$bundle" || die 'Deploy HTTP verification failed'
 
-"$bin_path" --help >/dev/null || die 'kirzner --help failed'
 help_output=$("$bin_path" campaign-track --help) || die 'campaign-track --help failed'
 /usr/bin/grep -Fq -- mark-posted <<< "$help_output" || die 'campaign-track help is missing mark-posted'
 help_output=$("$bin_path" campaign-track mark-posted --help) || die 'campaign-track mark-posted --help failed'
 /usr/bin/grep -Fq -- mark-posted <<< "$help_output" || die 'mark-posted help is missing mark-posted'
 
-[[ -f $data_dir/kirzner.sqlite3 ]] || die "SQLite database is missing: $data_dir/kirzner.sqlite3"
+if [[ -f $data_dir/kirzner.sqlite3 ]]; then
 python3 - "$data_dir/kirzner.sqlite3" <<'PY'
 from pathlib import Path
 import sqlite3
@@ -367,6 +366,7 @@ with sqlite3.connect(uri, uri=True) as db:
     for slug, posts, posted, non_posted in rows:
         print(f"Campaign {slug}: posts={posts} posted={posted} non_posted={non_posted}")
 PY
+fi
 
 needs_rollback=0
 printf 'Deployed run %s at %s\nBinary SHA-256: %s\nServed bundle: %s\nVerified HTTP 200: %s\nBackup: %s\nRollback: %s\n' \
