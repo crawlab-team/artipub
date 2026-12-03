@@ -44,7 +44,7 @@ function ownerSession(token: string, onUnauthorized: () => void) {
       token = ''
       controller.abort()
     },
-    async request<T>(path: string, options?: { method: 'POST'; body?: unknown }): Promise<T> {
+    async request<T>(path: string, options?: { method: 'POST'; body?: unknown; credentials?: RequestCredentials }): Promise<T> {
       controller.signal.throwIfAborted()
       const headers = new Headers({ Authorization: `Bearer ${token}` })
       if (options?.body !== undefined) headers.set('Content-Type', 'application/json')
@@ -53,7 +53,7 @@ function ownerSession(token: string, onUnauthorized: () => void) {
         headers,
         body: options?.body === undefined ? undefined : JSON.stringify(options.body),
         cache: 'no-store',
-        credentials: 'omit',
+        credentials: options?.credentials ?? 'omit',
         redirect: 'error',
         signal: controller.signal,
       })
