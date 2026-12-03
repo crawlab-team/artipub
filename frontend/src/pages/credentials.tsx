@@ -219,7 +219,10 @@ function ConnectX({ session, credentials }: { session: OwnerSession; credentials
       )
       if (session.signal.aborted) return
       const url = new URL(response.authorize_url)
-      if (url.protocol !== 'https:') throw new Error('Invalid authorization URL')
+      if (url.protocol !== 'https:' || !(
+        url.hostname === 'x.com' || url.hostname.endsWith('.x.com') ||
+        url.hostname === 'twitter.com' || url.hostname.endsWith('.twitter.com')
+      )) throw new Error('Invalid authorization URL')
       window.location.assign(url.href)
     } catch {
       if (!session.signal.aborted) setError('Could not start X sign-in. Check that the X OAuth app is connected, then try again.')

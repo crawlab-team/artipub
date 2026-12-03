@@ -1056,7 +1056,7 @@ async function verifyOwnerJourney(browser) {
       await connectX.getByRole('alert').waitFor()
       assert.equal(await xButton.isEnabled(), true, 'X connect is re-enabled after rejecting an unsafe URL')
       xResponse = { status: 200, json: { authorize_url: 'https://x.com/i/oauth2/authorize?synthetic=1', expires_at: '2026-12-03T00:00:00Z' } }
-      await page.route('https://x.com/**', route => route.abort())
+      await page.route('https://x.com/**', route => route.fulfill({ status: 204, body: '' }))
       const authorizeRequest = page.waitForRequest(request => request.url().startsWith('https://x.com/i/oauth2/authorize'))
       await xButton.click()
       await authorizeRequest
