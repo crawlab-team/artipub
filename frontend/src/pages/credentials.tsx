@@ -134,7 +134,8 @@ function CredentialCard({ credential, session }: { credential: Credential; sessi
   const [rotationVersion, setRotationVersion] = useState<number | null>(null)
   const [confirm, setConfirm] = useState(false)
   const { run, busy, feedback } = useCredentialAction(session)
-  const providerLabel = isProvider(provider) ? providers[provider].label : provider
+  const providerLabel = provider === 'x' && account_label === 'X OAuth app' ? 'X OAuth app' :
+    isProvider(provider) ? providers[provider].label : provider
 
   return <article className="card" aria-label={`${providerLabel} · ${account_label}`}>
     <div className="row"><h3>{providerLabel}</h3><Status tone={statusTone[status]}>{status}</Status></div>
@@ -183,7 +184,7 @@ function ConnectCredential({ session }: { session: OwnerSession }) {
   const { run, busy, feedback } = useCredentialAction(session)
   return <section className="card" aria-labelledby="connect-heading">
     <h2 id="connect-heading">Connect a provider</h2>
-    <p>OAuth or browser sign-in is preferred. Bluesky, GitHub, and Vercel use tokens or app passwords while OAuth connectors await provider setup.</p>
+    <p>Bluesky, GitHub, and Vercel use tokens or app passwords. Connect X with OAuth below.</p>
     <details onToggle={event => setManual(event.currentTarget.open)}>
       <summary>Manual token fallback</summary>
       {manual && <div className="drawer">
@@ -200,6 +201,43 @@ function ConnectCredential({ session }: { session: OwnerSession }) {
       </div>}
     </details>
     {feedback}
+  </section>
+}
+
+function ConnectX({ session, credentials }: { session: OwnerSession; credentials: Credential[] }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const connected = credentials.some(credential => credential.provider === 'x' &&
+    credential.account_label !== 'X OAuth app' && credential.status !== 'revoked')
+
+  async function connect() {
+    setBusy(true)
+    setError('')
+    try {
+      const response = await session.request<{ authorize_url: string; expires_at: string }>(
+        '/api/credentials/oauth/x/start', { method: 'POST', credentials: 'same-origin' },
+      )
+      if (session.signal.aborted) return
+      const url = new URL(response.authorize_url)
+      if (!(
+        url.protocol === 'https:' &&
+        (url.hostname === 'x.com' || url.hostname === 'twitter.com') &&
+        url.port === '' && url.username === '' && url.password === ''
+      )) throw new Error('Invalid authorization URL')
+      window.location.assign(url.href)
+    } catch {
+      if (!session.signal.aborted) setError('Could not start X sign-in. Check that the X OAuth app is connected, then try again.')
+    } finally {
+      if (!session.signal.aborted) setBusy(false)
+    }
+  }
+
+  return <section className="card" aria-labelledby="connect-x-heading">
+    <h2 id="connect-x-heading">X account</h2>
+    <p>Connect an X account to publish and monitor activity.</p>
+    <Button type="button" disabled={busy} onClick={() => void connect()}>{connected ? 'Reconnect X' : 'Connect X'}</Button>
+    <p className="muted">After you approve on X, you&apos;ll come back here and your X account will show as connected.</p>
+    {error && <p role="alert" className="error">{error}</p>}
   </section>
 }
 
@@ -225,6 +263,7 @@ function UnlockedCredentials({ session }: { session: OwnerSession }) {
         <div className="card-grid">{credentials.map(credential => <CredentialCard key={credential.id} credential={credential} session={session}/>)}</div>)}
     </section>
     <ConnectCredential session={session}/>
+    <ConnectX session={session} credentials={credentials}/>
   </>
 }
 

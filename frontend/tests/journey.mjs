@@ -979,6 +979,15 @@ async function verifyOwnerJourney(browser) {
 
       const activity = await verifyCredentialReadiness(page, credential, token)
 
+      await page.evaluate(() => {
+        const original = window.fetch
+        window.__kirznerFetchCredentials = []
+        window.fetch = (input, options) => {
+          window.__kirznerFetchCredentials.push({ path: String(input), method: options?.method, credentials: options?.credentials })
+          return original.call(window, input, options)
+        }
+      })
+
       // Fail writes synthetically to verify write-only request shapes without calling a live provider.
       async function verifyClearedWrite(path, section, fields, body, submitName) {
         let requestBody
@@ -1025,8 +1034,43 @@ async function verifyOwnerJourney(browser) {
         { Token: 'synthetic-password-value', 'Project ID': 'synthetic-project' },
         { provider: 'vercel', kind: 'api_token', payload: { token: 'synthetic-password-value', project_id: 'synthetic-project' } },
         'Connect credential')
+      const manualRequest = await page.evaluate(() => window.__kirznerFetchCredentials.find(request => request.path === '/api/credentials' && request.method === 'POST'))
+      assert.equal(manualRequest?.credentials, 'omit', 'Manual credential writes omit cookies')
       assert.equal(await connection.getByLabel('Team ID (optional)', { exact: true }).getAttribute('type'), 'password')
       await manual.click()
+
+      const connectX = main.getByRole('region', { name: 'X account', exact: true })
+      const xButton = connectX.getByRole('button', { name: 'Connect X', exact: true })
+      const xStart = `${origin}/api/credentials/oauth/x/start`
+      let xResponse = { status: 503, json: { error: 'Synthetic setup failure' } }
+      let xRequest
+      await page.route(xStart, async route => {
+        xRequest = route.request()
+        await route.fulfill(xResponse)
+      })
+      await xButton.click()
+      await connectX.getByRole('alert').filter({ hasText: 'Could not start X sign-in.' }).waitFor()
+      assert.equal(await xButton.isEnabled(), true, 'X connect is re-enabled after an error')
+      assert.equal(xRequest.method(), 'POST')
+      assert.equal(xRequest.headers().authorization, `Bearer ${token}`)
+      const xFetchOptions = await page.evaluate(() => window.__kirznerFetchCredentials.find(request => request.path === '/api/credentials/oauth/x/start'))
+      assert.equal(xFetchOptions.credentials, 'same-origin')
+      for (const unsafeUrl of [
+        'http://x.com/oauth',
+        'https://evil.example/',
+        'https://x.com.evil.example/',
+        'https://x.com@evil.example/',
+        'https://api.x.com/',
+        'https://x.com:8443/',
+        'https://user@x.com/i/oauth2/authorize',
+      ]) {
+        xResponse = { status: 200, json: { authorize_url: unsafeUrl, expires_at: '2026-12-03T00:00:00Z' } }
+        await Promise.all([page.waitForResponse(xStart), xButton.click()])
+        await connectX.getByRole('alert').filter({ hasText: 'Could not start X sign-in.' }).waitFor()
+        assert.equal(await xButton.isEnabled(), true, `X connect is re-enabled after rejecting ${unsafeUrl}`)
+        assert.equal(page.url(), `${origin}/credentials`, `X connect stays on Credentials after rejecting ${unsafeUrl}`)
+      }
+      await page.unroute(xStart)
 
       const revoke = credential.getByRole('button', { name: 'Revoke', exact: true })
       const confirmation = credential.getByRole('region', { name: 'Confirm revocation', exact: true })
@@ -1040,6 +1084,31 @@ async function verifyOwnerJourney(browser) {
       await credential.getByText('No active version', { exact: true }).waitFor()
       const revoked = activity.getByRole('listitem').filter({ has: page.getByText('revoke', { exact: true }) })
       await revoked.getByText('Succeeded', { exact: true }).waitFor()
+
+      const xPage = await page.context().newPage()
+      try {
+        xPage.setDefaultTimeout(12_000)
+        await visit(xPage, '/credentials', 'Credentials', origin)
+        const xMain = xPage.getByRole('main')
+        const xUnlock = xMain.getByRole('region', { name: 'Unlock credentials and monitoring', exact: true })
+        await xUnlock.getByLabel('Owner token', { exact: true }).fill(token)
+        await xUnlock.getByRole('button', { name: 'Unlock session', exact: true }).click()
+        await xPage.getByRole('button', { name: 'Lock owner session', exact: true }).waitFor()
+        const xConnectButton = xMain.getByRole('region', { name: 'X account', exact: true })
+          .getByRole('button', { name: 'Connect X', exact: true })
+        await xConnectButton.waitFor()
+        const authorizeUrl = 'https://x.com/i/oauth2/authorize?synthetic=1'
+        await xPage.route(xStart, route => route.fulfill({
+          status: 200, json: { authorize_url: authorizeUrl, expires_at: '2026-12-03T00:00:00Z' },
+        }))
+        await xPage.route('https://x.com/**', route => route.fulfill({
+          status: 200, contentType: 'text/html', body: '<!doctype html><title>X OAuth Mock</title>',
+        }))
+        await xConnectButton.click()
+        await xPage.waitForURL(authorizeUrl)
+      } finally {
+        await xPage.close()
+      }
 
       await lockButton.click()
       await unlock.waitFor()
