@@ -1,7 +1,14 @@
 use super::{CampaignStore, Error, Result, assets::Asset, valid_digest};
 use crate::{browser_runner::Draft, credentials::Provider};
 use regex::Regex;
-use std::{fs, path::Path, sync::LazyLock};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 impl CampaignStore {
     pub async fn prefill_draft(
@@ -128,13 +135,15 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
             let path = std::env::temp_dir().join(format!(
-                "kirzner-prefill-test-{}-{nonce}",
-                std::process::id()
+                "kirzner-prefill-test-{}-{}-{nonce}",
+                std::process::id(),
+                NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir(&path).unwrap();
             Self(path)
