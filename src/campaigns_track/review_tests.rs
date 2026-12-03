@@ -86,11 +86,31 @@ async fn upsert_imports_posted_manifest_state_and_publication_details() {
         "description":"", "start_date":"2026-12-01", "end_date":"2026-12-02",
         "posts":[{"seq":1, "slug":"post", "title":"Synthetic post",
             "target_date":"2026-12-01", "approval_ref":"synthetic-approval",
-            "channels":[{"channel":"x", "mode":"pack", "status":"posted",
-                "copy_text":"Synthetic X copy", "posted_url":"https://example.com/live",
-                "posted_at":"2026-12-01T09:00:00Z", "owner_steps":4}]}]
+            "channels":[{"channel":"x", "mode":"pack", "status":"approved",
+                "copy_text":"Synthetic X copy"}]}]
     });
     std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    let initial = store.upsert(&manifest_path, &dir).await.unwrap();
+    let initial_channel = initial.posts[0]
+        .channels
+        .iter()
+        .find(|channel| channel.state.channel == "x")
+        .unwrap();
+    assert_ne!(initial_channel.state.status, "posted");
+
+    let mut posted_manifest = manifest;
+    posted_manifest["posts"][0]["channels"][0]["status"] = serde_json::json!("posted");
+    posted_manifest["posts"][0]["channels"][0]["posted_url"] =
+        serde_json::json!("https://example.com/live");
+    posted_manifest["posts"][0]["channels"][0]["posted_at"] =
+        serde_json::json!("2026-12-01T09:00:00Z");
+    posted_manifest["posts"][0]["channels"][0]["owner_steps"] = serde_json::json!(4);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&posted_manifest).unwrap(),
+    )
+    .unwrap();
 
     let detail = store.upsert(&manifest_path, &dir).await.unwrap();
     let posted = detail.posts[0]
@@ -99,11 +119,16 @@ async fn upsert_imports_posted_manifest_state_and_publication_details() {
         .find(|channel| channel.state.channel == "x")
         .unwrap();
     assert_eq!(posted.state.status, "posted");
+    assert_eq!(posted.state.copy_text, "Synthetic X copy");
     assert_eq!(
         posted.state.posted_url.as_deref(),
         Some("https://example.com/live")
     );
     assert_eq!(posted.state.owner_steps, 4);
+    assert_eq!(
+        posted.state.posted_at.as_deref(),
+        Some("2026-12-01T09:00:00Z")
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

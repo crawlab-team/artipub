@@ -1480,7 +1480,7 @@ try {
   await verifyCampaignJourney(browser)
   await verifyCampaignPrefillMode(browser)
   assert.deepEqual(browserErrors, [])
-  assert.equal(screenshots.length, 20)
+  assert.equal(screenshots.length, 22)
   console.log('PASS: synthetic agent-first journey at 1280px and 390px in light and dark.')
 } finally {
   await context.tracing.stop({ path: `${artifacts}/browser-trace.zip` })
