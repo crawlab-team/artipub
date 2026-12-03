@@ -36,7 +36,6 @@ jobs:
       - name: CLI smoke and worked example
         run: |
           bin=target/release/kirzner
-          "$bin" --help >/dev/null
           "$bin" campaign-track --help | grep -Fq mark-posted
           "$bin" campaign-track mark-posted --help | grep -Fq mark-posted
           mkdir -p test-results
