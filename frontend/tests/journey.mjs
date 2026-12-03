@@ -1055,11 +1055,21 @@ async function verifyOwnerJourney(browser) {
       assert.equal(xRequest.headers().authorization, `Bearer ${token}`)
       const xFetchOptions = await page.evaluate(() => window.__kirznerFetchCredentials.find(request => request.path === '/api/credentials/oauth/x/start'))
       assert.equal(xFetchOptions.credentials, 'same-origin')
-      xResponse = { status: 200, json: { authorize_url: 'http://x.com/oauth', expires_at: '2026-12-03T00:00:00Z' } }
-      await xButton.click()
-      await connectX.getByRole('alert').waitFor()
-      assert.equal(await xButton.isEnabled(), true, 'X connect is re-enabled after rejecting an unsafe URL')
-      assert.equal(page.url(), `${origin}/credentials`)
+      for (const unsafeUrl of [
+        'http://x.com/oauth',
+        'https://evil.example/',
+        'https://x.com.evil.example/',
+        'https://x.com@evil.example/',
+        'https://api.x.com/',
+        'https://x.com:8443/',
+        'https://user@x.com/i/oauth2/authorize',
+      ]) {
+        xResponse = { status: 200, json: { authorize_url: unsafeUrl, expires_at: '2026-12-03T00:00:00Z' } }
+        await Promise.all([page.waitForResponse(xStart), xButton.click()])
+        await connectX.getByRole('alert').filter({ hasText: 'Could not start X sign-in.' }).waitFor()
+        assert.equal(await xButton.isEnabled(), true, `X connect is re-enabled after rejecting ${unsafeUrl}`)
+        assert.equal(page.url(), `${origin}/credentials`, `X connect stays on Credentials after rejecting ${unsafeUrl}`)
+      }
       await page.unroute(xStart)
 
       const revoke = credential.getByRole('button', { name: 'Revoke', exact: true })

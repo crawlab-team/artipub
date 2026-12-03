@@ -219,9 +219,10 @@ function ConnectX({ session, credentials }: { session: OwnerSession; credentials
       )
       if (session.signal.aborted) return
       const url = new URL(response.authorize_url)
-      if (url.protocol !== 'https:' || !(
-        url.hostname === 'x.com' || url.hostname.endsWith('.x.com') ||
-        url.hostname === 'twitter.com' || url.hostname.endsWith('.twitter.com')
+      if (!(
+        url.protocol === 'https:' &&
+        (url.hostname === 'x.com' || url.hostname === 'twitter.com') &&
+        url.port === '' && url.username === '' && url.password === ''
       )) throw new Error('Invalid authorization URL')
       window.location.assign(url.href)
     } catch {
@@ -235,7 +236,7 @@ function ConnectX({ session, credentials }: { session: OwnerSession; credentials
     <h2 id="connect-x-heading">X account</h2>
     <p>Connect an X account to publish and monitor activity.</p>
     <Button type="button" disabled={busy} onClick={() => void connect()}>{connected ? 'Reconnect X' : 'Connect X'}</Button>
-    <p className="muted">After approving on X, your browser returns to Kirzner with {'{"status":"connected"}'} and your X member account appears on this page.</p>
+    <p className="muted">After you approve on X, you&apos;ll come back here and your X account will show as connected.</p>
     {error && <p role="alert" className="error">{error}</p>}
   </section>
 }
