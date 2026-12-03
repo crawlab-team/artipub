@@ -1051,21 +1051,15 @@ async function verifyOwnerJourney(browser) {
       await xButton.click()
       await connectX.getByRole('alert').filter({ hasText: 'Could not start X sign-in.' }).waitFor()
       assert.equal(await xButton.isEnabled(), true, 'X connect is re-enabled after an error')
+      assert.equal(xRequest.method(), 'POST')
+      assert.equal(xRequest.headers().authorization, `Bearer ${token}`)
+      const xFetchOptions = await page.evaluate(() => window.__kirznerFetchCredentials.find(request => request.path === '/api/credentials/oauth/x/start'))
+      assert.equal(xFetchOptions.credentials, 'same-origin')
       xResponse = { status: 200, json: { authorize_url: 'http://x.com/oauth', expires_at: '2026-12-03T00:00:00Z' } }
       await xButton.click()
       await connectX.getByRole('alert').waitFor()
       assert.equal(await xButton.isEnabled(), true, 'X connect is re-enabled after rejecting an unsafe URL')
       xResponse = { status: 200, json: { authorize_url: 'https://x.com/i/oauth2/authorize?synthetic=1', expires_at: '2026-12-03T00:00:00Z' } }
-      await page.route('https://x.com/**', route => route.fulfill({ status: 204, body: '' }))
-      const authorizeRequest = page.waitForRequest(request => request.url().startsWith('https://x.com/i/oauth2/authorize'))
-      await xButton.click()
-      await authorizeRequest
-      assert.equal(xRequest.method(), 'POST')
-      assert.equal(xRequest.headers().authorization, `Bearer ${token}`)
-      const xFetchOptions = await page.evaluate(() => window.__kirznerFetchCredentials.find(request => request.path === '/api/credentials/oauth/x/start'))
-      assert.equal(xFetchOptions.credentials, 'same-origin')
-      await page.unroute(xStart)
-      await page.unroute('https://x.com/**')
 
       const revoke = credential.getByRole('button', { name: 'Revoke', exact: true })
       const confirmation = credential.getByRole('region', { name: 'Confirm revocation', exact: true })
@@ -1079,6 +1073,18 @@ async function verifyOwnerJourney(browser) {
       await credential.getByText('No active version', { exact: true }).waitFor()
       const revoked = activity.getByRole('listitem').filter({ has: page.getByText('revoke', { exact: true }) })
       await revoked.getByText('Succeeded', { exact: true }).waitFor()
+
+      await page.route('https://x.com/**', route => route.fulfill({
+        status: 200, contentType: 'text/html', body: '<!doctype html><title>X OAuth Mock</title>',
+      }))
+      try {
+        await xButton.click()
+        await page.waitForURL('https://x.com/i/oauth2/authorize?synthetic=1')
+        assert.equal(new URL(page.url()).pathname, '/i/oauth2/authorize')
+      } finally {
+        await page.unroute(xStart)
+        await page.unroute('https://x.com/**')
+      }
 
       await lockButton.click()
       await unlock.waitFor()
