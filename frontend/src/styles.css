@@ -368,7 +368,7 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   }
   .mast .primary-nav { display: none; }
   .mobile-nav {
-    display: grid;
+    display: none;
     position: fixed;
     z-index: 9;
     inset-inline: max(10px, env(safe-area-inset-left, 0px)) max(10px, env(safe-area-inset-right, 0px));
