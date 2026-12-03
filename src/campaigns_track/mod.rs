@@ -4,6 +4,8 @@ mod prefill;
 mod preflight;
 mod publish_bluesky;
 mod publish_x;
+#[cfg(test)]
+mod review_tests;
 
 pub use preflight::PreflightReport;
 pub use publish_bluesky::{
@@ -96,6 +98,13 @@ struct ChannelState {
     mode: String,
     status: String,
     copy_text: String,
+    previous_copy_text: Option<String>,
+    approved_copy_text: Option<String>,
+    draft_version: i64,
+    hold_reason: Option<String>,
+    hold_at: Option<String>,
+    revision_note: Option<String>,
+    revision_requested_at: Option<String>,
     target_url: Option<String>,
     alt_text: String,
     posted_url: Option<String>,
@@ -180,6 +189,10 @@ pub(crate) struct MarkPosted {
 pub(crate) enum Transition {
     MarkPosted(MarkPosted),
     Reopen,
+    Approve { draft_version: Option<i64> },
+    Hold { reason: String },
+    ClearHold,
+    RequestRevision { note: String, chips: Vec<String> },
 }
 
 pub struct CampaignStore {
@@ -189,6 +202,32 @@ pub struct CampaignStore {
 impl CampaignStore {
     pub(crate) fn new(pool: SqlitePool) -> Self {
         Self { pool }
+    }
+
+    pub(crate) async fn migrate_review(&self) -> std::result::Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('campaign_channel_items')")
+                .fetch_all(&mut *tx)
+                .await?;
+        for (name, definition) in [
+            ("previous_copy_text", "TEXT"),
+            ("approved_copy_text", "TEXT"),
+            ("draft_version", "INTEGER NOT NULL DEFAULT 1"),
+            ("hold_reason", "TEXT"),
+            ("hold_at", "TEXT"),
+            ("revision_note", "TEXT"),
+            ("revision_requested_at", "TEXT"),
+        ] {
+            if !existing.iter().any(|column| column == name) {
+                sqlx::query(&format!(
+                    "ALTER TABLE campaign_channel_items ADD COLUMN {name} {definition}"
+                ))
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await
     }
 
     pub async fn import(&self, manifest_path: &Path, data_dir: &Path) -> Result<CampaignDetail> {
@@ -263,21 +302,32 @@ impl CampaignStore {
                 _ => Error::from(error),
             })?;
             for input in &post.channels {
-                if upsert
-                    && sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS (
-                            SELECT 1 FROM campaign_channel_items
-                            WHERE campaign_id = ? AND post_id = ? AND channel = ? AND status = 'posted'
-                         )",
+                let existing = if upsert {
+                    sqlx::query_as::<_, ChannelState>(
+                        "SELECT * FROM campaign_channel_items
+                         WHERE campaign_id = ? AND post_id = ? AND channel = ?",
                     )
                     .bind(id)
                     .bind(post_id)
                     .bind(&input.channel)
-                    .fetch_one(&mut *tx)
+                    .fetch_optional(&mut *tx)
                     .await?
+                } else {
+                    None
+                };
+                if existing
+                    .as_ref()
+                    .is_some_and(|item| item.status == "posted")
                 {
                     continue;
                 }
+                let status = match &existing {
+                    Some(item) if item.copy_text == input.copy_text => item.status.as_str(),
+                    Some(item) if item.status == "approved" || item.revision_note.is_some() => {
+                        "draft"
+                    }
+                    _ => input.status.as_str(),
+                };
                 let mut assets = Vec::with_capacity(input.assets.len());
                 for source in &input.assets {
                     let asset = Asset::import(source, directory, data_dir)?;
@@ -300,13 +350,22 @@ impl CampaignStore {
                     _ if assets.is_empty() => 2,
                     _ => 3,
                 });
-                let owner_steps = input.owner_steps.unwrap_or(0);
+                let posted = status == "posted";
+                let owner_steps = if posted {
+                    input.owner_steps.unwrap_or(0)
+                } else {
+                    0
+                };
                 sqlx::query(
                     "INSERT INTO campaign_channel_items (campaign_id, post_id, channel, id, lang, mode, status,
                      copy_text, tags_json, target_url, alt_text, assets_json, posted_url, posted_at,
                      owner_steps, pack_steps, notes)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(campaign_id, post_id, channel) DO UPDATE SET
+                         previous_copy_text = CASE WHEN copy_text <> excluded.copy_text THEN copy_text ELSE previous_copy_text END,
+                         draft_version = draft_version + (copy_text <> excluded.copy_text),
+                         revision_note = CASE WHEN copy_text = excluded.copy_text THEN revision_note END,
+                         revision_requested_at = CASE WHEN copy_text = excluded.copy_text THEN revision_requested_at END,
                          mode = excluded.mode, status = excluded.status, copy_text = excluded.copy_text,
                          tags_json = excluded.tags_json, target_url = excluded.target_url,
                          alt_text = excluded.alt_text, assets_json = excluded.assets_json,
@@ -320,20 +379,20 @@ impl CampaignStore {
                 .bind(format!("{post_id}:{}", input.channel))
                 .bind(input.language())
                 .bind(&input.mode)
-                .bind(&input.status)
+                .bind(status)
                 .bind(&input.copy_text)
                 .bind(serde_json::to_string(&input.tags)?)
                 .bind(&input.target_url)
                 .bind(&input.alt_text)
                 .bind(serde_json::to_string(&assets)?)
-                .bind(&input.posted_url)
-                .bind(&input.posted_at)
+                .bind(input.posted_url.as_deref().filter(|_| posted))
+                .bind(input.posted_at.as_deref().filter(|_| posted))
                 .bind(i64::from(owner_steps))
                 .bind(i64::from(pack_steps))
                 .bind(&input.notes)
                 .execute(&mut *tx)
                 .await?;
-                if input.status == "posted" {
+                if posted {
                     log_friction(
                         &mut tx,
                         (id, post_id, &input.channel),
@@ -482,6 +541,9 @@ impl CampaignStore {
     ) -> Result<ChannelItem> {
         let (campaign, post, channel) = ids;
         let now = now();
+        if !matches!(transition, Transition::MarkPosted(_) | Transition::Reopen) {
+            return self.review_transition(ids, transition, &now).await;
+        }
         let mut tx = self.pool.begin().await?;
         let (row, event, unchanged) = match &transition {
             Transition::MarkPosted(input) => {
@@ -518,6 +580,7 @@ impl CampaignStore {
                 .await?;
                 (row, "reopen", "approved")
             }
+            _ => unreachable!(),
         };
         let row = if let Some(row) = row {
             update_post_status(&mut tx, campaign, post).await?;
@@ -548,6 +611,115 @@ impl CampaignStore {
             }
             row
         };
+        let item = row.try_into()?;
+        tx.commit().await?;
+        Ok(item)
+    }
+
+    async fn review_transition(
+        &self,
+        (campaign, post, channel): (&str, &str, &str),
+        transition: Transition,
+        now: &str,
+    ) -> Result<ChannelItem> {
+        // Serialize the decision with imports and publication state changes.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut row = sqlx::query_as::<_, ChannelRow>(
+            "SELECT * FROM campaign_channel_items WHERE campaign_id = ? AND post_id = ? AND channel = ?",
+        )
+        .bind(campaign)
+        .bind(post)
+        .bind(channel)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let item = &mut row.state;
+        if item.status == "posted" {
+            return Err(Error::Conflict("Posted channels cannot be reviewed"));
+        }
+        let previous_status = item.status.clone();
+        match transition {
+            Transition::Approve { draft_version } => {
+                if draft_version.is_some_and(|version| version != item.draft_version) {
+                    return Err(Error::Conflict(
+                        "Copy changed. Review the latest draft before approving.",
+                    ));
+                }
+                if item.hold_reason.is_some() {
+                    return Err(Error::Conflict("Clear the hold before approving"));
+                }
+                let limit = match channel {
+                    "bluesky" => Some(300),
+                    "x" => Some(280),
+                    _ => None,
+                };
+                if let Some(limit) = limit
+                    && item.copy_text.chars().count() > limit
+                {
+                    return Err(Error::invalid(format!(
+                        "Copy exceeds the {limit}-character limit"
+                    )));
+                }
+                item.status = "approved".into();
+                item.approved_copy_text = Some(item.copy_text.clone());
+                item.revision_note = None;
+                item.revision_requested_at = None;
+            }
+            Transition::Hold { reason } => {
+                if !matches!(
+                    reason.as_str(),
+                    "Timing" | "Wording" | "Waiting on launch" | "Platform gate"
+                ) {
+                    return Err(Error::invalid("Invalid hold reason"));
+                }
+                item.hold_reason = Some(reason);
+                item.hold_at = Some(now.into());
+            }
+            Transition::ClearHold => {
+                item.hold_reason = None;
+                item.hold_at = None;
+            }
+            Transition::RequestRevision { note, chips } => {
+                let note = chips
+                    .iter()
+                    .map(String::as_str)
+                    .chain(std::iter::once(note.as_str()))
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                if note.is_empty() || note.chars().count() > 300 {
+                    return Err(Error::invalid(
+                        "Enter a revision request of 1 to 300 characters",
+                    ));
+                }
+                item.revision_note = Some(note);
+                item.revision_requested_at = Some(now.into());
+                if item.status == "approved" {
+                    item.status = "draft".into();
+                }
+            }
+            Transition::MarkPosted(_) | Transition::Reopen => unreachable!(),
+        }
+        sqlx::query(
+            "UPDATE campaign_channel_items SET status = ?, approved_copy_text = ?,
+                 hold_reason = ?, hold_at = ?, revision_note = ?, revision_requested_at = ?
+             WHERE campaign_id = ? AND post_id = ? AND channel = ?",
+        )
+        .bind(&item.status)
+        .bind(&item.approved_copy_text)
+        .bind(&item.hold_reason)
+        .bind(&item.hold_at)
+        .bind(&item.revision_note)
+        .bind(&item.revision_requested_at)
+        .bind(campaign)
+        .bind(post)
+        .bind(channel)
+        .execute(&mut *tx)
+        .await?;
+        if previous_status != item.status {
+            update_post_status(&mut tx, campaign, post).await?;
+        }
         let item = row.try_into()?;
         tx.commit().await?;
         Ok(item)

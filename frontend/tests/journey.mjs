@@ -538,9 +538,7 @@ async function verifyCampaignPrefillMode(browser) {
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 })
         await visit(page, '/campaigns', 'Campaigns', origin)
-        const matrix = page.getByRole('region', { name: 'Post channels', exact: true })
-        await matrix.getByRole('button', { name: 'ZH', exact: true }).click()
-        const juejin = matrix.getByRole('listitem', { name: '掘金', exact: true })
+        const juejin = await selectCampaignChannel(page, width, 'juejin', '掘金')
         await juejin.getByText('Browser prefill', { exact: true }).waitFor()
         await juejin.getByRole('button', { name: 'Handoff Pack', exact: true }).click()
         const pack = page.getByRole('dialog', { name: '掘金 Handoff Pack', exact: true })
@@ -550,6 +548,16 @@ async function verifyCampaignPrefillMode(browser) {
       await context.close()
     }
   })
+}
+
+async function selectCampaignChannel(page, width, channel, name) {
+  if (width < 652) {
+    await page.getByRole('combobox', { name: 'Post channel', exact: true }).selectOption(channel)
+  } else {
+    const list = page.getByRole('region', { name: 'Post channels', exact: true })
+    await list.getByRole('button', { name: new RegExp(`^${name} `, 'u') }).click()
+  }
+  return page.getByRole('region', { name: `${name} review`, exact: true })
 }
 
 async function verifyCampaignJourney(browser) {
@@ -568,7 +576,7 @@ async function verifyCampaignJourney(browser) {
         { path: 'second.png', alt_text: 'Synthetic second slide' },
       ] : [],
     }))
-    await seedCampaign({
+    const manifest = {
       id, slug, title: 'SYNTHETIC · Warm-up', description: 'Local campaign fixture',
       start_date: '2026-12-02', end_date: '2026-12-07',
       posts: [1, 2].map(seq => ({
@@ -576,6 +584,16 @@ async function verifyCampaignJourney(browser) {
         target_date: `2026-12-0${seq + 1}`, approval_ref: 'synthetic-owner-approval',
         channels: items,
       })),
+    }
+    await seedCampaign(manifest)
+    await seedCampaign({
+      ...manifest,
+      posts: [{ ...manifest.posts[1], channels: [{
+        ...items[1], copy_text: 'SYNTHETIC · Copy revised for this channel.',
+      }] }],
+    }, { upsert: true })
+    await seedCampaign({
+      ...manifest, id: 'synthetic-secondary', slug: 'synthetic-secondary', title: 'SYNTHETIC · Secondary',
     })
     const detail = () => api(`/api/campaigns/${id}`, undefined, 200, origin)
     const context = await browser.newContext({ hasTouch: true, permissions: ['clipboard-read', 'clipboard-write'] })
@@ -585,12 +603,10 @@ async function verifyCampaignJourney(browser) {
       page.on('pageerror', error => browserErrors.push(error.message))
       await page.emulateMedia({ colorScheme: 'light' })
       const overview = page.getByRole('region', { name: 'SYNTHETIC · Warm-up', exact: true })
-      const matrix = page.getByRole('region', { name: 'Post channels', exact: true })
-      const channelNames = () => matrix.getByRole('listitem').evaluateAll(rows => rows.map(row => row.getAttribute('aria-label')))
-      const language = name => matrix.getByRole('button', { name, exact: true })
-      const v2ex = matrix.getByRole('listitem', { name: 'V2EX', exact: true })
+      const post = page.locator('.campaign-post')
+      const v2ex = page.getByRole('region', { name: 'V2EX review', exact: true })
       const liveUrl = scope => scope.getByRole('textbox', { name: 'Live URL (optional)', exact: true })
-      const xhs = matrix.getByRole('listitem', { name: '小红书', exact: true })
+      const xhs = page.getByRole('region', { name: '小红书 review', exact: true })
       const pack = page.getByRole('dialog', { name: '小红书 Handoff Pack', exact: true })
       for (const width of [1280, 390]) {
         if (width === 390) {
@@ -603,19 +619,73 @@ async function verifyCampaignJourney(browser) {
         }
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
         await visit(page, '/campaigns', 'Campaigns', origin)
-        await overview.getByText('1 / 8', { exact: true }).waitFor()
-        await matrix.getByRole('heading', { name: 'SYNTHETIC · Campaign post 1', exact: true }).waitFor()
-        await matrix.getByRole('button', { name: 'Post 2', exact: true }).click()
-        await matrix.getByRole('heading', { name: 'SYNTHETIC · Campaign post 2', exact: true }).waitFor()
-        await matrix.getByRole('button', { name: 'Post 1', exact: true }).click()
-        assert.deepEqual(await channelNames(), ['Bluesky', 'X', 'LinkedIn'])
-        await language('ZH').click()
-        assert.deepEqual(await channelNames(), ['WeChat', 'V2EX', '掘金', '知乎', '小红书'])
-        await matrix.getByRole('listitem', { name: 'WeChat', exact: true }).getByText('Pack', { exact: true }).waitFor()
+        await overview.getByText('Published / Tracked', { exact: true }).waitFor()
+        if (width === 1280) {
+          const selector = page.getByRole('combobox', { name: 'Campaign', exact: true })
+          await selector.selectOption('synthetic-secondary')
+          await page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true }).waitFor()
+          await selector.selectOption(id)
+          await overview.waitFor()
+        }
+        await post.getByRole('heading', { name: 'SYNTHETIC · Campaign post 1', exact: true }).waitFor()
+        const bluesky = page.getByRole('region', { name: 'Bluesky review', exact: true })
+        await bluesky.getByRole('button', { name: 'Hold', exact: true }).click()
+        const reasons = bluesky.getByRole('group', { name: 'Hold reason', exact: true })
+        assert.deepEqual(await reasons.getByRole('button').allTextContents(), ['Timing', 'Wording', 'Waiting on launch', 'Platform gate'])
+        assert.equal(await reasons.locator('input, textarea').count(), 0)
+        await reasons.getByRole('button', { name: 'Timing', exact: true }).click()
+        await bluesky.getByText('Hold: Timing', { exact: true }).waitFor()
+        await page.reload()
+        await bluesky.getByText('Hold: Timing', { exact: true }).waitFor()
+        assert.equal(await bluesky.getByRole('button', { name: 'Approve', exact: true }).isDisabled(), true)
+        await bluesky.getByRole('button', { name: 'Clear hold', exact: true }).click()
+        await bluesky.getByText('Approved', { exact: true }).waitFor()
+        await bluesky.getByRole('button', { name: 'Ask for revision', exact: true }).click()
+        await bluesky.getByRole('button', { name: 'Less hype', exact: true }).click()
+        await bluesky.getByRole('textbox', { name: 'Note to the agent', exact: true }).fill('Use a concrete example.')
+        await bluesky.getByRole('button', { name: 'Send to agent', exact: true }).click()
+        await bluesky.getByText('Revision requested: Less hype · Use a concrete example.', { exact: true }).waitFor()
+        await page.reload()
+        await bluesky.getByText('Revision requested', { exact: true }).waitFor()
+        await bluesky.getByText('Revision requested: Less hype · Use a concrete example.', { exact: true }).waitFor()
+        await bluesky.getByRole('button', { name: 'Approve', exact: true }).click()
+        await bluesky.getByText('Approved', { exact: true }).waitFor()
+        await bluesky.getByRole('button', { name: 'Diff vs saved', exact: true }).click()
+        await bluesky.getByText('No changes since the saved copy.', { exact: true }).waitFor()
+
+        await post.getByRole('button', { name: 'post-2', exact: true }).click()
+        await post.getByRole('heading', { name: 'SYNTHETIC · Campaign post 2', exact: true }).waitFor()
+        const x = await selectCampaignChannel(page, width, 'x', 'X')
+        assert.equal(await x.getByRole('button', { name: 'Diff vs saved', exact: true }).getAttribute('aria-pressed'), 'true')
+        assert.equal(await x.locator('del').textContent(), 'prepared')
+        assert.equal(await x.locator('ins').textContent(), 'revised')
+        await x.getByRole('button', { name: 'View copy', exact: true }).click()
+        await x.getByText('SYNTHETIC · Copy revised for this channel.', { exact: true }).waitFor()
+        await x.getByRole('button', { name: 'Diff vs saved', exact: true }).click()
+        await x.locator('ins').waitFor()
+        if (width === 390) {
+          assert.equal(await page.getByRole('region', { name: 'Post channels', exact: true }).count(), 0)
+          assert.equal(await x.locator('.campaign-copy').evaluate(copy => parseFloat(getComputedStyle(copy).fontSize) >= 15), true)
+          const shortControls = await page.locator('.campaign-workspace :is(button, select, input, a):visible').evaluateAll(
+            controls => controls.filter(control => control.getBoundingClientRect().height < 44).map(control => control.textContent),
+          )
+          assert.deepEqual(shortControls, [])
+          await assertLayout(page, width, 'light')
+          await capture(page, 'campaign-review-cockpit', { width, theme: 'light' })
+          await page.emulateMedia({ colorScheme: 'dark' })
+          await page.waitForFunction(() => document.documentElement.classList.contains('dark'))
+          await assertLayout(page, width, 'dark')
+          await capture(page, 'campaign-review-cockpit', { width, theme: 'dark' })
+          await page.emulateMedia({ colorScheme: 'light' })
+          await page.waitForFunction(() => !document.documentElement.classList.contains('dark'))
+        }
+
+        await post.getByRole('button', { name: 'post-1', exact: true }).click()
+        await selectCampaignChannel(page, width, 'v2ex', 'V2EX')
         await v2ex.getByText('Manual only', { exact: true }).waitFor()
         const urlInput = liveUrl(v2ex)
         await urlInput.waitFor()
-        await assertLayout(page, width, 'light', { inputs: 5 })
+        await assertLayout(page, width, 'light', { inputs: 1 })
         const borderColor = () => urlInput.evaluate(input => getComputedStyle(input).borderTopColor)
         const defaultBorder = await borderColor()
         const mark = v2ex.getByRole('button', { name: 'Mark Posted', exact: true })
@@ -628,10 +698,12 @@ async function verifyCampaignJourney(browser) {
         }
         const invalidUrl = 'http://example.com/synthetic-v2ex'
         await urlInput.fill(invalidUrl)
+        await selectCampaignChannel(page, width, 'xiaohongshu', '小红书')
         assert.equal(await liveUrl(xhs).inputValue(), '')
-        await matrix.getByRole('button', { name: 'Post 2', exact: true }).click()
+        await selectCampaignChannel(page, width, 'v2ex', 'V2EX')
+        await post.getByRole('button', { name: 'post-2', exact: true }).click()
         assert.equal(await urlInput.inputValue(), '')
-        await matrix.getByRole('button', { name: 'Post 1', exact: true }).click()
+        await post.getByRole('button', { name: 'post-1', exact: true }).click()
         assert.equal(await urlInput.inputValue(), invalidUrl)
         const rejected = await markV2ex()
         assert.equal(rejected.status(), 422)
@@ -661,11 +733,12 @@ async function verifyCampaignJourney(browser) {
 
         const prefillCommand = channel => `kirzner browser prefill --campaign ${slug} --post post-1 --channel ${channel}`
         if (width === 1280) {
-          for (const [name, channel] of [['WeChat', 'wechat_oa'], ['掘金', 'juejin'], ['知乎', 'zhihu'], ['V2EX', null]]) {
-            await matrix.getByRole('listitem', { name, exact: true }).getByRole('button', { name: 'Handoff Pack', exact: true }).click()
+          for (const [name, channel] of [['WeChat', 'wechat_oa'], ['掘金', 'juejin'], ['知乎', 'zhihu'], ['V2EX', 'v2ex']]) {
+            const review = await selectCampaignChannel(page, width, channel, name)
+            await review.getByRole('button', { name: 'Handoff Pack', exact: true }).click()
             const handoff = page.getByRole('dialog', { name: `${name} Handoff Pack`, exact: true })
             await handoff.waitFor()
-            if (channel) {
+            if (channel !== 'v2ex') {
               await handoff.getByText(prefillCommand(channel), { exact: true }).waitFor()
             } else {
               assert.equal(await handoff.getByRole('button', { name: 'Copy prefill command', exact: true }).count(), 0)
@@ -674,6 +747,7 @@ async function verifyCampaignJourney(browser) {
             await page.locator('dialog.campaign-pack').waitFor({ state: 'detached' })
           }
         }
+        await selectCampaignChannel(page, width, 'xiaohongshu', '小红书')
         await xhs.getByRole('button', { name: 'Handoff Pack', exact: true }).click()
         await pack.waitFor()
         await pack.getByText(prefillCommand('xiaohongshu'), { exact: true }).waitFor()
@@ -682,7 +756,7 @@ async function verifyCampaignJourney(browser) {
         await liveUrl(pack).waitFor()
         assert.equal(await pack.locator('input, textarea, form').count(), 1)
         assert.equal(await pack.evaluate(element => element.scrollWidth <= element.clientWidth), true)
-        await assertLayout(page, width, 'light', { inputs: 6 })
+        await assertLayout(page, width, 'light', { inputs: 2 })
         const clippedControls = await page.locator('.campaign-publication').evaluateAll(groups => groups.flatMap(group => {
           const bounds = group.parentElement.getBoundingClientRect()
           return Array.from(group.querySelectorAll('button, input')).flatMap(control => {
@@ -757,17 +831,17 @@ async function verifyCampaignJourney(browser) {
         await pack.getByRole('button', { name: 'Close', exact: true }).click()
       }
       await xhs.getByText('Posted · Tracking', { exact: true }).waitFor()
-      await matrix.getByText(/3 owner steps$/).waitFor()
+      await post.getByText(/3 owner steps$/).waitFor()
       await overview.getByText('1 / 2', { exact: true }).waitFor()
       await overview.getByText('1.5', { exact: true }).waitFor()
       await page.reload()
-      await matrix.getByRole('heading', { name: 'SYNTHETIC · Campaign post 1', exact: true }).waitFor()
-      await language('ZH').click()
+      await post.getByRole('heading', { name: 'SYNTHETIC · Campaign post 1', exact: true }).waitFor()
+      await selectCampaignChannel(page, 390, 'xiaohongshu', '小红书')
       await xhs.getByText('Posted · Tracking', { exact: true }).waitFor()
-      await matrix.getByText(/3 owner steps$/).waitFor()
+      await post.getByText(/3 owner steps$/).waitFor()
       await xhs.getByRole('button', { name: 'Undo posted', exact: true }).click()
-      await xhs.getByText('Ready', { exact: true }).waitFor()
-      await matrix.getByText(/0 owner steps$/).waitFor()
+      await xhs.getByText('Approved', { exact: true }).waitFor()
+      await post.getByText(/0 owner steps$/).waitFor()
       assert.equal((await detail()).posts[0].channels.at(-1).status, 'approved')
     } finally {
       await context.close()

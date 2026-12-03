@@ -367,9 +367,11 @@ async fn cli_upsert_updates_pending_content_and_preserves_owner_publication() {
     assert_eq!(revised["channels"][2]["status"], "approved");
     assert_eq!(revised["channels"][2]["copy_text"], "Approved copy");
     let item = &revised["channels"][1];
+    assert_eq!(item["status"], "draft");
+    assert_eq!(item["previous_copy_text"], original_x["copy_text"]);
+    assert_eq!(item["draft_version"], 2);
     for key in [
         "mode",
-        "status",
         "copy_text",
         "tags",
         "target_url",
@@ -421,6 +423,87 @@ async fn cli_upsert_updates_pending_content_and_preserves_owner_publication() {
         .unwrap();
     assert_eq!(assets, 2);
     sql.close().await;
+}
+
+#[tokio::test]
+async fn review_routes_require_owner_and_upsert_only_fulfills_a_revision_when_copy_changes() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    let campaigns = store.campaign_store();
+    let app = fixture.app(&store);
+    let db = store.credential_database();
+    let owner = db
+        .issue_token(Scope::Owner, "synthetic-owner", &[])
+        .await
+        .unwrap();
+    let agent = db
+        .issue_token(Scope::Agent, "synthetic-agent", &[])
+        .await
+        .unwrap();
+    let mut input = manifest();
+    campaigns
+        .import(&fixture.manifest(&input), &fixture.root)
+        .await
+        .unwrap();
+    let route = |action: &str| MARK_X.replace("mark-posted", action);
+    let post = |action, body| {
+        let path = route(action);
+        let app = &app;
+        let token = owner.as_str();
+        async move { request(app, "POST", &path, body, Some(token)).await.json() }
+    };
+    for action in ["approve", "hold", "clear-hold", "request-revision"] {
+        assert_eq!(
+            request(&app, "POST", &route(action), None, Some(agent.as_str()))
+                .await
+                .0,
+            StatusCode::FORBIDDEN,
+        );
+    }
+    let approved = post("approve", None).await;
+    let held = post("hold", Some(json!({"reason":"Timing"}))).await;
+    let revised = post("request-revision", Some(json!({"chips":["Less hype"]}))).await;
+    assert_eq!(revised["status"], "draft");
+    assert_eq!(revised["revision_note"], "Less hype");
+    assert_eq!(revised["approved_copy_text"], approved["copy_text"]);
+
+    campaigns
+        .upsert(&fixture.manifest(&input), &fixture.root)
+        .await
+        .unwrap();
+    let detail = request(&app, "GET", DETAIL, None, None).await.json();
+    assert_eq!(detail["posts"][0]["channels"][1], revised);
+
+    input["posts"][0]["channels"][1]["copy_text"] = json!("Synthetic revised copy");
+    campaigns
+        .upsert(&fixture.manifest(&input), &fixture.root)
+        .await
+        .unwrap();
+    let detail = request(&app, "GET", DETAIL, None, None).await.json();
+    let updated = &detail["posts"][0]["channels"][1];
+    assert_eq!(updated["draft_version"], 2);
+    assert_eq!(updated["previous_copy_text"], approved["copy_text"]);
+    assert_eq!(updated["approved_copy_text"], approved["copy_text"]);
+    assert_eq!(updated["hold_reason"], "Timing");
+    assert_eq!(updated["hold_at"], held["hold_at"]);
+    assert_eq!(updated["status"], "draft");
+    assert!(updated["revision_note"].is_null() && updated["revision_requested_at"].is_null());
+    assert!(post("clear-hold", None).await["hold_reason"].is_null());
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &route("approve"),
+            Some(json!({"draft_version":1})),
+            Some(owner.as_str())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+    );
+    let approved = post("approve", Some(json!({"draft_version":2}))).await;
+    assert_eq!(approved["status"], "approved");
+    assert_eq!(approved["approved_copy_text"], updated["copy_text"]);
 }
 
 #[tokio::test]

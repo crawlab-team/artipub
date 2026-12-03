@@ -19,7 +19,7 @@ impl CampaignStore {
             ));
         }
         let item = sqlx::query_as::<_, PrefillItem>(
-            "SELECT post.title, item.copy_text, item.tags_json, item.assets_json, item.status, item.notes
+            "SELECT post.title, item.*
              FROM campaign_channel_items item
              JOIN campaign_posts post ON post.campaign_id = item.campaign_id AND post.id = item.post_id
              JOIN campaigns campaign ON campaign.id = item.campaign_id
@@ -43,6 +43,8 @@ struct PrefillItem {
     assets_json: String,
     status: String,
     notes: String,
+    #[sqlx(default)]
+    hold_reason: Option<String>,
 }
 
 impl PrefillItem {
@@ -55,7 +57,7 @@ impl PrefillItem {
                 "Campaign item is a draft. Pass --allow-draft to prefill it.",
             ));
         }
-        if !allow_held && self.notes.lines().any(hold_note) {
+        if !allow_held && (self.hold_reason.is_some() || self.notes.lines().any(hold_note)) {
             return Err(Error::invalid(
                 "Campaign item is on hold. Pass --allow-held to prefill it.",
             ));
@@ -271,6 +273,7 @@ mod tests {
                 assets_json: "[]".into(),
                 status: status.into(),
                 notes: notes.into(),
+                hold_reason: None,
             }
             .into_draft(Path::new("."), allow_draft, allow_held)
         };

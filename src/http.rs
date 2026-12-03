@@ -256,6 +256,22 @@ pub fn router_with_allowed_origins(
             "/api/campaigns/{id}/posts/{post_id}/channels/{channel}/reopen",
             post(reopen_campaign_channel),
         )
+        .route(
+            "/api/campaigns/{id}/posts/{post_id}/channels/{channel}/approve",
+            post(review_campaign_channel),
+        )
+        .route(
+            "/api/campaigns/{id}/posts/{post_id}/channels/{channel}/hold",
+            post(review_campaign_channel),
+        )
+        .route(
+            "/api/campaigns/{id}/posts/{post_id}/channels/{channel}/clear-hold",
+            post(review_campaign_channel),
+        )
+        .route(
+            "/api/campaigns/{id}/posts/{post_id}/channels/{channel}/request-revision",
+            post(review_campaign_channel),
+        )
         .route("/api/handoffs/{id}", get(handoff))
         .route("/api/handoffs/{id}/continuation", get(continuation))
         .route("/api/files", post(upload))
@@ -585,6 +601,69 @@ async fn reopen_campaign_channel(
             .store
             .campaign_store()
             .transition((&campaign, &post, &channel), Transition::Reopen)
+            .await?,
+    ))
+}
+
+async fn review_campaign_channel(
+    State(state): State<Arc<AppState>>,
+    Path((campaign, post, channel)): Path<(String, String, String)>,
+    route: MatchedPath,
+    body: Bytes,
+) -> Result<Json<campaigns_track::ChannelItem>, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ApproveInput {
+        draft_version: Option<i64>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HoldInput {
+        reason: String,
+    }
+
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct RevisionInput {
+        note: String,
+        chips: Vec<String>,
+    }
+
+    let invalid_details = |_| {
+        ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid review details".into(),
+        )
+    };
+    let transition = match route.as_str().rsplit('/').next() {
+        Some("approve") => {
+            let draft_version = if body.is_empty() {
+                None
+            } else {
+                serde_json::from_slice::<ApproveInput>(&body)
+                    .map_err(invalid_details)?
+                    .draft_version
+            };
+            Transition::Approve { draft_version }
+        }
+        Some("hold") => {
+            let HoldInput { reason } = serde_json::from_slice(&body).map_err(invalid_details)?;
+            Transition::Hold { reason }
+        }
+        Some("clear-hold") => Transition::ClearHold,
+        Some("request-revision") => {
+            let RevisionInput { note, chips } =
+                serde_json::from_slice(&body).map_err(invalid_details)?;
+            Transition::RequestRevision { note, chips }
+        }
+        _ => return Err(campaigns_track::Error::NotFound.into()),
+    };
+    Ok(Json(
+        state
+            .store
+            .campaign_store()
+            .transition((&campaign, &post, &channel), transition)
             .await?,
     ))
 }

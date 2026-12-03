@@ -81,7 +81,7 @@ export async function withOwnerFixture(verify) {
     await verify({
       origin, token: stdout.trim(), credentialId,
       seedMonitoring: () => seedMonitoring(join(directory, 'kirzner.sqlite3')),
-      seedCampaign: manifest => seedCampaign(directory, env, manifest),
+      seedCampaign: (manifest, options) => seedCampaign(directory, env, manifest, options),
     })
   } finally {
     if (app && exited) {
@@ -92,7 +92,7 @@ export async function withOwnerFixture(verify) {
   }
 }
 
-async function seedCampaign(directory, env, manifest) {
+async function seedCampaign(directory, env, manifest, { upsert = false } = {}) {
   for (const [name, png] of [
     ['first.png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'],
     ['second.png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaHAAAAFEAMERbpc7AAAAAElFTkSuQmCC'],
@@ -101,7 +101,7 @@ async function seedCampaign(directory, env, manifest) {
   }
   const file = join(directory, 'campaign.json')
   await writeFile(file, JSON.stringify(manifest))
-  await exec(binary, ['campaign-track', 'import', file], { env })
+  await exec(binary, ['campaign-track', 'import', ...(upsert ? ['--upsert'] : []), file], { env })
 }
 
 function seedMonitoring(path) {

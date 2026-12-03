@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { diffArrays } from 'diff'
 import { PageHeading } from '../components/forms'
 import { DestinationBadge } from '../components/publishing'
 import { Button } from '../components/ui/button'
@@ -14,10 +15,33 @@ import { externalHttpUrl, externalHttpsUrl } from '../lib/utils'
 
 const campaignKey = ['campaigns'] as const
 const modes = { auto: 'Automated', prefill: 'Browser prefill', pack: 'Pack', manual_only: 'Manual only' }
-const statuses = { approved: 'Ready', draft: 'Draft', failed: 'Failed', posted: 'Posted · Tracking' }
-const tones = { approved: undefined, draft: undefined, failed: 'error', posted: 'good' }
+const statuses = { approved: 'Approved', draft: 'Needs review', failed: 'Failed', posted: 'Posted · Tracking' }
+const tones = { approved: 'good', draft: undefined, failed: 'error', posted: 'good' }
 const browserChannels = new Set<CampaignChannel>(['zhihu', 'juejin', 'xiaohongshu', 'wechat_oa'])
 const invalidLiveUrl = 'Campaign links must be HTTPS URLs without credentials'
+const holdReasons = ['Timing', 'Wording', 'Waiting on launch', 'Platform gate']
+const revisionChips = ['Trim under 280 chars', 'Less hype', 'Add release link']
+const wordSegmenter = new Intl.Segmenter(undefined, { granularity: 'word' })
+
+type ReviewAction = { action: 'clear-hold' }
+  | { action: 'approve'; body: { draft_version: number } }
+  | { action: 'hold'; body: { reason: string } }
+  | { action: 'request-revision'; body: { note: string; chips: string[] } }
+type PublicationAction = { action: 'reopen' } | { action: 'mark-posted'; body: { posted_url?: string } }
+type Change = (ReviewAction | PublicationAction) & { post: string; channel: CampaignChannel }
+
+function reviewLabel(item: CampaignItem) {
+  if (item.status !== 'posted') {
+    if (item.hold_reason) return `Hold: ${item.hold_reason}`
+    if (item.revision_note) return 'Revision requested'
+  }
+  return statuses[item.status]
+}
+
+function ReviewBadge({ item }: { item: CampaignItem }) {
+  const tone = item.status !== 'posted' && (item.hold_reason || item.revision_note) ? 'warning' : tones[item.status]
+  return <span className="badge" data-tone={tone}>{reviewLabel(item)}</span>
+}
 
 function quoteShellValue(value: string) {
   return value === '' || /[^A-Za-z0-9_.-]/.test(value)
@@ -41,10 +65,11 @@ export function CampaignsPage() {
       <h2>No campaigns imported yet</h2>
       <p className="muted">Import an approved manifest with <code>kirzner campaign-track import</code>.</p>
     </section>}
-    {campaigns.length > 1 && <div className="inline filters" role="group" aria-label="Campaigns">
-      {campaigns.map(campaign => <Button key={campaign.id} variant="outline" aria-pressed={campaign.id === id}
-        onClick={() => setSelected(campaign.id)}>{campaign.title}</Button>)}
-    </div>}
+    {campaigns.length > 1 && <label className="field campaign-selector">Campaign
+      <select value={id} onChange={event => setSelected(event.target.value)}>
+        {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.title}</option>)}
+      </select>
+    </label>}
     {id && <CampaignView key={id} id={id}/>}
     <ArticlePublishingStatus/>
   </>
@@ -52,7 +77,7 @@ export function CampaignsPage() {
 
 function CampaignView({ id }: { id: string }) {
   const [postId, setPostId] = useState<string>()
-  const [language, setLanguage] = useState<'EN' | 'ZH'>('EN')
+  const [selectedChannel, setSelectedChannel] = useState<CampaignChannel>()
   const [packChannel, setPackChannel] = useState<CampaignChannel>()
   const [liveUrls, setLiveUrls] = useState(() => new Map<string, string>())
   const client = useQueryClient()
@@ -63,33 +88,39 @@ function CampaignView({ id }: { id: string }) {
     queryFn: () => campaignRequest<Campaign>(campaignPath(id)),
   })
   const change = useMutation({
-    mutationFn: async ({ post, channel, action, url }: {
-      post: string; channel: CampaignChannel; key: string; action: 'mark-posted' | 'reopen'; url?: string
-    }) => {
+    mutationFn: async (change: Change) => {
+      const { post, channel, action } = change
       const path = `${campaignPath(id)}/posts/${encodeURIComponent(post)}/channels/${channel}/${action}`
-      const body = action === 'mark-posted' ? (url ? { posted_url: url } : {}) : undefined
+      const body = 'body' in change ? change.body : undefined
       if (!session) return campaignRequest<CampaignItem>(path, 'POST', body)
       try {
         return await session.request<CampaignItem>(path, { method: 'POST', body })
       } catch (error) {
-        if (body?.posted_url && error instanceof OwnerApiError && error.status === 422) {
+        if (change.action === 'mark-posted' && change.body.posted_url &&
+            error instanceof OwnerApiError && error.status === 422) {
           throw new Error(invalidLiveUrl)
+        }
+        if (change.action === 'approve' && error instanceof OwnerApiError && error.status === 409) {
+          throw new Error('Channel changed. Review the latest draft before approving.')
         }
         throw error
       }
     },
-    onSuccess: (updated, { key, post, channel, action }) => {
+    onError: (_, { action }) => {
+      if (action === 'approve') return client.invalidateQueries({ queryKey: detailKey })
+    },
+    onSuccess: (updated, { post, channel, action }) => {
+      client.setQueryData<Campaign>(detailKey, current => current && {
+        ...current,
+        posts: current.posts.map(item => item.id === post ? {
+          ...item,
+          channels: item.channels.map(previous => previous.channel === channel ? updated : previous),
+        } : item),
+      })
       if (action === 'mark-posted') {
-        client.setQueryData<Campaign>(detailKey, current => current && {
-          ...current,
-          posts: current.posts.map(item => item.id === post ? {
-            ...item,
-            channels: item.channels.map(previous => previous.channel === channel ? updated : previous),
-          } : item),
-        })
         setLiveUrls(urls => {
           const next = new Map(urls)
-          next.delete(key)
+          next.delete(JSON.stringify([post, channel]))
           return next
         })
       }
@@ -102,6 +133,16 @@ function CampaignView({ id }: { id: string }) {
     : <p role="status">Loading campaign…</p>
 
   const post = campaign.posts.find(post => post.id === postId) ?? campaign.posts[0]
+  const item = post.channels.find(item => item.channel === selectedChannel) ?? post.channels[0]
+  const readiness = Object.entries(modes).map(([mode, label]) => ({
+    label,
+    names: post.channels.filter(item => item.mode === mode).map(item => channels[item.channel].name),
+  })).filter(group => group.names.length > 0)
+  const statusCounts = new Map<string, number>()
+  for (const channel of post.channels) {
+    const label = reviewLabel(channel)
+    statusCounts.set(label, (statusCounts.get(label) ?? 0) + 1)
+  }
   const pack = post.channels.find(item => item.channel === packChannel)
   const prefillCommand = pack && pack.status !== 'posted' && browserChannels.has(pack.channel)
     ? `kirzner browser prefill --campaign ${quoteShellValue(campaign.slug)} --post ${quoteShellValue(post.slug)} --channel ${quoteShellValue(pack.channel)}`
@@ -112,13 +153,17 @@ function CampaignView({ id }: { id: string }) {
     if (!posted && (item.mode === 'auto' || item.status === 'draft')) return null
     const key = JSON.stringify([post.id, item.channel])
     const url = liveUrls.get(key) ?? ''
-    const error = inPack === Boolean(pack) && change.isError && change.variables?.key === key
+    const action = posted ? 'reopen' : 'mark-posted'
+    const error = inPack === Boolean(pack) && change.isError && change.variables?.action === action &&
+      change.variables.post === post.id && change.variables.channel === item.channel
       ? change.error.message : undefined
     const invalid = error === invalidLiveUrl
     const button = <Button variant={posted ? 'outline' : 'default'} disabled={change.isPending}
-      onClick={() => change.mutate({
-        post: post.id, channel: item.channel, key, action: posted ? 'reopen' : 'mark-posted', url: url.trim(),
-      })}>
+      onClick={() => {
+        const target = { post: post.id, channel: item.channel }
+        change.mutate(posted ? { ...target, action: 'reopen' } :
+          { ...target, action: 'mark-posted', body: url.trim() ? { posted_url: url.trim() } : {} })
+      }}>
       {posted ? 'Undo posted' : 'Mark Posted'}
     </Button>
     if (posted && !error) return button
@@ -126,7 +171,7 @@ function CampaignView({ id }: { id: string }) {
       {!posted && <label className="field">Live URL (optional)
         <input type="url" inputMode="url" placeholder="https://..." value={url}
           aria-invalid={invalid || undefined}
-          disabled={change.isPending && change.variables?.key === key}
+          disabled={change.isPending}
           onChange={event => {
             const value = event.target.value
             if (invalid) change.reset()
@@ -149,45 +194,176 @@ function CampaignView({ id }: { id: string }) {
       <progress aria-label="Published and tracked posts" value={campaign.posts_published} max={campaign.posts_tracked}/>
       <div className="inline campaign-metrics">
         <span>Avg owner steps / post <strong>{Number(campaign.avg_owner_steps_per_post.toFixed(1))}</strong></span>
-        <span>Automated channels <strong>{campaign.automated_channels_count} / {Object.keys(channels).length}</strong></span>
+        <span>Automated <strong>{campaign.automated_channels_count}</strong></span>
+        <span>Browser prefill <strong>{campaign.prefill_channels_count}</strong></span>
       </div>
     </section>
-    <section className="card queue-list" aria-label="Post channels">
-      <div className="list-heading">
-        <div className="inline filters" role="group" aria-label="Campaign post">
-          {campaign.posts.map(candidate => <Button key={candidate.id} variant="outline"
-            aria-pressed={candidate.id === post.id} onClick={() => setPostId(candidate.id)}>Post {candidate.seq}</Button>)}
-        </div>
-        <div className="row campaign-toolbar">
-          <div>
-            <h2>{post.title}</h2>
-            <p className="muted"><time dateTime={post.target_date}>{post.target_date}</time> · {post.owner_steps} owner steps</p>
-          </div>
-          <div className="inline" role="group" aria-label="Channels by language">
-            {(['EN', 'ZH'] as const).map(option => <Button key={option} variant="outline"
-              aria-pressed={language === option} onClick={() => setLanguage(option)}>{option}</Button>)}
-          </div>
-        </div>
+    <section className="card campaign-post" aria-labelledby="campaign-post-title">
+      <div className="inline" role="group" aria-label="Campaign post">
+        {campaign.posts.map(candidate => <Button key={candidate.id} variant="outline"
+          aria-pressed={candidate.id === post.id} onClick={() => setPostId(candidate.id)}>{candidate.slug}</Button>)}
       </div>
-      <ul className="campaign-channels" role="list">
-        {post.channels.filter(item => item.lang === language).map(item => {
-          const name = channels[item.channel].name
-          return <li className="campaign-line" key={item.channel} aria-label={name}>
-            <div><strong>{name}</strong><span className="muted">{modes[item.mode]}</span></div>
-            <span className="badge" data-tone={tones[item.status]}>{statuses[item.status]}</span>
-            <div className="inline">
-              {(item.mode !== 'auto' || (item.status !== 'posted' && browserChannels.has(item.channel))) &&
-                <Button variant="outline" onClick={() => setPackChannel(item.channel)}>Handoff Pack</Button>}
-              <PostedLink item={item}/>
-              {publicationAction(item)}
-            </div>
-          </li>
-        })}
-      </ul>
+      <h2 id="campaign-post-title">{post.title}</h2>
+      <p className="muted"><time dateTime={post.target_date}>{post.target_date}</time> · {post.owner_steps} owner steps</p>
+      <p className="muted">{Array.from(statusCounts, ([label, count]) => `${count} ${label}`).join(' · ')}</p>
+      <details className="campaign-readiness">
+        <summary>Channel readiness</summary>
+        <dl>
+          {readiness.map(({ label, names }) => <div key={label}>
+            <dt>{label}</dt><dd className="muted">{names.join(' · ')}</dd>
+          </div>)}
+        </dl>
+      </details>
     </section>
+    <div className="campaign-workspace">
+      <section className="card campaign-channel-list" aria-labelledby="campaign-channels-title">
+        <h2 id="campaign-channels-title">Post channels</h2>
+        <ul className="campaign-channels" role="list">
+          {post.channels.map(candidate => <li key={candidate.channel}>
+            <button type="button" aria-pressed={candidate.channel === item.channel}
+              onClick={() => setSelectedChannel(candidate.channel)}>
+              <strong>{channels[candidate.channel].name}</strong><ReviewBadge item={candidate}/>
+            </button>
+          </li>)}
+        </ul>
+      </section>
+      <label className="field campaign-channel-picker">Post channel
+        <select value={item.channel} onChange={event => setSelectedChannel(event.target.value as CampaignChannel)}>
+          {post.channels.map(candidate => <option key={candidate.channel} value={candidate.channel}>
+            {channels[candidate.channel].name} · {reviewLabel(candidate)}
+          </option>)}
+        </select>
+      </label>
+      <ChannelReview key={JSON.stringify([post.id, item.channel, item.draft_version])} campaign={id}
+        item={item} pending={change.isPending} review={(action, onSuccess) =>
+          change.mutate({ ...action, post: post.id, channel: item.channel }, { onSuccess })}
+        error={change.isError && change.variables?.post === post.id && change.variables.channel === item.channel &&
+          change.variables.action !== 'mark-posted' && change.variables.action !== 'reopen' ? change.error.message : undefined}
+        delivery={<>
+          <div className="inline">
+            {(item.mode !== 'auto' || (item.status !== 'posted' && browserChannels.has(item.channel))) &&
+              <Button variant="outline" onClick={() => setPackChannel(item.channel)}>Handoff Pack</Button>}
+            <Button asChild variant="outline">
+              <a href={channels[item.channel].editor} target="_blank" rel="noopener noreferrer">Open {channels[item.channel].name}</a>
+            </Button>
+            <PostedLink item={item}/>
+          </div>
+          {publicationAction(item)}
+        </>}/>
+    </div>
     {pack && <HandoffPack campaign={id} item={pack} close={() => setPackChannel(undefined)}
       action={publicationAction(pack, true)} prefillCommand={prefillCommand}/>}
   </>
+}
+
+function CopyDiff({ saved, copy }: { saved: string | null; copy: string }) {
+  if (saved === null || saved === copy) return 'No changes since the saved copy.'
+  const words = (text: string) => Array.from(wordSegmenter.segment(text), part => part.segment)
+  const diff = diffArrays(words(saved), words(copy), { timeout: 50 })
+  if (!diff) return <><del>{saved}</del><ins>{copy}</ins></>
+  return diff.map((part, index) => {
+    const text = part.value.join('')
+    if (part.removed) return <del key={index}>{text}</del>
+    if (part.added) return <ins key={index}>{text}</ins>
+    return text
+  })
+}
+
+function ChannelReview({ campaign, item, review, pending, error, delivery }: {
+  campaign: string; item: CampaignItem; pending: boolean; error?: string; delivery: ReactNode
+  review: (action: ReviewAction, onSuccess?: () => void) => void
+}) {
+  const saved = item.approved_copy_text ?? item.previous_copy_text
+  const [diff, setDiff] = useState(item.draft_version > 1 && item.status === 'draft' && saved !== null)
+  const [panel, setPanel] = useState<'hold' | 'revision'>()
+  const [chips, setChips] = useState<string[]>([])
+  const [note, setNote] = useState('')
+  const count = Array.from(item.copy_text).length
+  const limit = item.channel === 'bluesky' ? 300 : item.channel === 'x' ? 280 : undefined
+  const over = limit !== undefined && count > limit
+  const posted = item.status === 'posted'
+  const approved = item.status === 'approved'
+  const held = Boolean(item.hold_reason)
+  const revisionLength = Array.from([...chips, note.trim()].filter(Boolean).join(' · ')).length
+  const deliveryNote = posted ? 'Publication is recorded and tracking is active.'
+    : held ? 'Clear the hold before delivery.'
+    : over ? 'Request shorter copy before delivery.'
+    : item.revision_note ? 'Waiting for a revised draft.'
+    : approved ? `Ready for delivery · ${modes[item.mode]}.`
+    : 'Approve the draft before delivery.'
+
+  return <section className="card campaign-review" aria-labelledby="campaign-review-title">
+    <header className="row">
+      <div><h2 id="campaign-review-title">{channels[item.channel].name} review</h2>
+        <p className="muted">{modes[item.mode]}</p></div>
+      <div aria-live="polite"><ReviewBadge item={item}/></div>
+    </header>
+    <div className="inline" role="group" aria-label="Copy view">
+      <Button variant="outline" aria-pressed={!diff} onClick={() => setDiff(false)}>View copy</Button>
+      <Button variant="outline" aria-pressed={diff} onClick={() => setDiff(true)}>Diff vs saved</Button>
+    </div>
+    <div className="row">
+      <h3 id="campaign-draft">Agent draft{item.draft_version > 1 ? ` · v${item.draft_version}` : ''}</h3>
+      <div className="inline campaign-count muted">
+        {limit !== undefined ? `${count} / ${limit}` : `${count} characters`}
+        {over && <span className="badge" data-tone="warning">Over limit</span>}
+      </div>
+    </div>
+    <p className="campaign-copy">{diff ? <CopyDiff saved={saved} copy={item.copy_text}/> : item.copy_text}</p>
+    {item.tags.length > 0 && <ul className="inline campaign-tags" aria-label="Tags">
+      {item.tags.map((tag, index) => <li key={index}>{tag}</li>)}
+    </ul>}
+    {item.assets.length > 0 && <ul className="campaign-images" aria-label="Draft images">
+      {item.assets.map((asset, index) => <li key={`${asset.id}-${index}`}>
+        <img src={campaignAssetPath(campaign, asset.id)} alt={asset.alt_text || item.alt_text}
+          width={asset.width} height={asset.height} loading="lazy"/>
+      </li>)}
+    </ul>}
+    {!posted && <>
+      <div className="inline" role="group" aria-label="Review actions">
+        <Button disabled={pending || approved || held || over}
+          onClick={() => review({ action: 'approve', body: { draft_version: item.draft_version } },
+            () => setPanel(undefined))}>Approve</Button>
+        {held ? <Button variant="outline" disabled={pending}
+          onClick={() => review({ action: 'clear-hold' })}>Clear hold</Button>
+          : <Button variant="outline" disabled={pending} aria-expanded={panel === 'hold'}
+            onClick={() => setPanel(panel === 'hold' ? undefined : 'hold')}>Hold</Button>}
+        <Button variant="outline" disabled={pending} aria-expanded={panel === 'revision'}
+          onClick={() => setPanel(panel === 'revision' ? undefined : 'revision')}>Ask for revision</Button>
+      </div>
+      {panel === 'hold' && !held && <div className="inline campaign-review-panel" role="group" aria-label="Hold reason">
+        {holdReasons.map(reason => <Button variant="outline" key={reason} disabled={pending}
+          onClick={() => review({ action: 'hold', body: { reason } }, () => setPanel(undefined))}>{reason}</Button>)}
+      </div>}
+      {panel === 'revision' && <form className="campaign-review-panel" onSubmit={event => {
+        event.preventDefault()
+        if (pending || !revisionLength || revisionLength > 300) return
+        review({ action: 'request-revision', body: { chips, note } }, () => {
+          setPanel(undefined)
+          setChips([])
+          setNote('')
+        })
+      }}>
+        <div className="inline" role="group" aria-label="Revision suggestions">
+          {revisionChips.map(chip => <Button type="button" key={chip} variant="outline" disabled={pending}
+            aria-pressed={chips.includes(chip)} onClick={() => setChips(current =>
+              current.includes(chip) ? current.filter(value => value !== chip) : [...current, chip])}>{chip}</Button>)}
+        </div>
+        <label className="field">Note to the agent
+          <input value={note} onChange={event => setNote(event.target.value)} disabled={pending}/>
+        </label>
+        {revisionLength > 300 && <p role="status" className="muted">Use at most 300 characters including suggestions.</p>}
+        <Button type="submit" disabled={pending || !revisionLength || revisionLength > 300}>Send to agent</Button>
+      </form>}
+      {item.revision_note && <p className="campaign-revision-note"><strong>Revision requested:</strong> {item.revision_note}</p>}
+    </>}
+    {error && <p role="alert" className="error">{error}</p>}
+    <section className="campaign-delivery" aria-labelledby="campaign-delivery-title">
+      <h3 id="campaign-delivery-title">Delivery &amp; handoff</h3>
+      <p className="muted">{deliveryNote}</p>
+      {delivery}
+    </section>
+  </section>
 }
 
 function PostedLink({ item }: { item: CampaignItem }) {
