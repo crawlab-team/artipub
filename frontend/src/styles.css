@@ -345,7 +345,8 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
     border: 1px solid var(--glass-border);
     box-shadow: 0 10px 30px var(--glass-shadow);
   }
-  .mobile-nav .nav-item { min-width: var(--control-h-touch); padding-inline: 2px; font-size: clamp(12px, 3.35vw, 13px); overflow-wrap: normal; }
+  .mobile-nav .nav-item { min-width: 0; min-height: 48px; padding: 5px 6px; border-radius: 9999px; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+  .mobile-nav-item span { font-size: 10.5px; line-height: 1.1; font-weight: 550; white-space: nowrap; }
   .page, .workspace-links { padding-bottom: var(--nav-clearance); }
   .toast { bottom: var(--nav-clearance); }
   .card-grid, .radar-layout, .facts { grid-template-columns: minmax(0, 1fr); }

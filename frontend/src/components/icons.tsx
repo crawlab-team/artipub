@@ -1,6 +1,11 @@
 import type { SVGProps } from 'react'
 
 const paths = {
+  campaigns: <><path d="m3 11 18-5-5 18-4-8-9-5Z"/><path d="m12 16 4-4M3 11l3 9 4-4"/></>,
+  queue: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 11h4l2 3h6l2-3h4M8 7h8"/></>,
+  radar: <><circle cx="12" cy="12" r="9"/><path d="M12 3v9l6.4 6.4M12 12l5-5"/></>,
+  monitoring: <path d="M3 12h4l3-8 4 16 3-8h4"/>,
+  credentials: <><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8 2 2-2 2 2 2-3 3-2-2-2 2"/></>,
   brand: <><path d="m13 2-9 12h7l-1 8 10-12h-7l1-8Z"/></>,
   articles: <><path d="M6 22h12a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2Z"/><path d="M14 2v6h6M8 13h8m-8 4h8"/></>,
   plus: <path d="M12 5v14M5 12h14"/>,
