@@ -5,11 +5,11 @@ import { Icon } from './icons'
 import { Button } from './ui/button'
 
 const publishing = [
-  { to: '/campaigns', label: 'Campaigns' },
-  { to: '/', label: 'Queue' },
-  { to: '/articles', label: 'Article Radar' },
-  { to: '/monitoring', label: 'Monitoring' },
-  { to: '/credentials', label: 'Credentials' },
+  { to: '/campaigns', label: 'Campaigns', caption: 'Campaigns', icon: 'campaigns' },
+  { to: '/', label: 'Queue', caption: 'Queue', icon: 'queue' },
+  { to: '/articles', label: 'Article Radar', caption: 'Radar', icon: 'radar' },
+  { to: '/monitoring', label: 'Monitoring', caption: 'Monitor', icon: 'monitoring' },
+  { to: '/credentials', label: 'Credentials', caption: 'Access', icon: 'credentials' },
 ] as const
 
 const businessLoop = [
@@ -23,6 +23,7 @@ const businessLoop = [
 
 const themeKey = 'kirzner-theme'
 const colorScheme = '(prefers-color-scheme: dark)'
+const themeColors = { light: '#F2F2F7', dark: '#000000' }
 
 function ThemeToggle() {
   const [preference, setPreference] = useState(() => localStorage.getItem(themeKey))
@@ -35,8 +36,14 @@ function ThemeToggle() {
     return () => media.removeEventListener('change', changed)
   }, [])
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', dark)
-  }, [dark])
+    const root = document.documentElement
+    root.classList.toggle('dark', dark)
+    root.classList.toggle('light', preference === 'light')
+    for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+      const systemScheme = meta.media === colorScheme ? 'dark' : 'light'
+      meta.content = themeColors[preference === null ? systemScheme : dark ? 'dark' : 'light']
+    }
+  }, [dark, preference])
 
   const label = dark ? 'Switch to light mode' : 'Switch to dark mode'
   return <Button type="button" variant="outline" className="theme-button" aria-label={label} title={label}
@@ -51,11 +58,12 @@ export function Shell() {
   const { session, lock } = useOwnerAuth()
   const pathname = useLocation({ select: location => location.pathname })
 
-  function links(items: typeof publishing | typeof businessLoop) {
+  function links(items: typeof publishing | typeof businessLoop, mobile = false) {
     return items.map(item => {
       const active = pathname === item.to || (item.to === '/articles' && pathname.startsWith('/articles/'))
       return <Link key={item.to} to={item.to} activeOptions={{ exact: true }}
-        className="nav-item" aria-current={active ? 'page' : undefined}>{item.label}</Link>
+        className={`nav-item${mobile ? ' mobile-nav-item' : ''}`} aria-label={mobile ? item.label : undefined}
+        aria-current={active ? 'page' : undefined}>{mobile && 'icon' in item ? <><Icon name={item.icon} width="18" height="18" strokeWidth="1.5"/><span>{item.caption}</span></> : item.label}</Link>
     })
   }
 
@@ -73,6 +81,7 @@ export function Shell() {
         </div>
       </div>
     </header>
+    <nav aria-label="Publishing" className="primary-nav mobile-nav">{links(publishing, true)}</nav>
     <main className="wrap page"><Outlet/></main>
     <footer className="wrap workspace-links">
       <details><summary>Workspace tools</summary>

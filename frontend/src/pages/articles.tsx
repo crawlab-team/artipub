@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { PageHeading } from '../components/forms'
+import { Icon } from '../components/icons'
 import { MarkdownPreview } from '../components/markdown-preview'
 import { Button } from '../components/ui/button'
 import {
@@ -33,7 +34,7 @@ export function ArticlesPage({ id }: { id?: string }) {
     {view.error && <p className="error" role="alert">{view.error.message}</p>}
     {!view.loading && !view.error && (unavailable ? <section className="card">
       <h2>Article not found</h2>
-      <Link to="/articles">Back to Article radar</Link>
+      <Link to="/articles" className="button back-button"><Icon name="arrow"/> Back to Article radar</Link>
     </section> : view.articles.length === 0 ? <AgentArticleEmpty/> : <div className="radar-layout">
       <aside aria-label="Article radar">
         <div className="inline filters" role="group" aria-label="Filter articles">
