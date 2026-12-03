@@ -223,7 +223,7 @@ async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = 
   assert.equal(layout.body, 14, `Body font at ${width}: ${layout.body}px`)
   assert.deepEqual(layout.small, [])
   assert.equal(layout.dark, theme === 'dark')
-  assert.ok(layout.grids.every(count => count <= (width === 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
+  assert.ok(layout.grids.every(count => count <= (width <= 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
   assert.equal(await page.locator('main form:visible').count(), forms)
   assert.equal(await page.locator('main textarea:visible, main input:visible').count(), inputs)
 }
@@ -409,7 +409,8 @@ async function verifyQueue(page, variant, fixture, index) {
   const summary = main.locator('dl[aria-label="Decision summary"]')
   const filters = queue.getByRole('group', { name: 'Filter exceptions', exact: true })
   const selectFilter = name => filters.getByRole('button', { name, exact: true }).click()
-  await decision.getByText('Needs approval', { exact: true }).waitFor()
+  const alreadyApproved = index === undefined
+  await decision.getByText(alreadyApproved ? 'Draft approved' : 'Needs approval', { exact: true }).waitFor()
   await unknown.getByText('Conflict', { exact: true }).waitFor()
   assert.deepEqual(await summary.locator('dt').allTextContents(), ['Pending Approval', 'Verify Live', 'Blocked', 'Published 7d'])
   for (const name of ['Platform performance', 'Unreplied comments', 'Attention & Replies']) {
@@ -418,7 +419,7 @@ async function verifyQueue(page, variant, fixture, index) {
   await selectFilter('Blocked')
   await unknown.waitFor()
   assert.equal(await decision.count(), 0)
-  await selectFilter('Pending Approval')
+  await selectFilter(alreadyApproved ? 'Verify Live' : 'Pending Approval')
   await decision.waitFor()
   assert.equal(await unknown.count(), 0)
   await selectFilter('All')
@@ -427,6 +428,8 @@ async function verifyQueue(page, variant, fixture, index) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
     `Publishing queue overflows at ${variant.width}px in ${variant.theme}`)
   await capture(page, 'exception-queue', variant)
+
+  if (alreadyApproved) return
 
   if (index === 0) {
     await decision.getByText('Ask agent to change…', { exact: true }).click()
@@ -1417,6 +1420,8 @@ await context.tracing.start({ screenshots: true, snapshots: true, sources: true 
 const page = await context.newPage()
 page.setDefaultTimeout(12_000)
 page.on('pageerror', error => browserErrors.push(error.message))
+const recordConsoleError = message => { if (message.type() === 'error') browserErrors.push(message.text()) }
+page.on('console', recordConsoleError)
 
 try {
   await verifyInstallAssets()
@@ -1446,6 +1451,16 @@ try {
     await verifyBusiness(page, variant, business, i)
   }
 
+  for (const mobile of variants.filter(variant => variant.width === 390)) {
+    const variant = { ...mobile, width: 360, height: 800 }
+    await page.setViewportSize({ width: variant.width, height: variant.height })
+    await page.emulateMedia({ colorScheme: variant.theme })
+    await verifyRadar(page, variant, publishing)
+    await verifyQueue(page, variant, publishing)
+    await verifyDirectory(page, variant)
+    await verifyBusiness(page, variant, business)
+  }
+
   await page.goto(`${base}/publishing`)
   await page.waitForURL(`${base}/`)
   await main.getByRole('heading', { level: 1, name: 'Publishing queue', exact: true }).waitFor()
@@ -1467,6 +1482,8 @@ try {
   const summary = main.locator('dl[aria-label="Decision summary"]')
   await summary.locator('.kpi').filter({ hasText: 'Blocked' }).getByText('0', { exact: true }).waitFor()
 
+  // Chromium logs the intentional HTTP 503 responses during this fault-injection pass.
+  page.off('console', recordConsoleError)
   for (const endpoint of ['/api/publish/status', '/api/articles', '/api/workspace']) {
     const pattern = `**${endpoint}`
     await page.route(pattern, route => route.fulfill({ status: 503, json: { error: 'Synthetic unavailable service.' } }))
@@ -1480,8 +1497,8 @@ try {
   await verifyCampaignJourney(browser)
   await verifyCampaignPrefillMode(browser)
   assert.deepEqual(browserErrors, [])
-  assert.equal(screenshots.length, 22)
-  console.log('PASS: synthetic agent-first journey at 1280px and 390px in light and dark.')
+  assert.equal(screenshots.length, 30)
+  console.log('PASS: synthetic agent-first journey at 1280px, 390px, and 360px in light and dark.')
 } finally {
   await context.tracing.stop({ path: `${artifacts}/browser-trace.zip` })
   await writeFile(`${artifacts}/founder-friction.json`, JSON.stringify({ synthetic: true, screenshots, browserErrors }, null, 2) + '\n')

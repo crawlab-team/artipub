@@ -3,15 +3,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
 concurrency:
   group: checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  local-mvp:
-    runs-on: ubuntu-latest
+  build-and-test:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: bash -n scripts/deploy-verify.sh
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
@@ -20,77 +24,159 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: cargo fmt --check
+      - name: Shell syntax
+        run: find . -type f -name '*.sh' -print0 | xargs -0 -r -n1 bash -n
+      - name: Verify deploy repository guards
+        run: bash scripts/release-gate/test-deploy-verify-guards.sh
+      - run: node --check scripts/verify-credential-vectors.mjs && node --check scripts/verify-browser-prefill.mjs && node --check scripts/release-gate/validate-duhem-evidence.mjs
+      - run: cargo fmt --all -- --check
       - run: node scripts/verify-credential-vectors.mjs
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: npm --prefix frontend ci && npm --prefix frontend run build
-      - run: cargo build --locked
-      - name: Worked example over HTTP (synthetic planning data)
+      - run: cargo build --release --locked --bin kirzner
+      - name: CLI smoke and worked example
         run: |
+          bin=target/release/kirzner
+          "$bin" campaign-track --help | grep -Fq mark-posted
+          "$bin" campaign-track mark-posted --help | grep -Fq mark-posted
           mkdir -p test-results
-          worked_example_data_dir="$(mktemp -d)"
-          KIRZNER_DATA_DIR="$worked_example_data_dir" KIRZNER_PORT=4318 target/debug/kirzner > /tmp/kirzner-ci-worked-example.log 2>&1 &
-          app_pid=$!
-          trap 'status=$?; if test -f /tmp/kirzner-ci-worked-example.log; then tail -n 200 /tmp/kirzner-ci-worked-example.log > test-results/app-worked-example.log; fi; kill "$app_pid" 2>/dev/null || true; exit "$status"' EXIT
-          for attempt in $(seq 1 50); do
-            if curl -fsS http://127.0.0.1:4318/api/health > /dev/null; then break; fi
-            sleep 0.2
-          done
-          curl -fsS http://127.0.0.1:4318/api/health > /dev/null
+          data="$(mktemp -d)"
+          KIRZNER_DATA_DIR="$data" KIRZNER_FRONTEND_DIR="$PWD/frontend/dist" KIRZNER_PORT=4318 "$bin" >test-results/worked-example-server.log 2>&1 & pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 0 http://127.0.0.1:4318/api/health >/dev/null
           python3 scripts/worked_example.py --url http://127.0.0.1:4318 --result test-results/worked-example.json
-      - name: Browser journey (synthetic)
+      - name: Verify browser prefill with synthetic DOM fixtures
         run: |
-          mkdir -p test-results
           frontend/node_modules/.bin/playwright-core install --with-deps chromium
-          export CHROMIUM_PATH="$(find "$HOME/.cache/ms-playwright" -type f -path '*/chrome-linux64/chrome' | head -1)"
-          test -n "$CHROMIUM_PATH"
-          echo "CHROMIUM_PATH=$CHROMIUM_PATH" >> "$GITHUB_ENV"
-          KIRZNER_DATA_DIR=/tmp/kirzner-ci-browser KIRZNER_PORT=4317 target/debug/kirzner > /tmp/kirzner-ci-browser.log 2>&1 &
-          app_pid=$!
-          trap 'status=$?; if test -f /tmp/kirzner-ci-browser.log; then tail -n 200 /tmp/kirzner-ci-browser.log > test-results/app-browser.log; fi; kill "$app_pid" 2>/dev/null || true; exit "$status"' EXIT
-          for attempt in $(seq 1 50); do
-            if curl -fsS http://127.0.0.1:4317/api/health > /dev/null; then break; fi
-            sleep 0.2
-          done
-          KIRZNER_TEST_URL=http://127.0.0.1:4317 npm --prefix frontend run test:browser
-      - name: CN browser prefill adapters (synthetic DOM fixtures)
-        run: node scripts/verify-browser-prefill.mjs
-      - name: Build release binary
-        id: build-release-binary
-        run: |
-          cargo build --release --locked --bin kirzner
-          bin_path=target/release/kirzner
-          help_output="$("$bin_path" campaign-track --help)"
-          grep -Fq -- mark-posted <<< "$help_output"
-          help_output="$("$bin_path" campaign-track mark-posted --help)"
-          grep -Fq -- mark-posted <<< "$help_output"
-          cp THIRD_PARTY_NOTICES.md target/release/
+          CHROMIUM_PATH="$(node -p 'require("./frontend/node_modules/playwright-core").chromium.executablePath()')" node scripts/verify-browser-prefill.mjs
+      - name: Package tested release bundle
+        run: scripts/release-gate/package-bundle.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: kirzner-linux-x86_64
+          name: kirzner-staged-bundle-attempt-${{ github.run_attempt }}
           path: |
-            target/release/kirzner
-            target/release/THIRD_PARTY_NOTICES.md
+            kirzner-release.tar.gz
+            kirzner-release.tar.gz.sha256
+            build-meta.json
           if-no-files-found: error
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
+          retention-days: 1
+  browser-journey:
+    needs: [build-and-test]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          name: kirzner-frontend-dist
-          path: frontend/dist/
-          if-no-files-found: error
-          retention-days: 7
-      - name: Collect bounded logs
-        if: always()
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: kirzner-staged-bundle-attempt-${{ github.run_attempt }}
+      - run: printf '%s  kirzner-release.tar.gz\n' "$(cut -d' ' -f1 kirzner-release.tar.gz.sha256)" | sha256sum --check
+      - run: tar -xzf kirzner-release.tar.gz
+      - run: npm --prefix frontend ci && frontend/node_modules/.bin/playwright-core install --with-deps chromium
+      - name: Run browser journey against staged release
+        env:
+          KIRZNER_TEST_URL: http://127.0.0.1:4317
+          KIRZNER_TEST_BINARY: ${{ github.workspace }}/kirzner
+          KIRZNER_FRONTEND_DIR: ${{ github.workspace }}/dist
         run: |
           mkdir -p test-results
-          if test -f /tmp/kirzner-ci-worked-example.log && ! test -f test-results/app-worked-example.log; then tail -n 200 /tmp/kirzner-ci-worked-example.log > test-results/app-worked-example.log; fi
-          if test -f /tmp/kirzner-ci-browser.log && ! test -f test-results/app-browser.log; then tail -n 200 /tmp/kirzner-ci-browser.log > test-results/app-browser.log; fi
+          data="$(mktemp -d)"
+          KIRZNER_DATA_DIR="$data" KIRZNER_PORT=4317 "$KIRZNER_TEST_BINARY" >test-results/staged-server.log 2>&1 & pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$data"' EXIT
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 0 http://127.0.0.1:4317/api/health >/dev/null
+          CHROMIUM_PATH="$(node -p 'require("./frontend/node_modules/playwright-core").chromium.executablePath()')" npm --prefix frontend run test:browser
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: founder-flow-evidence
+          name: founder-flow-evidence-attempt-${{ github.run_attempt }}
           path: |
             test-results/
             frontend/test-results/
           if-no-files-found: ignore
+  duhem-release-gate:
+    needs: [build-and-test]
+    runs-on: ubuntu-24.04
+    outputs:
+      duhem_run_id: ${{ steps.gate.outputs.duhem_run_id }}
+      duhem_verdict: ${{ steps.gate.outputs.duhem_verdict }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Initialize Duhem diagnostics
+        id: evidence
+        run: |
+          mkdir -p duhem-evidence
+          printf 'Duhem gate for %s, attempt %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" > duhem-evidence/job.log
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: kirzner-staged-bundle-attempt-${{ github.run_attempt }}
+      - run: printf '%s  kirzner-release.tar.gz\n' "$(cut -d' ' -f1 kirzner-release.tar.gz.sha256)" | sha256sum --check
+      - name: Install pinned Duhem v0.9.7 and browser
+        shell: bash
+        run: |
+          install_dir="$RUNNER_TEMP/duhem-0.9.7"; mkdir -p "$install_dir"; cd "$install_dir"
+          archive=duhem-0.9.7-linux-x64.tar.gz
+          curl --fail --silent --show-error --location --retry 2 "https://github.com/onsager-ai/duhem/releases/download/v0.9.7/$archive" -o "$archive"
+          printf '%s  %s\n' 17917df93f0a7eccdba393de32e9114a44a854851f7ae0c0b735c4d41b21095a "$archive" | sha256sum --check
+          tar -xzf "$archive" ./duhem
+          ./duhem --version | grep -E '^duhem 0[.]9[.]7([+][^ ]+)? [(]schema v0[.]9[.]7[)]$'
+          ./duhem browser install --with-deps 2>&1 | tee "$GITHUB_WORKSPACE/duhem-evidence/browser-install.log"
+          sidecar=$(sed -n 's/^Sidecar: //p' "$GITHUB_WORKSPACE/duhem-evidence/browser-install.log")
+          test -f "$sidecar/node_modules/playwright/index.mjs"
+          echo "DUHEM_BIN=$install_dir/duhem" >> "$GITHUB_ENV"
+          echo "DUHEM_SIDECAR_DIR=$sidecar" >> "$GITHUB_ENV"
+      - id: gate
+        run: scripts/release-gate/run-duhem-gate.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.evidence.outputs.ready == 'true'
+        with:
+          name: duhem-gate-evidence-attempt-${{ github.run_attempt }}
+          path: duhem-evidence/
+          if-no-files-found: error
+  release-bundle:
+    needs: [build-and-test, browser-journey, duhem-release-gate]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: kirzner-staged-bundle-attempt-${{ github.run_attempt }}
+      - name: Verify and attest release
+        env:
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DUHEM_RUN_ID: ${{ needs.duhem-release-gate.outputs.duhem_run_id }}
+          DUHEM_VERDICT: ${{ needs.duhem-release-gate.outputs.duhem_verdict }}
+        run: |
+          printf '%s  kirzner-release.tar.gz\n' "$(cut -d' ' -f1 kirzner-release.tar.gz.sha256)" | sha256sum --check
+          bundle=$(sha256sum kirzner-release.tar.gz | cut -d' ' -f1)
+          meta_bundle=$(node -p 'require("./build-meta.json").bundle_sha256')
+          test "$bundle" = "$meta_bundle"
+          head_sha="${PR_HEAD_SHA:-$GITHUB_SHA}"
+          node - "$REPO" "$RUN_ID" "$RUN_ATTEMPT" "$EVENT" "$REF" "$head_sha" "$DUHEM_RUN_ID" "$DUHEM_VERDICT" "$bundle" <<'NODE'
+          const fs=require('fs'), m=require('./build-meta.json'), [repo,run_id,attempt,event,ref,head_sha,duhem_run_id,duhem_verdict,bundle_sha256]=process.argv.slice(2)
+          if (m.build_commit !== process.env.GITHUB_SHA) throw new Error('Staged bundle was built from a different commit')
+          if (duhem_verdict !== 'pass' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(duhem_run_id)) throw new Error('Duhem did not provide a passing run')
+          fs.writeFileSync('release-gate-attestation.json',JSON.stringify({repo,workflow:'.github/workflows/checks.yml',job:'duhem-release-gate',journey_job:'browser-journey',run_id,run_attempt:Number(attempt),event,ref,build_commit:m.build_commit,head_sha,duhem_version:'0.9.7',duhem_run_id,duhem_verdict,bundle_sha256,binary_sha256:m.binary_sha256,dist_index_bundle:m.dist_index_bundle},null,2)+'\n')
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kirzner-release-bundle-attempt-${{ github.run_attempt }}
+          path: |
+            kirzner-release.tar.gz
+            kirzner-release.tar.gz.sha256
+            release-gate-attestation.json
+          if-no-files-found: error
+          retention-days: 7
