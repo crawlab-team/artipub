@@ -175,6 +175,7 @@ async function verifyInstallAssets() {
   const manifestResponse = await fetch(base + '/manifest.webmanifest')
   assert.equal(manifestResponse.status, 200)
   assert.equal(manifestResponse.headers.get('content-type'), 'application/manifest+json')
+  assert.equal(manifestResponse.headers.get('cache-control'), 'public, max-age=3600')
   const manifest = await manifestResponse.json()
   assert.equal(manifest.name, 'Kirzner')
   assert.equal(manifest.display, 'standalone')
@@ -188,6 +189,7 @@ async function verifyInstallAssets() {
     const response = await fetch(base + path)
     assert.equal(response.status, 200, path)
     assert.equal(response.headers.get('content-type'), mime, path)
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=86400', path)
     await response.arrayBuffer()
   }
 }

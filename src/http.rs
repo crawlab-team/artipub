@@ -212,19 +212,33 @@ pub fn router_with_allowed_origins(
     let credential_routes =
         credentials::http::environment_router(database.clone(), credentials::http::live_verifier());
     let public_assets = [
-        ("manifest.webmanifest", "application/manifest+json"),
-        ("favicon.svg", "image/svg+xml"),
-        ("apple-touch-icon.png", "image/png"),
-        ("icon-192.png", "image/png"),
-        ("icon-512.png", "image/png"),
-        ("icon-512-maskable.png", "image/png"),
+        (
+            "manifest.webmanifest",
+            "application/manifest+json",
+            "public, max-age=3600",
+        ),
+        ("favicon.svg", "image/svg+xml", "public, max-age=86400"),
+        ("apple-touch-icon.png", "image/png", "public, max-age=86400"),
+        ("icon-192.png", "image/png", "public, max-age=86400"),
+        ("icon-512.png", "image/png", "public, max-age=86400"),
+        (
+            "icon-512-maskable.png",
+            "image/png",
+            "public, max-age=86400",
+        ),
     ];
     let mut app = Router::new();
-    for (file, media_type) in public_assets {
+    for (file, media_type, cache_control) in public_assets {
         app = app.route(
             &format!("/{file}"),
             get(move |State(state): State<Arc<AppState>>| async move {
-                frontend_asset(&state.frontend_dir.join(file), media_type)
+                frontend_asset(&state.frontend_dir.join(file), media_type).map(|mut response| {
+                    response.headers_mut().insert(
+                        header::CACHE_CONTROL,
+                        header::HeaderValue::from_static(cache_control),
+                    );
+                    response
+                })
             }),
         );
     }
@@ -443,7 +457,9 @@ async fn local_boundary(
     }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert("no-store".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'".parse().unwrap());
