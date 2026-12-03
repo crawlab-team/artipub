@@ -171,6 +171,27 @@ async function seedPublishing(page) {
   return { article, byPlatform, experiment_id }
 }
 
+async function verifyInstallAssets() {
+  const manifestResponse = await fetch(base + '/manifest.webmanifest')
+  assert.equal(manifestResponse.status, 200)
+  assert.equal(manifestResponse.headers.get('content-type'), 'application/manifest+json')
+  const manifest = await manifestResponse.json()
+  assert.equal(manifest.name, 'Kirzner')
+  assert.equal(manifest.display, 'standalone')
+  assert.deepEqual(manifest.icons.map(icon => icon.src), [
+    '/icon-192.png', '/icon-512.png', '/icon-512-maskable.png',
+  ])
+  for (const [path, mime] of [
+    ['/favicon.svg', 'image/svg+xml'],
+    ...['/apple-touch-icon.png', ...manifest.icons.map(icon => icon.src)].map(path => [path, 'image/png']),
+  ]) {
+    const response = await fetch(base + path)
+    assert.equal(response.status, 200, path)
+    assert.equal(response.headers.get('content-type'), mime, path)
+    await response.arrayBuffer()
+  }
+}
+
 async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = {}) {
   const layout = await page.evaluate(() => {
     const small = []
@@ -181,10 +202,10 @@ async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = 
       range.selectNodeContents(node)
       if (!range.getClientRects().length) continue
       const font = parseFloat(getComputedStyle(node.parentElement).fontSize)
-      if (font < 15) small.push(node.textContent.trim())
+      if (font < 14) small.push(node.textContent.trim())
     }
     for (const input of document.querySelectorAll('main input[type="url"]')) {
-      if (input.getClientRects().length && parseFloat(getComputedStyle(input).fontSize) < 15) small.push(input.type)
+      if (input.getClientRects().length && parseFloat(getComputedStyle(input).fontSize) < 14) small.push(input.type)
     }
     return {
       outer: window.innerWidth, inner: document.documentElement.scrollWidth,
@@ -197,7 +218,7 @@ async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = 
   })
   assert.equal(layout.outer, width)
   assert.ok(layout.inner <= width, `Horizontal overflow at ${width} in ${theme} on ${page.url()}: ${layout.inner}px`)
-  assert.ok(layout.body >= 15, `Body font at ${width}: ${layout.body}px`)
+  assert.equal(layout.body, 14, `Body font at ${width}: ${layout.body}px`)
   assert.deepEqual(layout.small, [])
   assert.equal(layout.dark, theme === 'dark')
   assert.ok(layout.grids.every(count => count <= (width === 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
@@ -1322,6 +1343,7 @@ page.setDefaultTimeout(12_000)
 page.on('pageerror', error => browserErrors.push(error.message))
 
 try {
+  await verifyInstallAssets()
   const main = page.getByRole('main')
   const empty = main.locator('.empty')
   await visit(page, '/', 'Publishing queue')

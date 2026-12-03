@@ -21,7 +21,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
+    path::{Path as FsPath, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -211,8 +211,24 @@ pub fn router_with_allowed_origins(
     let database = state.store.credential_database();
     let credential_routes =
         credentials::http::environment_router(database.clone(), credentials::http::live_verifier());
-    Router::new()
-        .route("/api/workspace", get(workspace).post(mutate))
+    let public_assets = [
+        ("manifest.webmanifest", "application/manifest+json"),
+        ("favicon.svg", "image/svg+xml"),
+        ("apple-touch-icon.png", "image/png"),
+        ("icon-192.png", "image/png"),
+        ("icon-512.png", "image/png"),
+        ("icon-512-maskable.png", "image/png"),
+    ];
+    let mut app = Router::new();
+    for (file, media_type) in public_assets {
+        app = app.route(
+            &format!("/{file}"),
+            get(move |State(state): State<Arc<AppState>>| async move {
+                frontend_asset(&state.frontend_dir.join(file), media_type)
+            }),
+        );
+    }
+    app.route("/api/workspace", get(workspace).post(mutate))
         .route("/api/health", get(health))
         .route("/api/monitoring/summary", get(monitoring::summary))
         .route("/api/campaigns", get(list_campaigns))
@@ -376,7 +392,11 @@ async fn asset(
     } else {
         "application/octet-stream"
     };
-    let bytes = std::fs::read(state.frontend_dir.join("assets").join(file))
+    frontend_asset(&state.frontend_dir.join("assets").join(file), media_type)
+}
+
+fn frontend_asset(path: &FsPath, media_type: &'static str) -> Result<Response, ApiError> {
+    let bytes = std::fs::read(path)
         .map_err(|_| ApiError(StatusCode::NOT_FOUND, "Asset not found".into()))?;
     Ok(([(header::CONTENT_TYPE, media_type)], bytes).into_response())
 }

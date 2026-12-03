@@ -23,6 +23,7 @@ const businessLoop = [
 
 const themeKey = 'kirzner-theme'
 const colorScheme = '(prefers-color-scheme: dark)'
+const themeColors = { light: '#F2F2F7', dark: '#000000' }
 
 function ThemeToggle() {
   const [preference, setPreference] = useState(() => localStorage.getItem(themeKey))
@@ -35,8 +36,14 @@ function ThemeToggle() {
     return () => media.removeEventListener('change', changed)
   }, [])
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', dark)
-  }, [dark])
+    const root = document.documentElement
+    root.classList.toggle('dark', dark)
+    root.classList.toggle('light', preference === 'light')
+    for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+      const systemScheme = meta.media === colorScheme ? 'dark' : 'light'
+      meta.content = themeColors[preference === null ? systemScheme : dark ? 'dark' : 'light']
+    }
+  }, [dark, preference])
 
   const label = dark ? 'Switch to light mode' : 'Switch to dark mode'
   return <Button type="button" variant="outline" className="theme-button" aria-label={label} title={label}
@@ -73,6 +80,7 @@ export function Shell() {
         </div>
       </div>
     </header>
+    <nav aria-label="Publishing" className="primary-nav mobile-nav">{links(publishing)}</nav>
     <main className="wrap page"><Outlet/></main>
     <footer className="wrap workspace-links">
       <details><summary>Workspace tools</summary>
