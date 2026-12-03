@@ -26,8 +26,6 @@ const markdown = [
 const variants = [
   { width: 1280, height: 900, theme: 'light', draft: 'zhihu', name: 'Zhihu', badge: 'Verified', manual: 'v2ex' },
   { width: 1280, height: 900, theme: 'dark', draft: 'wechat_oa', name: 'WeChat Official Account', badge: 'Draft Box', manual: 'generic' },
-  { width: 360, height: 800, theme: 'light', draft: 'juejin', name: 'Juejin', badge: 'Verified', manual: 'csdn' },
-  { width: 360, height: 800, theme: 'dark', draft: 'xiaohongshu', name: 'Xiaohongshu', badge: 'Verified', manual: 'wechat_oa' },
   { width: 390, height: 844, theme: 'light', draft: 'segmentfault', name: 'SegmentFault', badge: 'Verified', manual: 'jianshu' },
   { width: 390, height: 844, theme: 'dark', draft: 'cnblogs', name: 'CNBlogs', badge: 'Verified', manual: 'oschina' },
 ]
@@ -429,6 +427,9 @@ async function verifyQueue(page, variant, fixture, index) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
     `Publishing queue overflows at ${variant.width}px in ${variant.theme}`)
   await capture(page, 'exception-queue', variant)
+
+  // The narrow layout pass shares the original fixtures before any decisions change them.
+  if (index === undefined) return
 
   if (index === 0) {
     await decision.getByText('Ask agent to change…', { exact: true }).click()
@@ -1419,7 +1420,8 @@ await context.tracing.start({ screenshots: true, snapshots: true, sources: true 
 const page = await context.newPage()
 page.setDefaultTimeout(12_000)
 page.on('pageerror', error => browserErrors.push(error.message))
-page.on('console', message => { if (message.type() === 'error') browserErrors.push(message.text()) })
+const recordConsoleError = message => { if (message.type() === 'error') browserErrors.push(message.text()) }
+page.on('console', recordConsoleError)
 
 try {
   await verifyInstallAssets()
@@ -1439,6 +1441,16 @@ try {
 
   const business = await seedBusiness()
   const publishing = await seedPublishing(page)
+
+  for (const mobile of variants.filter(variant => variant.width === 390)) {
+    const variant = { ...mobile, width: 360, height: 800 }
+    await page.setViewportSize({ width: variant.width, height: variant.height })
+    await page.emulateMedia({ colorScheme: variant.theme })
+    await verifyRadar(page, variant, publishing)
+    await verifyQueue(page, variant, publishing)
+    await verifyDirectory(page, variant)
+    await verifyBusiness(page, variant, business)
+  }
 
   for (const [i, variant] of variants.entries()) {
     await page.setViewportSize({ width: variant.width, height: variant.height })
@@ -1470,6 +1482,8 @@ try {
   const summary = main.locator('dl[aria-label="Decision summary"]')
   await summary.locator('.kpi').filter({ hasText: 'Blocked' }).getByText('0', { exact: true }).waitFor()
 
+  // Chromium logs the intentional HTTP 503 responses during this fault-injection pass.
+  page.off('console', recordConsoleError)
   for (const endpoint of ['/api/publish/status', '/api/articles', '/api/workspace']) {
     const pattern = `**${endpoint}`
     await page.route(pattern, route => route.fulfill({ status: 503, json: { error: 'Synthetic unavailable service.' } }))

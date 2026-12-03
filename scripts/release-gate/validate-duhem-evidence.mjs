@@ -34,17 +34,19 @@ for (const e of events) {
   } else if (e.kind === 'check_finished') {
     assert.equal(e.check_id, active); assert.ok(!finished.has(active)); assert.equal(e.verdict, 'pass')
     finished.add(active); active = undefined; starts = new Set()
-  } else assert.ok(['native_run_finished','process_observed','run_started','claim_scope_declared','env_up_started','env_up_finished','env_ready','env_down_started','env_down_finished','setup_started','setup_step_started','setup_step_observation','setup_step_finished','setup_finished','step_finished','assertion_evaluated','criterion_finished','run_finished','run_aborted'].includes(e.kind), `unknown Duhem v0.9.7 event kind ${e.kind}`)
+  } else assert.ok(['native_run_finished','process_observed','run_started','run_heartbeat','claim_scope_declared','env_up_started','env_up_finished','env_ready','env_down_started','env_down_finished','setup_started','setup_step_started','setup_step_observation','setup_step_finished','setup_finished','step_finished','assertion_evaluated','criterion_finished','run_finished','run_aborted'].includes(e.kind), `unknown Duhem v0.9.7 event kind ${e.kind}`)
 }
 assert.equal(active, undefined); assert.deepEqual([...finished].sort(), [...expected].sort())
+const screenshotDir = path.join(outputDir, 'screenshots')
+await mkdir(screenshotDir, { recursive: true })
 for (const id of expected) {
   const hash = screenshots.get(id); assert.match(hash ?? '', /^[a-f0-9]{64}$/)
   const file = path.join(bundleDir, 'artifacts', hash), info = await stat(file)
   assert.ok(info.isFile() && info.size > 0, `${id}: missing screenshot`)
   const bytes = await readFile(file)
   assert.equal(createHash('sha256').update(bytes).digest('hex'), hash, `${id}: screenshot hash mismatch`)
-  assert.ok(bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')), `${id}: screenshot is not PNG`)
+  assert.ok(bytes.length > 24 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')), `${id}: screenshot is not PNG`)
+  await writeFile(path.join(screenshotDir, `${id}.png`), bytes)
 }
-await mkdir(outputDir, { recursive: true })
 await writeFile(path.join(outputDir, 'validation.json'), JSON.stringify({ run_id: verdict.run_id, verdict: 'pass', checks: expected, screenshot_count: screenshots.size }, null, 2) + '\n')
 console.log(`PASS ${expected.length}/4 checks; screenshots=${screenshots.size}`)

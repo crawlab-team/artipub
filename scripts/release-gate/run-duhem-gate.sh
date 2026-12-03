@@ -1,12 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(git rev-parse --show-toplevel); cd "$root"
+mkdir -p duhem-evidence
+printf 'Checking staged Kirzner bundle\n' > duhem-evidence/gate.log
+work=$(mktemp -d); pids=()
+run_id=
+verdict=fail
+cleanup() {
+  local result=$? pid
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  rm -rf "$work"
+  printf 'Gate exited with status %s\n' "$result" >> duhem-evidence/gate.log
+  printf 'duhem_run_id=%s\nduhem_verdict=%s\n' "$run_id" "$verdict" >> "${GITHUB_OUTPUT:-/dev/null}"
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 : "${DUHEM_BIN:?DUHEM_BIN must point to pinned Duhem}"
 : "${DUHEM_SIDECAR_DIR:?Duhem browser sidecar missing}"
-work=$(mktemp -d); pids=()
-cleanup() { local result=$?; for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done; rm -rf "$work"; exit "$result"; }
-trap cleanup EXIT
-mkdir -p duhem-evidence; stage="$work/release"; mkdir -p "$stage"
+stage="$work/release"; mkdir -p "$stage"
 tar -tzf kirzner-release.tar.gz | while IFS= read -r member; do [[ $member != /* && "/$member/" != *"/../"* ]] || { echo "Unsafe archive member: $member" >&2; exit 1; }; done
 tar -tvzf kirzner-release.tar.gz | while IFS= read -r entry; do [[ ${entry:0:1} != l && ${entry:0:1} != h ]] || { echo "Links are not allowed in release bundle: $entry" >&2; exit 1; }; done
 tar -xzf kirzner-release.tar.gz -C "$stage"
@@ -23,10 +37,11 @@ status=0
 "$DUHEM_BIN" run --file qa/kirzner-release-gate.vd.yml --no-env-file --db "$work/duhem.db" --reporter json --capture always \
   --inputs url_360_light=http://127.0.0.1:4317 --inputs url_360_dark=http://127.0.0.1:4318 \
   --inputs url_390_light=http://127.0.0.1:4319 --inputs url_390_dark=http://127.0.0.1:4320 \
-  >duhem-evidence/verdict.json || status=$?
-run_id=$(node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1]));process.stdout.write(x.run_id||"")' "$PWD/duhem-evidence/verdict.json")
-[[ $run_id =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo 'Duhem returned invalid run_id' >&2; exit 1; }
+  >duhem-evidence/verdict.json 2>duhem-evidence/duhem.stderr.log || status=$?
+candidate_run_id=$(node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1]));process.stdout.write(x.run_id||"")' "$PWD/duhem-evidence/verdict.json")
+[[ $candidate_run_id =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo 'Duhem returned invalid run_id' >&2; exit 1; }
+run_id=$candidate_run_id
 "$DUHEM_BIN" export "$run_id" --db "$work/duhem.db" --out "$work/export"
 cp "$work/export/events.jsonl" duhem-evidence/events.jsonl
 node scripts/release-gate/validate-duhem-evidence.mjs duhem-evidence/verdict.json "$work/export" duhem-evidence "$status"
-printf 'duhem_run_id=%s\nduhem_verdict=pass\n' "$run_id" >> "${GITHUB_OUTPUT:-/dev/null}"
+verdict=pass

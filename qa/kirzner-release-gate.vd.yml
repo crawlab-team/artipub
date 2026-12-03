@@ -13,8 +13,7 @@ criteria:
           - id: viewport
             uses: ui/emulate
             with: { viewport: { width: 360, height: 800 }, color_scheme: light }
-          - &routes
-            id: routes
+          - id: routes
             steps:
               - id: home
                 uses: ui/navigate
@@ -22,9 +21,11 @@ criteria:
               - uses: ui/assert-element
                 with: { locator: { css: main }, expected: visible }
               - uses: ui/assert-element
-                with: { locator: { css: 'nav[aria-label="Publishing"]' }, expected: visible }
+                with: { locator: { css: 'nav.mobile-nav[aria-label="Publishing"]' }, expected: visible }
               - uses: ui/assert-element
                 with: { locator: { css: '.page-heading h1:text-is("Publishing queue")' }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: 'button[aria-label="Switch to dark mode"]' }, expected: visible }
               - id: home_width
                 uses: ui/extract
                 with: { locator: { css: html }, property: scrollWidth }
@@ -111,9 +112,11 @@ criteria:
               - uses: ui/assert-element
                 with: { locator: { css: main }, expected: visible }
               - uses: ui/assert-element
-                with: { locator: { css: 'nav[aria-label="Publishing"]' }, expected: visible }
+                with: { locator: { css: 'nav.mobile-nav[aria-label="Publishing"]' }, expected: visible }
               - uses: ui/assert-element
                 with: { locator: { css: '.page-heading h1:text-is("Publishing queue")' }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: 'button[aria-label="Switch to light mode"]' }, expected: visible }
               - id: home_width
                 uses: ui/extract
                 with: { locator: { css: html }, property: scrollWidth }
@@ -182,9 +185,11 @@ criteria:
               - uses: ui/assert-element
                 with: { locator: { css: main }, expected: visible }
               - uses: ui/assert-element
-                with: { locator: { css: 'nav[aria-label="Publishing"]' }, expected: visible }
+                with: { locator: { css: 'nav.mobile-nav[aria-label="Publishing"]' }, expected: visible }
               - uses: ui/assert-element
                 with: { locator: { css: '.page-heading h1:text-is("Publishing queue")' }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: 'button[aria-label="Switch to dark mode"]' }, expected: visible }
               - id: home_width
                 uses: ui/extract
                 with: { locator: { css: html }, property: scrollWidth }
@@ -271,9 +276,11 @@ criteria:
               - uses: ui/assert-element
                 with: { locator: { css: main }, expected: visible }
               - uses: ui/assert-element
-                with: { locator: { css: 'nav[aria-label="Publishing"]' }, expected: visible }
+                with: { locator: { css: 'nav.mobile-nav[aria-label="Publishing"]' }, expected: visible }
               - uses: ui/assert-element
                 with: { locator: { css: '.page-heading h1:text-is("Publishing queue")' }, expected: visible }
+              - uses: ui/assert-element
+                with: { locator: { css: 'button[aria-label="Switch to light mode"]' }, expected: visible }
               - id: home_width
                 uses: ui/extract
                 with: { locator: { css: html }, property: scrollWidth }

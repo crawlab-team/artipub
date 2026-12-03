@@ -12,6 +12,8 @@ usage() {
         '  --backup-root DIR   $HOME/.local/state/kirzner/rollbacks' \
         '  --service UNIT      kirzner.service (systemd user unit)' \
         '  --data-dir DIR      $HOME/.local/share/kirzner (read-only SQLite check)' \
+        '  --restart-cmd PATH  Absolute executable for a disposable instance' \
+        '  --allow-branch NAME Permit push or workflow_dispatch on NAME with --restart-cmd' \
         'Deploy expects an existing binary and dist directory. Rollback restores those files and restarts the unit.' \
         'Provide --origin with --rollback to verify the restored release over HTTP.'
 }
@@ -60,7 +62,7 @@ done
 
 disposable=0
 if [[ -n $restart_cmd ]]; then
-    [[ $restart_cmd == /* && -x $restart_cmd ]] || die '--restart-cmd must be an absolute executable path'
+    [[ $restart_cmd == /* && -f $restart_cmd && -x $restart_cmd ]] || die '--restart-cmd must be an absolute executable file'
     [[ $bin_explicit == 1 && $web_explicit == 1 && $backup_explicit == 1 && $data_explicit == 1 ]] || die '--restart-cmd requires explicit --bin-path, --web-dir, --backup-root, and --data-dir'
     disposable=1
 elif [[ -n $allow_branch ]]; then
@@ -69,7 +71,6 @@ fi
 if [[ -n $rollback_dir ]]; then
     [[ -z $run_id ]] || die 'Use --rollback separately from --run-id'
     rollback_dir=$(realpath -m -- "$rollback_dir")
-    [[ -f $rollback_dir/manifest && -f $rollback_dir/kirzner && -s $rollback_dir/kirzner && -f $rollback_dir/dist/index.html && -s $rollback_dir/dist/index.html ]] || die "Incomplete backup: $rollback_dir"
 else
     [[ $run_id =~ ^[0-9]+$ ]] || die 'Provide a numeric --run-id'
     backup_root=$(realpath -m -- "$backup_root")
@@ -92,15 +93,20 @@ backup_root=$(realpath -m -- "$backup_root")
 if (( disposable )); then
     live_paths=("$HOME/.local/bin/kirzner" "$HOME/.local/share/kirzner-web/dist" "$HOME/.local/state/kirzner/rollbacks" "$HOME/.local/share/kirzner")
     targets=("$bin_path" "$web_dir" "$backup_root" "$data_dir")
+    if [[ -n $rollback_dir ]]; then targets+=("$rollback_dir"); fi
     for target in "${targets[@]}"; do for live in "${live_paths[@]}"; do
         live=$(realpath -m -- "$live")
-        [[ $target != "$live" && $target != "$live/"* ]] || die "Disposable target overlaps live path: $target"
+        [[ $target != / && $target != "$live" && $target != "$live/"* && $live != "$target/"* ]] || die "Disposable target overlaps live path: $target"
     done; done
 else
     [[ -z $allow_branch ]] || die '--allow-branch is not valid in production mode'
 fi
-if [[ -n $rollback_dir ]]; then [[ $rollback_dir != "$web_dir" && $rollback_dir != "$web_dir/"* ]] || die 'The backup must be outside the target dist directory';
-else [[ $backup_root != "$web_dir" && $backup_root != "$web_dir/"* ]] || die 'The backup root must be outside the target dist directory'; fi
+if [[ -n $rollback_dir ]]; then
+    [[ $rollback_dir != "$web_dir" && $rollback_dir != "$web_dir/"* ]] || die 'The backup must be outside the target dist directory'
+    [[ -f $rollback_dir/manifest && -f $rollback_dir/kirzner && -s $rollback_dir/kirzner && -f $rollback_dir/dist/index.html && -s $rollback_dir/dist/index.html ]] || die "Incomplete backup: $rollback_dir"
+else
+    [[ $backup_root != "$web_dir" && $backup_root != "$web_dir/"* ]] || die 'The backup root must be outside the target dist directory'
+fi
 
 restart_service() {
     if (( disposable )); then
@@ -239,20 +245,30 @@ if [[ -z $rollback_dir ]]; then
     for name in duhem-release-gate browser-journey build-and-test release-bundle; do
         matches=$(jq -c --arg name "$name" '[.jobs[] | select(.name == $name)]' <<<"$jobs")
         count=$(jq 'length' <<<"$matches")
-        if [[ $name == duhem-release-gate ]] && [[ $count != 1 || $(jq -r '.[0].status // "missing"' <<<"$matches") != completed || $(jq -r '.[0].conclusion // "missing"' <<<"$matches") != success ]]; then
-            die "Promotion refused: duhem-release-gate job status=$(jq -r '.[0].status // "missing"' <<<"$matches") conclusion=$(jq -r '.[0].conclusion // "missing"' <<<"$matches") ($(jq -r '.[0].html_url // "unknown"' <<<"$matches"))"
+        job_status=$(jq -r '.[0].status // "missing"' <<<"$matches")
+        job_conclusion=$(jq -r '.[0].conclusion // "missing"' <<<"$matches")
+        if [[ $count != 1 || $job_status != completed || $job_conclusion != success ]]; then
+            job_url=$(jq -r '.[0].html_url // empty' <<<"$matches")
+            die "Promotion refused: $name job status=$job_status conclusion=$job_conclusion (${job_url:-https://github.com/$repo/actions/runs/$run_id/attempts/$run_attempt})"
         fi
-        [[ $count == 1 && $(jq -r '.[0].status' <<<"$matches") == completed && $(jq -r '.[0].conclusion' <<<"$matches") == success ]] || die "Promotion refused: $name did not complete successfully"
     done
     [[ $(jq -r '.status' <<<"$run_json") == completed && $(jq -r '.conclusion' <<<"$run_json") == success ]] || die 'Promotion refused: workflow run did not complete successfully'
     artifact_name="kirzner-release-bundle-attempt-$run_attempt"
     artifacts=$(GH_PROMPT_DISABLED=1 gh api "$api/artifacts?per_page=100")
-    artifact=$(jq -c --arg name "$artifact_name" '[.artifacts[] | select(.name == $name and .expired == false)]' <<<"$artifacts")
-    [[ $(jq 'length' <<<"$artifact") == 1 ]] || die "Promotion refused: expected one unexpired $artifact_name artifact"
-    artifact_id=$(jq -r '.[0].id' <<<"$artifact")
+    artifact_id=$(jq -er --arg name "$artifact_name" '
+        [.artifacts[] | select(.name == $name)]
+        | select(length == 1 and .[0].expired == false)
+        | .[0].id | select(type == "number")
+    ' <<<"$artifacts") || die "Promotion refused: expected one unexpired $artifact_name artifact"
     downloads=$(mktemp -d)
     GH_PROMPT_DISABLED=1 gh api "repos/$repo/actions/artifacts/$artifact_id/zip" > "$downloads/artifact.zip"
-    unzip -q "$downloads/artifact.zip" -d "$downloads/package"
+    package_files=(kirzner-release.tar.gz kirzner-release.tar.gz.sha256 release-gate-attestation.json)
+    zip_listing=$(unzip -Z1 "$downloads/artifact.zip" | LC_ALL=C sort)
+    [[ $zip_listing == "$(printf '%s\n' "${package_files[@]}")" ]] || die 'Promotion refused: unexpected release artifact files'
+    mkdir "$downloads/package"
+    for file in "${package_files[@]}"; do
+        unzip -p "$downloads/artifact.zip" "$file" > "$downloads/package/$file"
+    done
     att="$downloads/package/release-gate-attestation.json"
     archive="$downloads/package/kirzner-release.tar.gz"
     [[ -s $att && -s $archive && -s $downloads/package/kirzner-release.tar.gz.sha256 ]] || die 'Promotion refused: release artifact files are incomplete'
@@ -263,10 +279,15 @@ if [[ -z $rollback_dir ]]; then
     expected_hash=$(awk 'NR==1 {print $1}' "$downloads/package/kirzner-release.tar.gz.sha256")
     att_hash=$(jq -r '.bundle_sha256 // ""' <<<"$att_json")
     [[ $bundle_hash == "$expected_hash" && $bundle_hash == "$att_hash" ]] || die 'Promotion refused: bundle digest does not match checksum and attestation'
-    tar -tzf "$archive" | while IFS= read -r member; do [[ $member != /* && "/$member/" != *"/../"* ]] || { echo "Unsafe archive member: $member" >&2; exit 1; }; done
-    tar -tvzf "$archive" | while IFS= read -r entry; do [[ ${entry:0:1} != l && ${entry:0:1} != h ]] || { echo "Links are not allowed in release bundle: $entry" >&2; exit 1; }; done
+    tar -tzf "$archive" | while IFS= read -r member; do
+        [[ $member == kirzner || $member == THIRD_PARTY_NOTICES.md || $member == dist/ || $member == dist/* ]] || die "Unexpected archive member: $member"
+        [[ "/$member/" != *"/../"* ]] || die "Unsafe archive member: $member"
+    done
+    tar -tvzf "$archive" | while IFS= read -r entry; do
+        [[ ${entry:0:1} == - || ${entry:0:1} == d ]] || die "Unexpected archive entry type: $entry"
+    done
     stage="$downloads/stage"; mkdir -p "$stage"
-    tar -xzf "$archive" -C "$stage"
+    tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$stage"
     new_binary="$stage/kirzner"; new_dist="$stage/dist"
     [[ -s $new_binary && -s $new_dist/index.html && -s $stage/THIRD_PARTY_NOTICES.md ]] || die 'Promotion refused: verified bundle contents are incomplete'
     [[ $(sha256sum "$new_binary" | cut -d' ' -f1) == "$(jq -r '.binary_sha256' <<<"$att_json")" ]] || die 'Promotion refused: binary digest mismatch'
@@ -319,13 +340,14 @@ swap_release previous || die "Could not install the release or restart $service"
 
 verify_routes "$bundle" || die 'Deploy HTTP verification failed'
 
+"$bin_path" --help >/dev/null || die 'kirzner --help failed'
 help_output=$("$bin_path" campaign-track --help) || die 'campaign-track --help failed'
 /usr/bin/grep -Fq -- mark-posted <<< "$help_output" || die 'campaign-track help is missing mark-posted'
 help_output=$("$bin_path" campaign-track mark-posted --help) || die 'campaign-track mark-posted --help failed'
 /usr/bin/grep -Fq -- mark-posted <<< "$help_output" || die 'mark-posted help is missing mark-posted'
 
-if [[ -f $data_dir/kirzner.sqlite3 ]]; then
-    python3 - "$data_dir/kirzner.sqlite3" <<'PY'
+[[ -f $data_dir/kirzner.sqlite3 ]] || die "SQLite database is missing: $data_dir/kirzner.sqlite3"
+python3 - "$data_dir/kirzner.sqlite3" <<'PY'
 from pathlib import Path
 import sqlite3
 import sys
@@ -345,7 +367,6 @@ with sqlite3.connect(uri, uri=True) as db:
     for slug, posts, posted, non_posted in rows:
         print(f"Campaign {slug}: posts={posts} posted={posted} non_posted={non_posted}")
 PY
-fi
 
 needs_rollback=0
 printf 'Deployed run %s at %s\nBinary SHA-256: %s\nServed bundle: %s\nVerified HTTP 200: %s\nBackup: %s\nRollback: %s\n' \

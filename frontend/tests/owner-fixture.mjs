@@ -10,8 +10,8 @@ import { setTimeout } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
-const binary = fileURLToPath(new URL('../../target/debug/kirzner', import.meta.url))
-const frontend = fileURLToPath(new URL('../dist/', import.meta.url))
+const binary = process.env.KIRZNER_TEST_BINARY || fileURLToPath(new URL('../../target/debug/kirzner', import.meta.url))
+const frontend = process.env.KIRZNER_FRONTEND_DIR || fileURLToPath(new URL('../dist/', import.meta.url))
 const exec = promisify(execFile)
 const stamp = '2026-11-30T11:00:00.000Z'
 
