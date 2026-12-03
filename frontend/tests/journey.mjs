@@ -409,7 +409,8 @@ async function verifyQueue(page, variant, fixture, index) {
   const summary = main.locator('dl[aria-label="Decision summary"]')
   const filters = queue.getByRole('group', { name: 'Filter exceptions', exact: true })
   const selectFilter = name => filters.getByRole('button', { name, exact: true }).click()
-  await decision.getByText('Needs approval', { exact: true }).waitFor()
+  const alreadyApproved = index === undefined
+  await decision.getByText(alreadyApproved ? 'Draft approved' : 'Needs approval', { exact: true }).waitFor()
   await unknown.getByText('Conflict', { exact: true }).waitFor()
   assert.deepEqual(await summary.locator('dt').allTextContents(), ['Pending Approval', 'Verify Live', 'Blocked', 'Published 7d'])
   for (const name of ['Platform performance', 'Unreplied comments', 'Attention & Replies']) {
@@ -418,7 +419,7 @@ async function verifyQueue(page, variant, fixture, index) {
   await selectFilter('Blocked')
   await unknown.waitFor()
   assert.equal(await decision.count(), 0)
-  await selectFilter('Pending Approval')
+  await selectFilter(alreadyApproved ? 'Verify Live' : 'Pending Approval')
   await decision.waitFor()
   assert.equal(await unknown.count(), 0)
   await selectFilter('All')
@@ -428,8 +429,7 @@ async function verifyQueue(page, variant, fixture, index) {
     `Publishing queue overflows at ${variant.width}px in ${variant.theme}`)
   await capture(page, 'exception-queue', variant)
 
-  // The narrow layout pass shares the original fixtures before any decisions change them.
-  if (index === undefined) return
+  if (alreadyApproved) return
 
   if (index === 0) {
     await decision.getByText('Ask agent to change…', { exact: true }).click()
@@ -1442,6 +1442,15 @@ try {
   const business = await seedBusiness()
   const publishing = await seedPublishing(page)
 
+  for (const [i, variant] of variants.entries()) {
+    await page.setViewportSize({ width: variant.width, height: variant.height })
+    await page.emulateMedia({ colorScheme: variant.theme })
+    await verifyRadar(page, variant, publishing)
+    await verifyQueue(page, variant, publishing, i)
+    await verifyDirectory(page, variant)
+    await verifyBusiness(page, variant, business, i)
+  }
+
   for (const mobile of variants.filter(variant => variant.width === 390)) {
     const variant = { ...mobile, width: 360, height: 800 }
     await page.setViewportSize({ width: variant.width, height: variant.height })
@@ -1450,15 +1459,6 @@ try {
     await verifyQueue(page, variant, publishing)
     await verifyDirectory(page, variant)
     await verifyBusiness(page, variant, business)
-  }
-
-  for (const [i, variant] of variants.entries()) {
-    await page.setViewportSize({ width: variant.width, height: variant.height })
-    await page.emulateMedia({ colorScheme: variant.theme })
-    await verifyRadar(page, variant, publishing)
-    await verifyQueue(page, variant, publishing, i)
-    await verifyDirectory(page, variant)
-    await verifyBusiness(page, variant, business, i)
   }
 
   await page.goto(`${base}/publishing`)
