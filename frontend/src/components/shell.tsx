@@ -70,7 +70,7 @@ export function Shell() {
   return <>
     <header className="mast">
       <div className="wrap mast-inner">
-        <Link to="/" className="brand" aria-label="Kirzner home"><span aria-hidden="true">K</span> Kirzner</Link>
+        <Link to="/" className="brand" aria-label="Kirzner home"><span className="brand-mark" aria-hidden="true"/> Kirzner</Link>
         <nav aria-label="Publishing" className="primary-nav">{links(publishing)}</nav>
         <div className="header-controls">
           {session ? <Button type="button" variant="outline" className="owner-pill" onClick={lock}

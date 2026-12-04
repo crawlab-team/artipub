@@ -182,15 +182,23 @@ async function verifyInstallAssets() {
   assert.deepEqual(manifest.icons.map(icon => icon.src), [
     '/icon-192.png', '/icon-512.png', '/icon-512-maskable.png',
   ])
-  for (const [path, mime] of [
+  assert.equal(manifest.icons.at(-1).purpose, 'maskable')
+  for (const [path, mime, size] of [
     ['/favicon.svg', 'image/svg+xml'],
-    ...['/apple-touch-icon.png', ...manifest.icons.map(icon => icon.src)].map(path => [path, 'image/png']),
+    ['/apple-touch-icon.png', 'image/png', 180],
+    ['/icon-192.png', 'image/png', 192],
+    ['/icon-512.png', 'image/png', 512],
+    ['/icon-512-maskable.png', 'image/png', 512],
   ]) {
     const response = await fetch(base + path)
     assert.equal(response.status, 200, path)
     assert.equal(response.headers.get('content-type'), mime, path)
     assert.equal(response.headers.get('cache-control'), 'public, max-age=86400', path)
-    await response.arrayBuffer()
+    const asset = Buffer.from(await response.arrayBuffer())
+    if (size) {
+      assert.equal(asset.readUInt32BE(16), size, path)
+      assert.equal(asset.readUInt32BE(20), size, path)
+    }
   }
 }
 
@@ -204,10 +212,10 @@ async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = 
       range.selectNodeContents(node)
       if (!range.getClientRects().length) continue
       const font = parseFloat(getComputedStyle(node.parentElement).fontSize)
-      if (font < 14) small.push(node.textContent.trim())
+      if (font < 15) small.push(node.textContent.trim())
     }
     for (const input of document.querySelectorAll('main input[type="url"]')) {
-      if (input.getClientRects().length && parseFloat(getComputedStyle(input).fontSize) < 14) small.push(input.type)
+      if (input.getClientRects().length && parseFloat(getComputedStyle(input).fontSize) < 15) small.push(input.type)
     }
     return {
       outer: window.innerWidth, inner: document.documentElement.scrollWidth,
@@ -220,7 +228,7 @@ async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = 
   })
   assert.equal(layout.outer, width)
   assert.ok(layout.inner <= width, `Horizontal overflow at ${width} in ${theme} on ${page.url()}: ${layout.inner}px`)
-  assert.equal(layout.body, 14, `Body font at ${width}: ${layout.body}px`)
+  assert.equal(layout.body, 15, `Body font at ${width}: ${layout.body}px`)
   assert.deepEqual(layout.small, [])
   assert.equal(layout.dark, theme === 'dark')
   assert.ok(layout.grids.every(count => count <= (width <= 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
@@ -585,7 +593,8 @@ async function verifyCampaignJourney(browser) {
       posts: [1, 2].map(seq => ({
         seq, id: `synthetic-post-id-${seq}`, slug: `post-${seq}`, title: `SYNTHETIC · Campaign post ${seq}`,
         target_date: `2026-12-0${seq + 1}`, approval_ref: 'synthetic-owner-approval',
-        channels: items,
+        channels: seq === 1 ? items.map(item => item.channel === 'x'
+          ? { ...item, copy_text: 'SYNTHETIC · '.repeat(24) } : item) : items,
       })),
     }
     await seedCampaign(manifest)
@@ -640,21 +649,52 @@ async function verifyCampaignJourney(browser) {
         await bluesky.getByText('Hold: Timing', { exact: true }).waitFor()
         await page.reload()
         await bluesky.getByText('Hold: Timing', { exact: true }).waitFor()
-        assert.equal(await bluesky.getByRole('button', { name: 'Approve', exact: true }).isDisabled(), true)
+        const approve = bluesky.getByRole('button', { name: 'Approve', exact: true })
+        assert.equal(await approve.isDisabled(), true)
+        await bluesky.getByText('Clear the hold to enable Approve.', { exact: true }).waitFor()
         await bluesky.getByRole('button', { name: 'Clear hold', exact: true }).click()
         await bluesky.getByText('Approved', { exact: true }).waitFor()
-        await bluesky.getByRole('button', { name: 'Ask for revision', exact: true }).click()
+        const askForRevision = bluesky.getByRole('button', { name: 'Ask for revision', exact: true })
+        await askForRevision.click()
+        const send = bluesky.getByRole('button', { name: 'Send to agent', exact: true })
+        assert.equal(await send.isDisabled(), true)
+        await bluesky.getByText('Choose a suggestion or enter a note to enable sending.', { exact: true }).waitFor()
+        const note = bluesky.getByRole('textbox', { name: 'Note to the agent', exact: true })
+        await note.fill('a'.repeat(301))
+        assert.equal(await send.isDisabled(), true)
+        await bluesky.getByText('Use at most 300 characters including suggestions.', { exact: true }).waitFor()
         await bluesky.getByRole('button', { name: 'Less hype', exact: true }).click()
-        await bluesky.getByRole('textbox', { name: 'Note to the agent', exact: true }).fill('Use a concrete example.')
-        await bluesky.getByRole('button', { name: 'Send to agent', exact: true }).click()
+        await note.fill('Use a concrete example.')
+        const { promise: revisionResponse, resolve: releaseRevision } = Promise.withResolvers()
+        await page.route('**/bluesky/request-revision', async route => {
+          await revisionResponse
+          await route.continue()
+        }, { times: 1 })
+        try {
+          await send.click()
+          for (const message of ['Sending revision request…', 'Saving your review…', 'Saving…']) {
+            await bluesky.getByText(message, { exact: true }).waitFor()
+          }
+          assert.equal(await send.isDisabled(), true)
+          assert.equal(await approve.isDisabled(), true)
+          assert.equal(await askForRevision.isDisabled(), true)
+        } finally {
+          releaseRevision()
+        }
         await bluesky.getByText('Revision requested: Less hype · Use a concrete example.', { exact: true }).waitFor()
         await page.reload()
         await bluesky.getByText('Revision requested', { exact: true }).waitFor()
         await bluesky.getByText('Revision requested: Less hype · Use a concrete example.', { exact: true }).waitFor()
-        await bluesky.getByRole('button', { name: 'Approve', exact: true }).click()
+        await approve.click()
         await bluesky.getByText('Approved', { exact: true }).waitFor()
+        await bluesky.getByText('Already approved — switch to another channel tab or click Ask for revision to change it.', { exact: true }).waitFor()
+        assert.equal(await approve.isDisabled(), true)
         await bluesky.getByRole('button', { name: 'Diff vs saved', exact: true }).click()
         await bluesky.getByText('No changes since the saved copy.', { exact: true }).waitFor()
+
+        const overLimit = await selectCampaignChannel(page, width, 'x', 'X')
+        await overLimit.getByText('Shorten copy to the channel limit (280 chars for X, 300 for Bluesky) to enable Approve.', { exact: true }).waitFor()
+        assert.equal(await overLimit.getByRole('button', { name: 'Approve', exact: true }).isDisabled(), true)
 
         await post.getByRole('button', { name: 'post-2', exact: true }).click()
         await post.getByRole('heading', { name: 'SYNTHETIC · Campaign post 2', exact: true }).waitFor()

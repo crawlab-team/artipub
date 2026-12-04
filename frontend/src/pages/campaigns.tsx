@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { diffArrays } from 'diff'
@@ -77,6 +77,7 @@ export function CampaignsPage() {
 }
 
 function CampaignView({ id }: { id: string }) {
+  const publicationStatusId = useId()
   const [postId, setPostId] = useState<string>()
   const [selectedChannel, setSelectedChannel] = useState<CampaignChannel>()
   const [packChannel, setPackChannel] = useState<CampaignChannel>()
@@ -159,7 +160,9 @@ function CampaignView({ id }: { id: string }) {
       change.variables.post === post.id && change.variables.channel === item.channel
       ? change.error.message : undefined
     const invalid = error === invalidLiveUrl
+    const statusId = inPack ? `${publicationStatusId}-pack` : publicationStatusId
     const button = <Button variant={posted ? 'outline' : 'default'} disabled={change.isPending}
+      aria-describedby={change.isPending ? statusId : undefined}
       onClick={() => {
         const target = { post: post.id, channel: item.channel }
         change.mutate(posted ? { ...target, action: 'reopen' } :
@@ -167,7 +170,7 @@ function CampaignView({ id }: { id: string }) {
       }}>
       {posted ? 'Undo posted' : 'Mark Posted'}
     </Button>
-    if (posted && !error) return button
+    if (posted && !error && !change.isPending) return button
     return <div className="inline campaign-publication">
       {!posted && <label className="field">Live URL (optional)
         <input type="url" inputMode="url" placeholder="https://..." value={url}
@@ -180,6 +183,7 @@ function CampaignView({ id }: { id: string }) {
           }}/>
       </label>}
       {button}
+      {change.isPending && <p id={statusId} role="status" className="muted">Saving tracking update…</p>}
       {error && <p role="alert" className="error">{error}</p>}
     </div>
   }
@@ -275,6 +279,10 @@ function ChannelReview({ campaign, item, review, pending, error, delivery }: {
   campaign: string; item: CampaignItem; pending: boolean; error?: string; delivery: ReactNode
   review: (action: ReviewAction, onSuccess?: () => void) => void
 }) {
+  const statusId = useId()
+  const approveStatusId = `${statusId}-approve`
+  const savingStatusId = `${statusId}-saving`
+  const revisionStatusId = `${statusId}-revision`
   const saved = item.approved_copy_text ?? item.previous_copy_text
   const [diff, setDiff] = useState(item.draft_version > 1 && item.status === 'draft' && saved !== null)
   const [panel, setPanel] = useState<'hold' | 'revision'>()
@@ -287,6 +295,15 @@ function ChannelReview({ campaign, item, review, pending, error, delivery }: {
   const approved = item.status === 'approved'
   const held = Boolean(item.hold_reason)
   const revisionLength = Array.from([...chips, note.trim()].filter(Boolean).join(' · ')).length
+  const approveHelp = pending ? 'Saving your review…'
+    : held ? 'Clear the hold to enable Approve.'
+    : over ? 'Shorten copy to the channel limit (280 chars for X, 300 for Bluesky) to enable Approve.'
+    : approved ? 'Already approved — switch to another channel tab or click Ask for revision to change it.'
+    : undefined
+  const revisionHelp = pending ? 'Sending revision request…'
+    : !revisionLength ? 'Choose a suggestion or enter a note to enable sending.'
+    : revisionLength > 300 ? 'Use at most 300 characters including suggestions.'
+    : undefined
   const deliveryNote = posted ? 'Publication is recorded and tracking is active.'
     : held ? 'Clear the hold before delivery.'
     : over ? 'Request shorter copy before delivery.'
@@ -323,23 +340,25 @@ function ChannelReview({ campaign, item, review, pending, error, delivery }: {
     </ul>}
     {!posted && <>
       <div className="inline" role="group" aria-label="Review actions">
-        <Button disabled={pending || approved || held || over}
+        <Button disabled={Boolean(approveHelp)} aria-describedby={approveHelp ? approveStatusId : undefined}
           onClick={() => review({ action: 'approve', body: { draft_version: item.draft_version } },
             () => setPanel(undefined))}>Approve</Button>
-        {held ? <Button variant="outline" disabled={pending}
+        {held ? <Button variant="outline" disabled={pending} aria-describedby={pending ? savingStatusId : undefined}
           onClick={() => review({ action: 'clear-hold' })}>Clear hold</Button>
-          : <Button variant="outline" disabled={pending} aria-expanded={panel === 'hold'}
+          : <Button variant="outline" disabled={pending} aria-describedby={pending ? savingStatusId : undefined} aria-expanded={panel === 'hold'}
             onClick={() => setPanel(panel === 'hold' ? undefined : 'hold')}>Hold</Button>}
-        <Button variant="outline" disabled={pending} aria-expanded={panel === 'revision'}
+        <Button variant="outline" disabled={pending} aria-describedby={pending ? savingStatusId : undefined} aria-expanded={panel === 'revision'}
           onClick={() => setPanel(panel === 'revision' ? undefined : 'revision')}>Ask for revision</Button>
       </div>
+      {approveHelp && <p id={approveStatusId} role="status" className="muted">{approveHelp}</p>}
+      {pending && <p id={savingStatusId} role="status" className="muted">Saving…</p>}
       {panel === 'hold' && !held && <div className="inline campaign-review-panel" role="group" aria-label="Hold reason">
-        {holdReasons.map(reason => <Button variant="outline" key={reason} disabled={pending}
+        {holdReasons.map(reason => <Button variant="outline" key={reason} disabled={pending} aria-describedby={pending ? savingStatusId : undefined}
           onClick={() => review({ action: 'hold', body: { reason } }, () => setPanel(undefined))}>{reason}</Button>)}
       </div>}
       {panel === 'revision' && <form className="campaign-review-panel" onSubmit={event => {
         event.preventDefault()
-        if (pending || !revisionLength || revisionLength > 300) return
+        if (revisionHelp) return
         review({ action: 'request-revision', body: { chips, note } }, () => {
           setPanel(undefined)
           setChips([])
@@ -348,14 +367,16 @@ function ChannelReview({ campaign, item, review, pending, error, delivery }: {
       }}>
         <div className="inline" role="group" aria-label="Revision suggestions">
           {revisionChips.map(chip => <Button type="button" key={chip} variant="outline" disabled={pending}
+            aria-describedby={pending ? savingStatusId : undefined}
             aria-pressed={chips.includes(chip)} onClick={() => setChips(current =>
               current.includes(chip) ? current.filter(value => value !== chip) : [...current, chip])}>{chip}</Button>)}
         </div>
         <label className="field">Note to the agent
           <input value={note} onChange={event => setNote(event.target.value)} disabled={pending}/>
         </label>
-        {revisionLength > 300 && <p role="status" className="muted">Use at most 300 characters including suggestions.</p>}
-        <Button type="submit" disabled={pending || !revisionLength || revisionLength > 300}>Send to agent</Button>
+        <Button type="submit" disabled={Boolean(revisionHelp)}
+          aria-describedby={revisionHelp ? revisionStatusId : undefined}>Send to agent</Button>
+        {revisionHelp && <p id={revisionStatusId} role="status" className="muted">{revisionHelp}</p>}
       </form>}
       {item.revision_note && <p className="campaign-revision-note"><strong>Revision requested:</strong> {item.revision_note}</p>}
     </>}
