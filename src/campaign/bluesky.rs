@@ -502,13 +502,9 @@ impl Bluesky {
     }
 
     async fn verify_external_reply(&self, reply: &BlueskyReply) -> Result<(), String> {
-        let uris = if reply.parent.uri == reply.root.uri {
-            reply.parent.uri.clone()
-        } else {
-            format!("{},{}", reply.parent.uri, reply.root.uri)
-        };
+        let params = external_reply_params(reply);
         let (_, posts): (_, PublicPosts) = self
-            .read(self.query(PUBLIC_API, "app.bsky.feed.getPosts", &[("uris", &uris)]))
+            .read(self.query(PUBLIC_API, "app.bsky.feed.getPosts", &params))
             .await
             .map_err(|error| self.diagnostic(&error, "thread lookup"))?;
         let find = |reference: &crate::campaign::StrongRef| {
@@ -782,11 +778,11 @@ impl Bluesky {
             return Err("Bluesky reply references must be valid AT post URIs and CIDs".into());
         }
         intent.reply = Some(reply.clone());
-        self.verify_external_reply(&reply).await?;
         let lookup = self.lookup(&intent, None).await;
         if !matches!(lookup, Lookup::Missing) {
             return staged_readback(&intent, lookup, None);
         }
+        self.verify_external_reply(&reply).await?;
         let token = Zeroizing::new(self.session(&intent).await?);
         let embed = match self.card(text).await {
             Some(card) => self.upload_card(&intent, &token, card).await,
@@ -807,6 +803,14 @@ impl Bluesky {
         let lookup = self.lookup(&intent, Some(&receipt.cid)).await;
         staged_readback(&intent, lookup, Some(&receipt))
     }
+}
+
+fn external_reply_params(reply: &BlueskyReply) -> Vec<(&'static str, &str)> {
+    let mut params = vec![("uris", reply.parent.uri.as_str())];
+    if reply.root.uri != reply.parent.uri {
+        params.push(("uris", reply.root.uri.as_str()));
+    }
+    params
 }
 
 fn staged_readback(
@@ -1039,6 +1043,33 @@ fn valid_embed(embed: &Value, images: &[ImageIdentity]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_reply_query_repeats_uris_for_distinct_root_and_parent() {
+        let reply = BlueskyReply {
+            root: crate::campaign::StrongRef {
+                uri: "at://did:plc:root/app.bsky.feed.post/root".into(),
+                cid: "root-cid".into(),
+            },
+            parent: crate::campaign::StrongRef {
+                uri: "at://did:plc:parent/app.bsky.feed.post/parent".into(),
+                cid: "parent-cid".into(),
+            },
+        };
+        let request = Client::new()
+            .get(format!("{PUBLIC_API}/xrpc/app.bsky.feed.getPosts"))
+            .query(&external_reply_params(&reply))
+            .build()
+            .unwrap();
+        let query: Vec<_> = request.url().query_pairs().collect();
+        assert_eq!(
+            query,
+            vec![
+                ("uris".into(), reply.parent.uri.clone().into()),
+                ("uris".into(), reply.root.uri.clone().into()),
+            ]
+        );
+    }
 
     #[test]
     fn staged_readback_requires_public_appview_and_preserves_reconciliation_evidence() {

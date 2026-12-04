@@ -1687,7 +1687,8 @@ mod tests {
             "--text",
             "-reply text",
         ];
-        let parsed = ExternalReplyFlags::parse(&valid.map(OsString::from)).unwrap();
+        let valid = valid.map(OsString::from);
+        let parsed = ExternalReplyFlags::parse(&valid).unwrap();
         assert_eq!(parsed.text, "-reply text");
         assert!(parsed.root_uri.is_none() && parsed.root_cid.is_none());
         for invalid in [
