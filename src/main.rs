@@ -367,7 +367,11 @@ impl Cli<'_> {
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let data = PathBuf::from(std::env::var("KIRZNER_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    let data = default_data_dir(
+        std::env::var_os("KIRZNER_DATA_DIR"),
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+    );
     if let [group, rest @ ..] = args.as_slice()
         && group == "campaign-track"
     {
@@ -754,6 +758,7 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
         crypto::Keys,
         providers::LiveVerifier,
     };
+    eprintln!("Kirzner data directory: {}", data.display());
     match args {
         [verb, args @ ..] if verb == "import-browser-session" => {
             let flags = flags_optional(args, &["--provider", "--account"], &["--file"])?;
@@ -860,6 +865,54 @@ async fn credentials_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn s
         _ => return Err(usage().into()),
     }
     Ok(())
+}
+
+fn default_data_dir(
+    configured: Option<OsString>,
+    xdg_data_home: Option<OsString>,
+    home: Option<OsString>,
+) -> PathBuf {
+    if let Some(configured) = configured {
+        return PathBuf::from(configured);
+    }
+    if let Some(xdg_data_home) = xdg_data_home.filter(|path| !path.is_empty()) {
+        return PathBuf::from(xdg_data_home).join("kirzner");
+    }
+    if let Some(home) = home.filter(|path| !path.is_empty()) {
+        return PathBuf::from(home).join(".local/share/kirzner");
+    }
+    PathBuf::from("data")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_data_dir;
+    use std::{ffi::OsString, path::PathBuf};
+
+    #[test]
+    fn data_directory_precedence_and_fallback() {
+        assert_eq!(
+            default_data_dir(
+                Some(OsString::from("override")),
+                Some("/xdg".into()),
+                Some("/home/test".into())
+            ),
+            PathBuf::from("override")
+        );
+        assert_eq!(
+            default_data_dir(None, Some("/xdg".into()), Some("/home/test".into())),
+            PathBuf::from("/xdg/kirzner")
+        );
+        assert_eq!(
+            default_data_dir(None, None, Some("/home/test".into())),
+            PathBuf::from("/home/test/.local/share/kirzner")
+        );
+        assert_eq!(
+            default_data_dir(None, Some(OsString::new()), Some("/home/test".into())),
+            PathBuf::from("/home/test/.local/share/kirzner")
+        );
+        assert_eq!(default_data_dir(None, None, None), PathBuf::from("data"));
+    }
 }
 
 #[cfg(unix)]

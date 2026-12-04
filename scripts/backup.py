@@ -6,6 +6,7 @@ Stop Kirzner first. Never overwrite a live database.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -19,10 +20,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["backup", "restore"])
     parser.add_argument("archive", type=Path)
-    parser.add_argument("--data-dir", type=Path, default=Path("data"))
+    parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--sqlite-db", type=Path)
     args = parser.parse_args()
-    database = args.sqlite_db or args.data_dir / "kirzner.sqlite3"
+    data_dir = args.data_dir
+    if data_dir is None:
+        configured = os.environ.get("KIRZNER_DATA_DIR")
+        xdg_data_home = os.environ.get("XDG_DATA_HOME")
+        home = os.environ.get("HOME")
+        if configured is not None:
+            data_dir = Path(configured)
+        elif xdg_data_home:
+            data_dir = Path(xdg_data_home) / "kirzner"
+        elif home:
+            data_dir = Path(home) / ".local/share/kirzner"
+        else:
+            data_dir = Path("data")
+    database = args.sqlite_db or data_dir / "kirzner.sqlite3"
     archive = args.archive
     if args.action == "backup":
         archive.mkdir(parents=True, exist_ok=False)
@@ -30,7 +44,7 @@ def main():
             with sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True) as source:
                 with sqlite3.connect(archive / "business.sqlite3") as destination:
                     source.backup(destination)
-            files = args.data_dir / "files"
+            files = data_dir / "files"
             if files.is_dir():
                 shutil.copytree(files, archive / "files")
             checksums = {str(p.relative_to(archive)): sha256(p) for p in sorted(archive.rglob("*")) if p.is_file()}
@@ -47,14 +61,14 @@ def main():
             path = (archive / name).resolve()
             if not path.is_relative_to(archive.resolve()) or sha256(path) != digest:
                 parser.error("Backup checksum/path validation failed")
-        if (args.data_dir / "files").exists() or database.exists():
+        if (data_dir / "files").exists() or database.exists():
             parser.error("Restore requires a fresh data directory and absent SQLite database")
-        args.data_dir.mkdir(parents=True, exist_ok=True)
+        data_dir.mkdir(parents=True, exist_ok=True)
         database.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(archive / "business.sqlite3", database)
         if (archive / "files").is_dir():
-            shutil.copytree(archive / "files", args.data_dir / "files")
-        print(f"Restored business database and referenced files into {args.data_dir}.")
+            shutil.copytree(archive / "files", data_dir / "files")
+        print(f"Restored business database and referenced files into {data_dir}.")
 
 
 if __name__ == "__main__":

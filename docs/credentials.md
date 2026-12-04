@@ -576,6 +576,22 @@ checks the same post before writing.
 | Individual credential compromise | Replace or revoke its wrap and revoke the old credential upstream | In-flight calls, backups and SQLite/WAL copies may retain old data after local revoke. |
 | Root/OS compromise or live-process memory dump | Outside scope | An attacker with live server control can read keys or invoke authorized use. |
 
+## Issue an owner token
+
+Run this command on the host running the Kirzner service. The token is stored
+with that service's credential database, so use the same data directory as the
+service:
+
+```sh
+kirzner credentials issue-token --scope owner --actor owner
+```
+
+By default, Kirzner uses `$XDG_DATA_HOME/kirzner` when `XDG_DATA_HOME` is set,
+or `~/.local/share/kirzner` when `HOME` is set. `KIRZNER_DATA_DIR` overrides
+the directory. If neither home variable is set, it falls back to `data`. The
+command writes the resolved directory to stderr and the token to stdout, so
+capture stdout when passing the token to the owner unlock form.
+
 ## 7. Kirzner migration plan
 
 This inventory reflects the current `origin/main` implementation.
@@ -585,7 +601,7 @@ This inventory reflects the current `origin/main` implementation.
 | `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD` | `src/campaign/bluesky.rs` reads the pair. Import it into the encrypted Bluesky `app_password` payload. XRPC access JWTs are obtained on demand and held in memory. |
 | `GITHUB_TOKEN` | `src/campaign/github.rs` reads the token. Import it into an encrypted GitHub `api_token` payload when configured. Public release lookup is unauthenticated. |
 | `HTTPS_PROXY`, `https_proxy` | `src/campaign/bluesky.rs` configures transport for Bluesky requests and link cards, uppercase first. Keep a credential-free proxy URL as config. If URL userinfo is configured, require an approved encrypted proxy credential path before cutting over that installation. |
-| `KIRZNER_DATA_DIR`, `KIRZNER_PORT`, `KIRZNER_ALLOWED_ORIGINS`, `KIRZNER_FRONTEND_DIR` | `src/main.rs` reads these operational settings. |
+| `KIRZNER_DATA_DIR`, `XDG_DATA_HOME`, `HOME`, `KIRZNER_PORT`, `KIRZNER_ALLOWED_ORIGINS`, `KIRZNER_FRONTEND_DIR` | `src/main.rs` reads these operational settings. |
 
 `kirzner credentials import-env` is implemented and tested for migrating
 environment-backed Bluesky and GitHub credentials into the encrypted store.
