@@ -515,20 +515,23 @@ mod tests {
             hash,
             bluesky_reply_approval_hash(&credential, &changed, "hello").unwrap()
         );
+        let other_cid = "bafkreibaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let mut changed = reply.clone();
-        changed.parent.cid.pop();
-        changed.parent.cid.push('b');
+        changed.parent.cid = other_cid.into();
         assert_ne!(
             hash,
             bluesky_reply_approval_hash(&credential, &changed, "hello").unwrap()
         );
         let mut changed = reply.clone();
-        changed.root.cid.pop();
-        changed.root.cid.push('b');
+        changed.root.cid = other_cid.into();
         assert_ne!(
             hash,
             bluesky_reply_approval_hash(&credential, &changed, "hello").unwrap()
         );
+        let mut bad_padding = reply.clone();
+        bad_padding.parent.cid.pop();
+        bad_padding.parent.cid.push('b');
+        assert!(bluesky_reply_approval_hash(&credential, &bad_padding, "hello").is_err());
         let mut changed_credential = credential.clone();
         changed_credential.id.push_str("-other");
         assert_ne!(
