@@ -28,7 +28,7 @@ def main():
         configured = os.environ.get("KIRZNER_DATA_DIR")
         xdg_data_home = os.environ.get("XDG_DATA_HOME")
         home = os.environ.get("HOME")
-        if configured is not None:
+        if configured and configured.strip():
             data_dir = Path(configured)
         elif xdg_data_home:
             data_dir = Path(xdg_data_home) / "kirzner"

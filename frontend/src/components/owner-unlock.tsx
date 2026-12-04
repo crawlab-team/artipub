@@ -17,7 +17,7 @@ export function OwnerUnlock() {
   return <section className="card owner-locked" aria-labelledby="unlock-heading">
     <Status tone="warning">Owner session locked</Status>
     <h2 id="unlock-heading">Unlock credentials and monitoring</h2>
-    <p>On the Kirzner service host, issue an owner token with <code>kirzner credentials issue-token --scope owner --actor owner</code>. Use the same data directory as the service: by default <code>~/.local/share/kirzner</code> (or <code>$XDG_DATA_HOME/kirzner</code>); set <code>KIRZNER_DATA_DIR</code> to override it. The command prints the resolved directory to stderr and the token to stdout. Unlock lasts until you lock the session or reload this tab.</p>
+    <p>On the Kirzner service host, issue an owner token with <code>kirzner credentials issue-token --scope owner --actor owner</code>. Use the same data directory as the service: <code>$XDG_DATA_HOME/kirzner</code> if set, otherwise <code>~/.local/share/kirzner</code>; set <code>KIRZNER_DATA_DIR</code> to override it. The command prints the resolved directory to stderr and the token to stdout. Unlock lasts until you lock the session or reload this tab.</p>
     <form className="credential-form" method="post" autoComplete="off" onSubmit={submit}>
       <label className="field">Owner token<input id="owner-token" type="password" name="owner-token" autoComplete="new-password" required/></label>
       <div className="inline">

@@ -872,7 +872,7 @@ fn default_data_dir(
     xdg_data_home: Option<OsString>,
     home: Option<OsString>,
 ) -> PathBuf {
-    if let Some(configured) = configured {
+    if let Some(configured) = configured.filter(|path| !path.is_empty()) {
         return PathBuf::from(configured);
     }
     if let Some(xdg_data_home) = xdg_data_home.filter(|path| !path.is_empty()) {
@@ -882,37 +882,6 @@ fn default_data_dir(
         return PathBuf::from(home).join(".local/share/kirzner");
     }
     PathBuf::from("data")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::default_data_dir;
-    use std::{ffi::OsString, path::PathBuf};
-
-    #[test]
-    fn data_directory_precedence_and_fallback() {
-        assert_eq!(
-            default_data_dir(
-                Some(OsString::from("override")),
-                Some("/xdg".into()),
-                Some("/home/test".into())
-            ),
-            PathBuf::from("override")
-        );
-        assert_eq!(
-            default_data_dir(None, Some("/xdg".into()), Some("/home/test".into())),
-            PathBuf::from("/xdg/kirzner")
-        );
-        assert_eq!(
-            default_data_dir(None, None, Some("/home/test".into())),
-            PathBuf::from("/home/test/.local/share/kirzner")
-        );
-        assert_eq!(
-            default_data_dir(None, Some(OsString::new()), Some("/home/test".into())),
-            PathBuf::from("/home/test/.local/share/kirzner")
-        );
-        assert_eq!(default_data_dir(None, None, None), PathBuf::from("data"));
-    }
 }
 
 #[cfg(unix)]
@@ -1599,6 +1568,39 @@ fn print_publish_status(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_directory_precedence_and_fallback() {
+        assert_eq!(
+            default_data_dir(
+                Some(OsString::from("override")),
+                Some("/xdg".into()),
+                Some("/home/test".into())
+            ),
+            PathBuf::from("override")
+        );
+        assert_eq!(
+            default_data_dir(None, Some("/xdg".into()), Some("/home/test".into())),
+            PathBuf::from("/xdg/kirzner")
+        );
+        assert_eq!(
+            default_data_dir(None, None, Some("/home/test".into())),
+            PathBuf::from("/home/test/.local/share/kirzner")
+        );
+        assert_eq!(
+            default_data_dir(None, Some(OsString::new()), Some("/home/test".into())),
+            PathBuf::from("/home/test/.local/share/kirzner")
+        );
+        assert_eq!(
+            default_data_dir(
+                Some(OsString::new()),
+                Some("/xdg".into()),
+                Some("/home/test".into())
+            ),
+            PathBuf::from("/xdg/kirzner")
+        );
+        assert_eq!(default_data_dir(None, None, None), PathBuf::from("data"));
+    }
 
     #[test]
     fn frontend_dir_uses_staged_override_and_preserves_default() {
