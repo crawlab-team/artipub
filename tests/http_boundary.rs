@@ -188,7 +188,7 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
     for host in [
         "127.0.0.1:4317",
         "kirzner.tailnet.example:4317",
-        "OTHER.TAILNET.EXAMPLE:4317",
+        "KIRZNER.TAILNET.EXAMPLE:4317",
     ] {
         for method in ["GET", "POST"] {
             let mut request = Request::builder()
@@ -245,7 +245,10 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
             "kirzner.tailnet.example:80",
             "https://kirzner.tailnet.example:4317",
         ),
-        ("other.example:4317", "https://kirzner.tailnet.example:4317"),
+        (
+            "other.tailnet.example:4317",
+            "https://kirzner.tailnet.example:4317",
+        ),
     ] {
         let response = app
             .clone()
