@@ -1129,7 +1129,7 @@ async function verifyOwnerJourney(browser) {
       })
 
       // Fail writes synthetically to verify write-only request shapes without calling a live provider.
-      async function verifyClearedWrite(path, section, fields, body, submitName) {
+      async function verifyClearedWrite(path, section, fields, body, submitName, errorCode) {
         let requestBody
         let release
         const released = new Promise(resolve => { release = resolve })
@@ -1138,19 +1138,22 @@ async function verifyOwnerJourney(browser) {
           if (route.request().method() !== 'POST') return route.continue()
           requestBody = route.request().postDataJSON()
           await released
-          await route.fulfill({ status: 422, json: { error: 'Synthetic provider error echoing synthetic-password-value' } })
+          await route.fulfill({ status: 422, json: { code: errorCode, error: 'Synthetic provider error echoing synthetic-password-value' } })
         })
         try {
           for (const [label, value] of Object.entries(fields)) {
             const input = section.getByLabel(label, { exact: true })
-            assert.equal(await input.getAttribute('type'), 'password')
+            assert.equal(await input.getAttribute('type'), label === 'AppID' ? 'text' : 'password')
             await input.fill(value)
           }
           assert.equal(await section.getByLabel(/account label/i).count(), 0)
           await section.getByRole('button', { name: submitName, exact: true }).click()
           for (const label of Object.keys(fields)) assert.equal(await section.getByLabel(label, { exact: true }).inputValue(), '')
           release()
-          await section.getByRole('alert').filter({ hasText: /^The provider could not verify the credential or its target\.$/ }).waitFor()
+          const message = errorCode === 'wechat_ip_not_allowed'
+            ? /^WeChat rejected the source IP \(40164\)\. Check the Official Account IP allowlist \(IP白名单\)\.$/
+            : /^The provider could not verify the credential or its target\.$/
+          await section.getByRole('alert').filter({ hasText: message }).waitFor()
           assert.deepEqual(requestBody, body)
           assert.equal((await main.textContent()).includes('synthetic-password-value'), false)
         } finally {
@@ -1177,6 +1180,20 @@ async function verifyOwnerJourney(browser) {
       const manualRequest = await page.evaluate(() => window.__kirznerFetchCredentials.find(request => request.path === '/api/credentials' && request.method === 'POST'))
       assert.equal(manualRequest?.credentials, 'omit', 'Manual credential writes omit cookies')
       assert.equal(await connection.getByLabel('Team ID (optional)', { exact: true }).getAttribute('type'), 'password')
+      await picker.selectOption({ label: 'WeChat Official Account' })
+      await connection.getByText('Enter both AppID and AppSecret to continue.', { exact: true }).waitFor()
+      assert.equal(await connection.getByRole('button', { name: 'Connect credential' }).isDisabled(), true)
+      assert.equal(await connection.getByLabel('AppSecret', { exact: true }).getAttribute('autocomplete'), 'off')
+      await connection.getByText(/validates AppID and AppSecret with WeChat’s stable_token/).waitFor()
+      await assertLayout(page, 1280, 'light', { forms: 1, inputs: 2 })
+      await page.setViewportSize({ width: 390, height: 844 })
+      await assertLayout(page, 390, 'light', { forms: 1, inputs: 2 })
+      await verifyClearedWrite('/api/credentials', connection,
+        { AppID: 'wx_synthetic', AppSecret: 'synthetic-password-value' },
+        { provider: 'wechat_oa', kind: 'api_token', payload: { app_id: 'wx_synthetic', app_secret: 'synthetic-password-value' } },
+        'Connect credential', 'wechat_ip_not_allowed')
+      await assertLayout(page, 390, 'light', { forms: 1, inputs: 2 })
+      await page.setViewportSize({ width: 1280, height: 900 })
       await manual.click()
 
       const connectX = main.getByRole('region', { name: 'X account', exact: true })

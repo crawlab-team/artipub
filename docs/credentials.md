@@ -201,6 +201,7 @@ trimming or normalization. The examples are synthetic.
 | `app_password` | `{"identifier":"example","password":"example"}` with a normalized handle as `identifier` for Bluesky. |
 | `api_token` | `{"token":"example"}` is the base form and the GitHub form. |
 | Vercel `api_token` | `{"project_id":"example","team_id":"example","token":"example"}` with `team_id` required for team projects and omitted for personal projects. |
+| WeChat Official Account `api_token` | `app_id` and `app_secret`. Kirzner trims the AppID and preserves the AppSecret as entered. |
 | `session_cookie` | `{"cookies":[{"name":"example","value":"example"}]}` contains only permitted cookies for the adapter's fixed HTTPS origin, with unique names. |
 
 A provider adapter owns target binding and scope checks. It must not send a
@@ -387,12 +388,33 @@ for app passwords and API tokens such as Bluesky and Vercel. Clear sensitive
 input when submission starts, including on errors. Never persist it in
 browser storage or offer a reveal action. Expose one-click Rotate and Test
 actions and a Revoke action with confirmation. The Credentials page supports
-Bluesky (`app_password`), GitHub (`api_token`) and Vercel (`api_token`).
+Bluesky (`app_password`), GitHub, Vercel, and WeChat Official Account (`api_token`).
 Chinese-platform publishing adapters retain their visible-browser boundary
 until browser capture is approved separately for each adapter.
 
 - PKCE S256 is required wherever the provider's confidential OAuth flow supports it (such as X OAuth 2.0).
 - For providers whose standard confidential flow does not support PKCE (such as LinkedIn `/oauth/v2/authorization`), require confidential server-side `client_secret` exchange + 32-byte single-use `state` (10-minute TTL) + same-session `HttpOnly` cookie binding (`SameSite=Lax`, `Secure` on HTTPS).
+
+### WeChat Official Account API access
+
+Unlock `/credentials` with an owner token. Open **Manual token fallback**,
+choose **WeChat Official Account**, and enter the AppID and AppSecret from the
+Official Account settings. Kirzner saves each connection as an encrypted
+`api_token` credential with a label derived from the AppID. An imported WeChat
+`browser_session` is a separate credential for supervised browser pre-fill.
+
+Connect, Rotate, and Test send the AppID and AppSecret to WeChat's
+`POST https://api.weixin.qq.com/cgi-bin/stable_token` with `force_refresh: false`.
+Kirzner discards the returned access token after checking it.
+For error `40164`, check that the server's public egress IP is in the app's
+IP allowlist (IP白名单). With an egress proxy, allowlist the proxy's public
+egress IP. Errors `40013` and `40125` identify AppID and AppSecret issues,
+respectively.
+
+Set `KIRZNER_WECHAT_PROXY_URL` on the Kirzner server to route validation through
+a dedicated forward proxy with a stable public egress IP, for example
+`http://proxy.internal:3129`. If unset or blank, validation connects directly.
+It ignores system proxy variables such as `HTTPS_PROXY`.
 
 ### LinkedIn personal profile
 
@@ -601,6 +623,7 @@ This inventory reflects the current `origin/main` implementation.
 | `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD` | `src/campaign/bluesky.rs` reads the pair. Import it into the encrypted Bluesky `app_password` payload. XRPC access JWTs are obtained on demand and held in memory. |
 | `GITHUB_TOKEN` | `src/campaign/github.rs` reads the token. Import it into an encrypted GitHub `api_token` payload when configured. Public release lookup is unauthenticated. |
 | `HTTPS_PROXY`, `https_proxy` | `src/campaign/bluesky.rs` configures transport for Bluesky requests and link cards, uppercase first. Keep a credential-free proxy URL as config. If URL userinfo is configured, require an approved encrypted proxy credential path before cutting over that installation. |
+| `KIRZNER_WECHAT_PROXY_URL` | Optional forward proxy URL for WeChat Official Account API validation. Use a credential-free URL. |
 | `KIRZNER_DATA_DIR`, `XDG_DATA_HOME`, `HOME`, `KIRZNER_PORT`, `KIRZNER_ALLOWED_ORIGINS`, `KIRZNER_FRONTEND_DIR` | `src/main.rs` reads these operational settings. |
 
 `kirzner credentials import-env` is implemented and tested for migrating

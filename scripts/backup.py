@@ -30,9 +30,9 @@ def main():
         home = os.environ.get("HOME")
         if configured and configured.strip():
             data_dir = Path(configured)
-        elif xdg_data_home:
+        elif xdg_data_home and xdg_data_home.strip():
             data_dir = Path(xdg_data_home) / "kirzner"
-        elif home:
+        elif home and home.strip():
             data_dir = Path(home) / ".local/share/kirzner"
         else:
             data_dir = Path("data")

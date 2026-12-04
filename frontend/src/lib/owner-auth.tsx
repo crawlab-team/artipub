@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 export type Credential = {
   id: string
   provider: string
+  kind: string
   account_label: string
   status: 'valid' | 'expiring' | 'failed' | 'revoked'
   current_version: number | null
@@ -14,13 +15,19 @@ export type Credential = {
 }
 
 export class OwnerApiError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly code?: string) {
     super('Owner request failed')
   }
 }
 
 export function ownerRequestError(error: unknown, fallback: string) {
   if (error instanceof OwnerApiError) {
+    switch (error.code) {
+      case 'wechat_ip_not_allowed': return 'WeChat rejected the source IP (40164). Check the Official Account IP allowlist (IP白名单).'
+      case 'wechat_invalid_app_id': return 'WeChat rejected the AppID (40013). Check the Official Account AppID.'
+      case 'wechat_invalid_app_secret': return 'WeChat rejected the AppSecret (40125). Check the Official Account AppSecret.'
+      case 'wechat_network': return 'Could not reach WeChat. Check the network and KIRZNER_WECHAT_PROXY_URL.'
+    }
     switch (error.status) {
       case 400: return 'Check the credential fields and try again.'
       case 401:
@@ -58,7 +65,12 @@ function ownerSession(token: string, onUnauthorized: () => void) {
         signal: controller.signal,
       })
       if (response.status === 401) onUnauthorized()
-      if (!response.ok) throw new OwnerApiError(response.status)
+      if (!response.ok) {
+        const error: unknown = await response.json().catch(() => null)
+        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+          ? error.code : undefined
+        throw new OwnerApiError(response.status, code)
+      }
       const data: T = await response.json()
       controller.signal.throwIfAborted()
       return data

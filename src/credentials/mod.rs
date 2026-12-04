@@ -43,6 +43,16 @@ pub enum Error {
     ProviderExpired,
     #[error("Provider verification failed temporarily")]
     ProviderUnavailable,
+    #[error(
+        "WeChat rejected the source IP (40164). Check the Official Account IP allowlist (IP白名单)."
+    )]
+    WechatIpNotAllowed,
+    #[error("WeChat rejected the AppID (40013). Check the Official Account AppID.")]
+    WechatInvalidAppId,
+    #[error("WeChat rejected the AppSecret (40125). Check the Official Account AppSecret.")]
+    WechatInvalidAppSecret,
+    #[error("Could not reach WeChat. Check the network and KIRZNER_WECHAT_PROXY_URL.")]
+    WechatNetwork,
     #[error("LinkedIn approval hash does not match the post")]
     ApprovalMismatch,
     #[error("LinkedIn publication outcome is unknown. Check LinkedIn before trying again")]
@@ -79,6 +89,10 @@ impl Error {
             Self::ProviderAuthentication => "provider_authentication",
             Self::ProviderExpired => "provider_expired",
             Self::ProviderUnavailable => "provider_unavailable",
+            Self::WechatIpNotAllowed => "wechat_ip_not_allowed",
+            Self::WechatInvalidAppId => "wechat_invalid_app_id",
+            Self::WechatInvalidAppSecret => "wechat_invalid_app_secret",
+            Self::WechatNetwork => "wechat_network",
             Self::ApprovalMismatch => "approval_mismatch",
             Self::PublishUnknown | Self::XPublishUnknown => "publish_unknown",
             Self::XApprovalMismatch => "approval_mismatch",
@@ -133,6 +147,14 @@ impl Provider {
             self,
             Self::Juejin | Self::Zhihu | Self::Xiaohongshu | Self::WechatOa
         )
+    }
+
+    fn supports_kind(self, kind: &str) -> bool {
+        self.kind() == kind || (self == Self::WechatOa && kind == "api_token")
+    }
+
+    fn supports_manual_entry(self, kind: &str) -> bool {
+        self.supports_kind(kind) && matches!(kind, "app_password" | "api_token")
     }
 
     pub(crate) fn parse(value: &str) -> Result<Self> {
@@ -287,6 +309,10 @@ pub enum Payload {
         user_id: String,
         username: String,
     },
+    WechatApp {
+        app_id: String,
+        app_secret: String,
+    },
     BrowserSession {
         site: String,
         account_id: String,
@@ -311,6 +337,7 @@ impl Drop for Payload {
             } => storage_state_json.zeroize(),
             Self::Bluesky { password, .. } => password.zeroize(),
             Self::GitHub { token } | Self::Vercel { token, .. } => token.zeroize(),
+            Self::WechatApp { app_secret, .. } => app_secret.zeroize(),
             Self::LinkedInApp { client_secret, .. } | Self::XApp { client_secret, .. } => {
                 client_secret.zeroize()
             }
@@ -400,6 +427,13 @@ struct XAppPayload<T> {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct WechatAppPayload<T> {
+    app_id: T,
+    app_secret: T,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct XMemberPayload<T> {
     access_token: T,
     expires_at: T,
@@ -429,11 +463,29 @@ impl Payload {
             Self::Vercel { .. } => Provider::Vercel,
             Self::LinkedInApp { .. } | Self::LinkedInMember { .. } => Provider::LinkedIn,
             Self::XApp { .. } | Self::XMember { .. } => Provider::X,
+            Self::WechatApp { .. } => Provider::WechatOa,
             Self::BrowserSession { site, .. } => browser::session_provider(site)?,
         })
     }
 
     pub fn parse(provider: Provider, bytes: &[u8]) -> Result<Self> {
+        Self::parse_for_kind(provider, provider.kind(), bytes)
+    }
+
+    fn parse_for_kind(provider: Provider, kind: &str, bytes: &[u8]) -> Result<Self> {
+        if !provider.supports_kind(kind) {
+            return Err(Error::Invalid);
+        }
+        if provider == Provider::WechatOa && kind == "api_token" {
+            let input: WechatAppPayload<String> =
+                serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+            let payload = Self::WechatApp {
+                app_id: input.app_id.trim().to_owned(),
+                app_secret: input.app_secret,
+            };
+            payload.validate()?;
+            return Ok(payload);
+        }
         let payload = match provider {
             Provider::Bluesky => {
                 let input: BlueskyPayload<String> =
@@ -503,6 +555,13 @@ impl Payload {
         Ok(payload)
     }
 
+    fn kind(&self) -> Result<&'static str> {
+        match self {
+            Self::WechatApp { .. } => Ok("api_token"),
+            _ => Ok(self.provider()?.kind()),
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         let valid = match self {
             Self::Bluesky {
@@ -563,6 +622,10 @@ impl Payload {
                     && x_expiry(expires_at).is_ok()
                     && crate::x::valid_id(user_id)
                     && crate::x::valid_username(username)
+            }
+            Self::WechatApp { app_id, app_secret } => {
+                let id = app_id.trim();
+                id.len() <= 116 && target_segment(id) && !app_secret.trim().is_empty()
             }
             Self::BrowserSession {
                 site,
@@ -636,6 +699,10 @@ impl Payload {
                 user_id,
                 username,
             }),
+            Self::WechatApp { app_id, app_secret } => serde_json::to_vec(&WechatAppPayload {
+                app_id: app_id.trim(),
+                app_secret,
+            }),
             Self::BrowserSession {
                 site,
                 account_id,
@@ -660,6 +727,7 @@ impl Payload {
                 access_token
             }
             Self::XApp { client_secret, .. } => client_secret,
+            Self::WechatApp { app_secret, .. } => app_secret,
             Self::BrowserSession { .. } => return None,
         })
     }

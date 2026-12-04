@@ -8,7 +8,7 @@ use http_body_util::BodyExt;
 use kirzner::{
     AppState, BusinessStore,
     credentials::{
-        Action, Actor, AuditFilter, Error, Payload, Store, TargetAction,
+        Action, Actor, AuditFilter, Error, Payload, Provider, Store, TargetAction,
         auth::{Capability, Scope},
         crypto::{self, Keys, MasterKey},
         http::{self, OwnerSession},
@@ -70,6 +70,12 @@ impl Verifier for SyntheticVerifier {
                     project_name: "kirzner-staging".into(),
                     project_id: project_id.clone(),
                 },
+                Payload::WechatApp { app_secret, .. }
+                    if app_secret == "synthetic-invalid-secret" =>
+                {
+                    return Err(Error::WechatInvalidAppSecret);
+                }
+                Payload::WechatApp { .. } => VerifiedIdentity::WechatApp,
                 Payload::LinkedInApp { .. }
                 | Payload::LinkedInMember { .. }
                 | Payload::XApp { .. }
@@ -663,6 +669,98 @@ async fn credential_routes_enforce_scope_and_sanitize_all_responses() {
     assert_eq!(
         call(&production, "GET", base, None, None).await.0,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn wechat_api_credentials_create_rotate_and_verify_separately_from_browser_sessions() {
+    let (db, store) = fixture().await;
+    let database = db.credential_database();
+    let token = database
+        .issue_token(Scope::Owner, "owner", &[])
+        .await
+        .unwrap();
+    let auth = Some(token.as_str());
+    let app = http::router(database, store.clone(), Arc::new(SyntheticVerifier));
+    let base = "/api/credentials";
+    let actor = Actor::owner("owner").unwrap();
+    let browser = store
+        .import_browser_session(
+            &actor,
+            Provider::WechatOa,
+            "wx_first",
+            br#"{"cookies":[{"name":"synthetic","value":"synthetic-cookie","domain":".mp.weixin.qq.com","path":"/","expires":-1,"httpOnly":true,"secure":true,"sameSite":"Lax"}],"origins":[]}"#,
+        )
+        .await
+        .unwrap();
+
+    let first_secret = "synthetic-first-wechat-secret";
+    let (status, response) = call(
+        &app,
+        "POST",
+        base,
+        auth,
+        Some(json!({
+            "provider": "wechat_oa",
+            "kind": "api_token",
+            "payload": {"app_id": "  wx_first  ", "app_secret": first_secret},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(!response.contains(first_secret));
+    let row: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(row["kind"], "api_token");
+    assert_eq!(row["account_label"], "WeChat OA (wx_first)");
+    let id = row["id"].as_str().unwrap();
+    assert_ne!(id, browser.id);
+    let rotate = format!("{base}/{id}/rotate");
+    let verify = format!("{base}/{id}/verify");
+    let replacement = "synthetic-replacement-wechat-secret";
+    let replace = |secret| {
+        json!({
+            "expected_version": 1, "payload": {"app_id": "wx_second", "app_secret": secret}
+        })
+    };
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &format!("{base}/{}/rotate", browser.id),
+            auth,
+            Some(replace(replacement))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, response) = call(
+        &app,
+        "POST",
+        &rotate,
+        auth,
+        Some(replace("synthetic-invalid-secret")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        serde_json::from_str::<Value>(&response).unwrap()["code"],
+        "wechat_invalid_app_secret"
+    );
+    assert_eq!(store.get(id).await.unwrap().current_version, Some(1));
+    let (status, response) = call(&app, "POST", &rotate, auth, Some(replace(replacement))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!response.contains(replacement));
+    let (status, response) = call(&app, "POST", &verify, auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!response.contains(replacement));
+    let checked: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(checked["account_label"], "WeChat OA (wx_second)");
+    assert_eq!(checked["current_version"], 2);
+    assert_eq!(checked["status"], "valid");
+    assert_eq!(
+        store.get(&browser.id).await.unwrap().current_version,
+        Some(1)
     );
 }
 

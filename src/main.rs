@@ -872,13 +872,14 @@ fn default_data_dir(
     xdg_data_home: Option<OsString>,
     home: Option<OsString>,
 ) -> PathBuf {
-    if let Some(configured) = configured.filter(|path| !path.is_empty()) {
+    let has_path = |path: &OsString| path.to_str().is_none_or(|path| !path.trim().is_empty());
+    if let Some(configured) = configured.filter(has_path) {
         return PathBuf::from(configured);
     }
-    if let Some(xdg_data_home) = xdg_data_home.filter(|path| !path.is_empty()) {
+    if let Some(xdg_data_home) = xdg_data_home.filter(has_path) {
         return PathBuf::from(xdg_data_home).join("kirzner");
     }
-    if let Some(home) = home.filter(|path| !path.is_empty()) {
+    if let Some(home) = home.filter(has_path) {
         return PathBuf::from(home).join(".local/share/kirzner");
     }
     PathBuf::from("data")
@@ -1600,6 +1601,10 @@ mod tests {
             PathBuf::from("/xdg/kirzner")
         );
         assert_eq!(default_data_dir(None, None, None), PathBuf::from("data"));
+        assert_eq!(
+            default_data_dir(Some("  ".into()), Some("\t".into()), Some(" ".into())),
+            PathBuf::from("data")
+        );
     }
 
     #[test]
