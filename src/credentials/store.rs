@@ -177,11 +177,8 @@ impl Envelope {
     fn open_with_dek(&self, dek: &[u8]) -> Result<Payload> {
         let payload_aad = self.aad(&self.payload_kek_id, "payload")?;
         let provider = Provider::parse(&self.provider).map_err(|_| Error::Envelope)?;
-        if provider.kind() != self.kind {
-            return Err(Error::Envelope);
-        }
         let bytes = crypto::open_payload(dek, &self.payload_nonce, &payload_aad, &self.ciphertext)?;
-        Payload::parse(provider, &bytes).map_err(|_| Error::Envelope)
+        Payload::parse_for_kind(provider, &self.kind, &bytes).map_err(|_| Error::Envelope)
     }
 }
 
@@ -317,7 +314,7 @@ impl Store {
         verified: &Verification,
     ) -> Result<Credential> {
         let provider = payload.provider()?;
-        if matches!(provider, Provider::LinkedIn | Provider::X) || provider.is_browser_session() {
+        if !provider.supports_manual_entry(payload.kind()?) {
             return Err(Error::Invalid);
         }
         payload.validate()?;
@@ -341,7 +338,7 @@ impl Store {
         verified: &Verification,
     ) -> Result<Credential> {
         let provider = payload.provider()?;
-        if matches!(provider, Provider::LinkedIn | Provider::X) || provider.is_browser_session() {
+        if !provider.supports_manual_entry(payload.kind()?) {
             return Err(Error::Invalid);
         }
         payload.validate()?;
@@ -965,7 +962,12 @@ pub(super) struct Admission {
 
 fn check_error(error: Error) -> Error {
     match error {
-        Error::ProviderAuthentication | Error::ProviderExpired => error,
+        Error::ProviderAuthentication
+        | Error::ProviderExpired
+        | Error::WechatIpNotAllowed
+        | Error::WechatInvalidAppId
+        | Error::WechatInvalidAppSecret
+        | Error::WechatNetwork => error,
         Error::Target => Error::ProviderAuthentication,
         _ => Error::ProviderUnavailable,
     }
@@ -997,7 +999,7 @@ fn check_replace(row: &Credential, version: i32, payload: &Payload) -> Result<()
         return Err(Error::Conflict);
     }
     let provider = payload.provider()?;
-    if row.provider != provider.as_str() || row.kind != provider.kind() {
+    if row.provider != provider.as_str() || row.kind != payload.kind()? {
         return Err(Error::Invalid);
     }
     Ok(())
@@ -1090,7 +1092,7 @@ async fn insert_credential(
     let provider = payload.provider()?;
     sqlx::query("INSERT INTO credentials (id, provider, kind, account_label, status, expires_at,
         last_checked_at, current_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)")
-        .bind(&id).bind(provider.as_str()).bind(provider.kind()).bind(label)
+        .bind(&id).bind(provider.as_str()).bind(payload.kind()?).bind(label)
         .bind(status(verified.expires_at)).bind(verified.expires_at.map(timestamp))
         .bind(&now).bind(&now).bind(&now).execute(&mut *conn).await?;
     insert_version(conn, key, &id, 1, payload, &now).await?;
@@ -1131,25 +1133,12 @@ async fn insert_version(
     now: &str,
 ) -> Result<()> {
     let provider = payload.provider()?;
+    let kind = payload.kind()?;
     let canonical = payload.canonical()?;
     let seal = crypto::seal_envelope(
         key,
-        &aad(
-            id,
-            version,
-            key.id(),
-            "wrap",
-            provider.as_str(),
-            provider.kind(),
-        )?,
-        &aad(
-            id,
-            version,
-            key.id(),
-            "payload",
-            provider.as_str(),
-            provider.kind(),
-        )?,
+        &aad(id, version, key.id(), "wrap", provider.as_str(), kind)?,
+        &aad(id, version, key.id(), "payload", provider.as_str(), kind)?,
         &canonical,
     )?;
     sqlx::query(

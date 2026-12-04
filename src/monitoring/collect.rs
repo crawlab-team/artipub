@@ -212,6 +212,7 @@ impl Collector {
                         | Payload::LinkedInMember { .. }
                         | Payload::XApp { .. }
                         | Payload::XMember { .. }
+                        | Payload::WechatApp { .. }
                         | Payload::BrowserSession { .. } => Err(Error::Target),
                     })
                     .await

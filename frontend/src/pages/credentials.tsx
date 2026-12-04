@@ -10,6 +10,7 @@ const providers = {
   bluesky: { label: 'Bluesky', kind: 'app_password', fields: [['identifier', 'Identifier'], ['password', 'App password']] },
   github: { label: 'GitHub', kind: 'api_token', fields: [['token', 'Token']] },
   vercel: { label: 'Vercel', kind: 'api_token', fields: [['token', 'Token'], ['project_id', 'Project ID'], ['team_id', 'Team ID (optional)']] },
+  wechat_oa: { label: 'WeChat Official Account', kind: 'api_token', fields: [['app_id', 'AppID'], ['app_secret', 'AppSecret']] },
 } as const
 
 type Provider = keyof typeof providers
@@ -32,11 +33,18 @@ function CredentialFields({ provider, busy, submitLabel, onSubmit }: {
   submitLabel: string
   onSubmit: (payload: Record<string, string>) => void
 }) {
+  const [wechatReady, setWechatReady] = useState(false)
+  const isWechat = provider === 'wechat_oa'
+  const disabledReason = isWechat && (busy ? 'Checking the credential with WeChat…' :
+    wechatReady ? '' : 'Enter both AppID and AppSecret to continue.')
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (busy || (isWechat && !wechatReady)) return
     const form = event.currentTarget
     const data = new FormData(form)
     form.reset()
+    if (isWechat) setWechatReady(false)
     const payload: Record<string, string> = {}
     for (const [name] of providers[provider].fields) {
       const value = data.get(name)
@@ -45,11 +53,19 @@ function CredentialFields({ provider, busy, submitLabel, onSubmit }: {
     onSubmit(payload)
   }
 
-  return <form className="credential-form" method="post" autoComplete="off" onSubmit={submit}>
+  return <form className="credential-form" method="post" autoComplete="off" onSubmit={submit}
+    onChange={isWechat ? event => {
+      const data = new FormData(event.currentTarget)
+      setWechatReady(['app_id', 'app_secret'].every(name => Boolean(String(data.get(name) ?? '').trim())))
+    } : undefined}>
     {providers[provider].fields.map(([name, label]) => <label key={name} className="field">{label}
-      <input name={name} type="password" autoComplete="new-password" required={name !== 'team_id'} disabled={busy}/>
+      <input name={name} type={name === 'app_id' ? 'text' : 'password'}
+        placeholder={name === 'app_id' ? 'wx…' : undefined}
+        autoComplete={isWechat ? 'off' : 'new-password'} required={name !== 'team_id'} disabled={busy}/>
     </label>)}
-    <Button type="submit" disabled={busy}>{submitLabel}</Button>
+    {isWechat && <p className="muted">Kirzner validates AppID and AppSecret with WeChat’s stable_token endpoint and encrypts both at rest.</p>}
+    <Button type="submit" disabled={busy || Boolean(disabledReason)}>{submitLabel}</Button>
+    {disabledReason && <p className="muted">{disabledReason}</p>}
   </form>
 }
 
@@ -128,14 +144,15 @@ function CredentialActivity({ id, session }: { id: string; session: OwnerSession
 }
 
 function CredentialCard({ credential, session }: { credential: Credential; session: OwnerSession }) {
-  const { id, provider, status, account_label, current_version } = credential
+  const { id, provider, kind, status, account_label, current_version } = credential
   const path = `${credentialsPath}/${encodeURIComponent(id)}`
   const [activity, setActivity] = useState(false)
   const [rotationVersion, setRotationVersion] = useState<number | null>(null)
   const [confirm, setConfirm] = useState(false)
   const { run, busy, feedback } = useCredentialAction(session)
+  const manualProvider = isProvider(provider) && kind === providers[provider].kind ? provider : null
   const providerLabel = provider === 'x' && account_label === 'X OAuth app' ? 'X OAuth app' :
-    isProvider(provider) ? providers[provider].label : provider
+    manualProvider ? providers[manualProvider].label : provider
 
   return <article className="card" aria-label={`${providerLabel} · ${account_label}`}>
     <div className="row"><h3>{providerLabel}</h3><Status tone={statusTone[status]}>{status}</Status></div>
@@ -150,7 +167,7 @@ function CredentialCard({ credential, session }: { credential: Credential; sessi
     <div className="inline">
       {current_version !== null && <>
         <Button type="button" variant="outline" disabled={busy} onClick={() => void run(`${path}/verify`, 'Credential check completed.')}>Test</Button>
-        {isProvider(provider) && <Button type="button" variant="outline" disabled={busy} aria-expanded={rotationVersion !== null}
+        {manualProvider && <Button type="button" variant="outline" disabled={busy} aria-expanded={rotationVersion !== null}
           onClick={() => { setConfirm(false); setRotationVersion(rotationVersion === null ? current_version : null) }}>Rotate</Button>}
         <Button type="button" variant="outline" disabled={busy} aria-expanded={confirm}
           onClick={() => { setRotationVersion(null); setConfirm(!confirm) }}>Revoke</Button>
@@ -158,10 +175,10 @@ function CredentialCard({ credential, session }: { credential: Credential; sessi
       <Button type="button" variant="outline" aria-expanded={activity} onClick={() => setActivity(!activity)}>Activity</Button>
     </div>
     {feedback}
-    {rotationVersion !== null && current_version !== null && isProvider(provider) &&
+    {rotationVersion !== null && current_version !== null && manualProvider &&
       <section className="drawer" aria-label="Rotate credential">
         <h4>Replace {providerLabel} credential</h4>
-        <CredentialFields provider={provider} busy={busy} submitLabel="Save replacement" onSubmit={async payload => {
+        <CredentialFields provider={manualProvider} busy={busy} submitLabel="Save replacement" onSubmit={async payload => {
           if (await run(`${path}/rotate`, 'Credential rotated.', { expected_version: rotationVersion, payload })) setRotationVersion(null)
         }}/>
       </section>}
@@ -184,7 +201,7 @@ function ConnectCredential({ session }: { session: OwnerSession }) {
   const { run, busy, feedback } = useCredentialAction(session)
   return <section className="card" aria-labelledby="connect-heading">
     <h2 id="connect-heading">Connect a provider</h2>
-    <p>Bluesky, GitHub, and Vercel use tokens or app passwords. Connect X with OAuth below.</p>
+    <p>Enter credentials for Bluesky, GitHub, Vercel, or WeChat Official Account. Connect X with OAuth below.</p>
     <details onToggle={event => setManual(event.currentTarget.open)}>
       <summary>Manual token fallback</summary>
       {manual && <div className="drawer">

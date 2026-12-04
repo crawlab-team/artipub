@@ -10,6 +10,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 use zeroize::Zeroizing;
 
+mod wechat;
+
 pub struct Verification {
     pub identity: VerifiedIdentity,
     pub expires_at: Option<OffsetDateTime>,
@@ -27,6 +29,7 @@ pub enum VerifiedIdentity {
         account_id: String,
     },
     XApp,
+    WechatApp,
     XMember {
         user_id: String,
     },
@@ -49,7 +52,7 @@ impl VerifiedIdentity {
             Self::LinkedInMember { sub, .. } => Some(sub),
             Self::XApp => Some("oauth:app"),
             Self::XMember { user_id } => Some(user_id),
-            Self::Vercel { .. } => None,
+            Self::Vercel { .. } | Self::WechatApp => None,
         }
     }
 
@@ -100,6 +103,13 @@ impl VerifiedIdentity {
                 Ok(person_urn.clone())
             }
             (Self::XApp, Payload::XApp { .. }) => Ok("X OAuth app".into()),
+            (Self::WechatApp, Payload::WechatApp { app_id, .. }) => {
+                let label = format!("WeChat OA ({})", app_id.trim());
+                if !safe(&label) || label.chars().count() > MAX {
+                    return Err(Error::Invalid);
+                }
+                Ok(label)
+            }
             (
                 Self::XMember { user_id },
                 Payload::XMember {
@@ -176,6 +186,12 @@ impl Verifier for LiveVerifier {
                     }
                 }
                 Payload::LinkedInApp { .. } => VerifiedIdentity::LinkedInApp,
+                Payload::WechatApp { app_id, app_secret } => {
+                    let identity = VerifiedIdentity::WechatApp;
+                    identity.display_label(payload)?;
+                    wechat::verify(app_id.trim(), app_secret).await?;
+                    identity
+                }
                 Payload::XApp { .. } | Payload::XMember { .. } | Payload::BrowserSession { .. } => {
                     return Err(Error::Target);
                 }
