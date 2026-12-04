@@ -360,7 +360,10 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 .toast button { margin-inline-start: auto; font-weight: 500; }
 
 @media (max-width: 760px) {
-  :root { scroll-padding-bottom: var(--nav-clearance); }
+  :root {
+    --nav-clearance: calc(96px + env(safe-area-inset-bottom, 0px));
+    scroll-padding-bottom: var(--nav-clearance);
+  }
   .mast-inner {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;

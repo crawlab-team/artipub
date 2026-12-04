@@ -8,6 +8,8 @@ import { useWorkspace } from '../store'
 import type { WorkspaceSettings } from '../types'
 
 const channels = ['bluesky', 'x', 'linkedin', 'wechat_oa', 'v2ex', 'juejin', 'zhihu', 'xiaohongshu'] as const
+type Channel = (typeof channels)[number]
+const credentialsUiChannels = new Set<Channel>(['bluesky', 'x', 'wechat_oa'])
 const channelLabels: Record<(typeof channels)[number], string> = {
   bluesky: 'Bluesky', x: 'X', linkedin: 'LinkedIn', wechat_oa: 'WeChat OA',
   v2ex: 'V2EX', juejin: 'Juejin', zhihu: 'Zhihu', xiaohongshu: 'Xiaohongshu',
@@ -46,10 +48,11 @@ export function SettingsPage() {
   const connectedProviders = new Set((credentialQuery.data ?? [])
     .filter(credential => credential.status === 'valid' || credential.status === 'expiring')
     .map(credential => credential.provider))
-  const selectedCredentialChannels = channels.filter((channel): channel is Exclude<(typeof channels)[number], 'v2ex'> =>
-    channel !== 'v2ex' && settings.enabled_channels.includes(channel))
-  const connectedChannels = selectedCredentialChannels.filter(channel => connectedProviders.has(channel))
-  const notConnectedChannels = selectedCredentialChannels.filter(channel => !connectedProviders.has(channel))
+  const selectedChannels = channels.filter(channel => settings.enabled_channels.includes(channel))
+  const connectedChannels = selectedChannels.filter(channel => connectedProviders.has(channel))
+  const notConnectedCredentialChannels = selectedChannels.filter(channel =>
+    credentialsUiChannels.has(channel) && !connectedProviders.has(channel))
+  const handoffChannels = selectedChannels.filter(channel => !credentialsUiChannels.has(channel) && !connectedProviders.has(channel))
   return <>
     <PageHeading title="Workspace settings">Set the brand and publishing context used in your workspace.</PageHeading>
     <form onSubmit={event => void submit(event)}>
@@ -67,14 +70,14 @@ export function SettingsPage() {
                 value === channel ? !selected : settings.enabled_channels.includes(value)))}>{selected && <span aria-hidden="true">✓</span>}{channelLabels[channel]}</Button>
           })}
         </div>
-        {!session ? <p className="muted">Channels are not connected by default — sign in as owner and connect Bluesky, or connect X and WeChat OA later, in <Link to="/credentials">Credentials</Link>.</p> :
+        {!session ? <p className="muted">Bluesky is not connected until configured in <Link to="/credentials">Credentials</Link>; X and WeChat OA can be connected later. The remaining channels use manual or CLI handoffs.</p> :
           credentialQuery.isPending ? <p className="muted" role="status">Checking channel connections…</p> :
           credentialQuery.isError ? <p className="muted">Could not load channel connections. <Link to="/credentials">Check Credentials</Link>.</p> :
-          settings.enabled_channels.length === 0 ? <p className="muted">Not connected yet — connect Bluesky, or connect X and WeChat OA later, in <Link to="/credentials">Credentials</Link>.</p> :
+          settings.enabled_channels.length === 0 ? <p className="muted">Bluesky, X, and WeChat OA can be connected in <Link to="/credentials">Credentials</Link>.</p> :
           <p className="muted">{connectedChannels.length > 0 && <>Connected: {connectedChannels.map(channel => channelLabels[channel]).join(', ')}. </>}
-            {notConnectedChannels.map(channel => <span key={channel}>{channelLabels[channel]} (not connected). </span>)}
-            {notConnectedChannels.length > 0 && <Link to="/credentials">Connect in Credentials</Link>}
-            {settings.enabled_channels.includes('v2ex') && <> V2EX uses manual handoff.</>}
+            {notConnectedCredentialChannels.map(channel => <span key={channel}>{channelLabels[channel]} (not connected). </span>)}
+            {notConnectedCredentialChannels.length > 0 && <Link to="/credentials">Connect in Credentials</Link>}
+            {handoffChannels.length > 0 && <> {handoffChannels.map(channel => channelLabels[channel]).join(', ')}: Manual / CLI handoff.</>}
           </p>}
       </Panel>
       <Panel title="Voice and schedule">

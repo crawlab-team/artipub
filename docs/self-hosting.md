@@ -39,8 +39,9 @@ openssl rand -hex 32
 Put the generated value in that file as `KIRZNER_MASTER_KEY=...` and load it
 through the service's `EnvironmentFile=` directive.
 
-Bluesky, GitHub Releases, and manual handoffs work right away. X and WeChat OA
-are optional and can be connected later in **Credentials**.
+Bluesky publishing and manual handoffs work right away. GitHub Releases are
+available through `kirzner campaign` with a GitHub token. X and WeChat OA are
+optional and can be connected later in **Credentials**.
 
 ## First workspace setup
 
@@ -51,7 +52,7 @@ the CLI:
 ```sh
 kirzner workspace settings show
 kirzner workspace settings set --brand-name "Example Studio" \
-  --site-url https://example.com --enabled-channels bluesky,linkedin
+  --site-url https://example.com --enabled-channels bluesky
 ```
 
 ## Agents
