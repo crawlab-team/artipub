@@ -145,6 +145,10 @@ impl From<Error> for ApiError {
                 StatusCode::BAD_GATEWAY,
                 "Could not reach WeChat. Check the network and KIRZNER_WECHAT_PROXY_URL.",
             ),
+            Error::LinkedInRedirectMismatch => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The stored LinkedIn app redirect_uri does not match the configured KIRZNER_LINKEDIN_REDIRECT_URI or KIRZNER_PUBLIC_BASE_URL callback URI; update the stored LinkedIn app or OAuth configuration",
+            ),
             Error::Key | Error::KeyLimit => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Credential master key is unavailable for this operation",
@@ -542,7 +546,8 @@ fn resolve_oauth_redirect(
     callback_path: &str,
 ) -> ApiResult<String> {
     let value = redirect_override
-        .filter(|value| !value.trim().is_empty())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .or_else(|| {
             public_base
@@ -570,15 +575,11 @@ fn resolve_oauth_redirect(
     Ok(value)
 }
 
-fn validate_linkedin_redirect_uri(stored: &str, configured: &str) -> ApiResult<()> {
+fn validate_linkedin_redirect_uri(stored: &str, configured: &str) -> Result<()> {
     if stored.trim() == configured.trim() {
         return Ok(());
     }
-    Err(ApiError(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "linkedin_redirect_mismatch",
-        "The stored LinkedIn app redirect_uri does not match the configured KIRZNER_LINKEDIN_REDIRECT_URI or KIRZNER_PUBLIC_BASE_URL callback URI; update the stored LinkedIn app or OAuth configuration",
-    ))
+    Err(Error::LinkedInRedirectMismatch)
 }
 
 fn oauth_redirect_invalid(override_name: &str) -> ApiError {
@@ -676,6 +677,7 @@ mod oauth_redirect_tests {
             "https://old.example/callback",
             "https://kirzner.example/callback",
         )
+        .map_err(ApiError::from)
         .unwrap_err();
         assert_eq!(error.1, "linkedin_redirect_mismatch");
         assert!(error.2.contains("KIRZNER_LINKEDIN_REDIRECT_URI"));
