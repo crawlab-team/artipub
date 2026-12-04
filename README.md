@@ -293,11 +293,13 @@ in `automated_channels_count` and `prefill_channels_count`, respectively.
 
 ## Local data
 
-The default database is `data/kirzner.sqlite3`; uploaded files are in
-`data/files`. Migrations run at startup. `KIRZNER_DATA_DIR`, `KIRZNER_PORT`, and
-`KIRZNER_FRONTEND_DIR` customize local paths and port; set
-`KIRZNER_ALLOWED_ORIGINS` to allow exact origins when a tailnet reverse proxy serves the UI. The app binds
-IPv4 loopback and serves one local workspace.
+The default data directory is `$XDG_DATA_HOME/kirzner` when `XDG_DATA_HOME` is
+set, otherwise `~/.local/share/kirzner` when `HOME` is set. If neither is set,
+Kirzner uses `data`. The database is `<data-dir>/kirzner.sqlite3`; uploaded
+files are in `<data-dir>/files`. Migrations run at startup. `KIRZNER_DATA_DIR`,
+`KIRZNER_PORT`, and `KIRZNER_FRONTEND_DIR` customize local paths and port; set
+`KIRZNER_ALLOWED_ORIGINS` to allow exact origins when a tailnet reverse proxy
+serves the UI. The app binds IPv4 loopback and serves one local workspace.
 
 ## Backup
 
@@ -305,14 +307,16 @@ Stop Kirzner first. Back up the SQLite database and referenced files together.
 Restore into a fresh data directory.
 
 ```sh
-python3 scripts/backup.py backup backups/first --data-dir data
+python3 scripts/backup.py backup backups/first
 python3 scripts/backup.py restore backups/first --data-dir restored-data
 KIRZNER_DATA_DIR=restored-data cargo run --locked
 ```
 
 `KIRZNER_DATA_DIR` selects the data directory; Kirzner stores its database at
-`<data-dir>/kirzner.sqlite3` (default `data/kirzner.sqlite3`) and uploads at
-`<data-dir>/files`. External URLs are references and are not copied. See
+`<data-dir>/kirzner.sqlite3` and uploads at `<data-dir>/files`. When
+`KIRZNER_DATA_DIR` is unset, the default is `$XDG_DATA_HOME/kirzner`, then
+`~/.local/share/kirzner`, then `data` if neither home setting is available.
+External URLs are references and are not copied. See
 [architecture](docs/architecture.md) for storage, return, and compatibility
 boundaries.
 
