@@ -9,8 +9,8 @@ mod review_tests;
 
 pub use preflight::PreflightReport;
 pub use publish_bluesky::{
-    BlueskyCampaignPost, BlueskyCampaignPublishError, BlueskyCampaignReceipt,
-    bluesky_campaign_credential,
+    BlueskyCampaignPost, BlueskyCampaignPublishError, BlueskyCampaignReceipt, BlueskyReplyReceipt,
+    bluesky_campaign_credential, bluesky_reply_approval_hash, publish_bluesky_reply,
 };
 pub use publish_x::{
     XCampaignPost, XCampaignPublishError, XCampaignReceipt, x_campaign_credential,

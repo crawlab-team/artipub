@@ -501,6 +501,48 @@ impl Bluesky {
         Ok(())
     }
 
+    async fn verify_external_reply(&self, reply: &BlueskyReply) -> Result<(), String> {
+        let params = external_reply_params(reply);
+        let (_, posts): (_, PublicPosts) = self
+            .read(self.query(PUBLIC_API, "app.bsky.feed.getPosts", &params))
+            .await
+            .map_err(|error| self.diagnostic(&error, "thread lookup"))?;
+        let find = |reference: &crate::campaign::StrongRef| {
+            posts
+                .posts
+                .iter()
+                .find(|post| post.receipt.uri == reference.uri && post.receipt.cid == reference.cid)
+        };
+        let parent = find(&reply.parent)
+            .ok_or("Bluesky AppView could not confirm the external reply parent")?;
+        if find(&reply.root).is_none() {
+            return Err("Bluesky AppView could not confirm the external reply root".into());
+        }
+        let recorded_root = parent
+            .record
+            .get("reply")
+            .and_then(|value| value.get("root"));
+        match recorded_root {
+            Some(root)
+                if root.get("uri").and_then(Value::as_str) == Some(reply.root.uri.as_str())
+                    && root.get("cid").and_then(Value::as_str) == Some(reply.root.cid.as_str()) => {
+            }
+            Some(_) => {
+                return Err(
+                    "Bluesky reply root does not match the parent's recorded thread root".into(),
+                );
+            }
+            None if reply.root == reply.parent => {}
+            None => {
+                return Err(
+                    "Bluesky reply root must equal the parent when the parent is not a reply"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn lookup(
         &self,
         intent: &BlueskyIntent,
@@ -723,6 +765,52 @@ impl Bluesky {
         let lookup = self.lookup(&intent, Some(&receipt.cid)).await;
         staged_readback(&intent, lookup, Some(&receipt))
     }
+
+    pub(crate) async fn publish_staged_reply(
+        &self,
+        account: &str,
+        text: &str,
+        request_key: &str,
+        reply: BlueskyReply,
+    ) -> Result<Evidence, String> {
+        let mut intent = self.resolve(account, text, request_key).await?;
+        if !reply.root.valid_external() || !reply.parent.valid_external() {
+            return Err("Bluesky reply references must be valid AT post URIs and CIDs".into());
+        }
+        intent.reply = Some(reply.clone());
+        let lookup = self.lookup(&intent, None).await;
+        if !matches!(lookup, Lookup::Missing) {
+            return staged_readback(&intent, lookup, None);
+        }
+        self.verify_external_reply(&reply).await?;
+        let token = Zeroizing::new(self.session(&intent).await?);
+        let embed = match self.card(text).await {
+            Some(card) => self.upload_card(&intent, &token, card).await,
+            None => None,
+        };
+        let lookup = self.lookup(&intent, None).await;
+        if !matches!(lookup, Lookup::Missing) {
+            return staged_readback(&intent, lookup, None);
+        }
+        let receipt = self.create(&intent, &token, embed).await.map_err(|error| {
+            let status = if error.rejected {
+                "rejected"
+            } else {
+                "unknown write"
+            };
+            staged_diagnostic(&intent, status, &error.reason, None)
+        })?;
+        let lookup = self.lookup(&intent, Some(&receipt.cid)).await;
+        staged_readback(&intent, lookup, Some(&receipt))
+    }
+}
+
+fn external_reply_params(reply: &BlueskyReply) -> Vec<(&'static str, &str)> {
+    let mut params = vec![("uris", reply.parent.uri.as_str())];
+    if reply.root.uri != reply.parent.uri {
+        params.push(("uris", reply.root.uri.as_str()));
+    }
+    params
 }
 
 fn staged_readback(
@@ -815,7 +903,7 @@ fn valid_receipt(receipt: &Receipt, intent: &BlueskyIntent) -> bool {
     valid_cid(&receipt.cid) && receipt.uri == at_uri(intent)
 }
 
-pub(super) fn valid_cid(cid: &str) -> bool {
+pub(crate) fn valid_cid(cid: &str) -> bool {
     let Some(encoded) = cid.strip_prefix('b').filter(|cid| cid.len() == 58) else {
         return false;
     };
@@ -955,6 +1043,33 @@ fn valid_embed(embed: &Value, images: &[ImageIdentity]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_reply_query_repeats_uris_for_distinct_root_and_parent() {
+        let reply = BlueskyReply {
+            root: crate::campaign::StrongRef {
+                uri: "at://did:plc:root/app.bsky.feed.post/root".into(),
+                cid: "root-cid".into(),
+            },
+            parent: crate::campaign::StrongRef {
+                uri: "at://did:plc:parent/app.bsky.feed.post/parent".into(),
+                cid: "parent-cid".into(),
+            },
+        };
+        let request = Client::new()
+            .get(format!("{PUBLIC_API}/xrpc/app.bsky.feed.getPosts"))
+            .query(&external_reply_params(&reply))
+            .build()
+            .unwrap();
+        let query: Vec<_> = request.url().query_pairs().collect();
+        assert_eq!(
+            query,
+            vec![
+                ("uris".into(), reply.parent.uri.clone().into()),
+                ("uris".into(), reply.root.uri.clone().into()),
+            ]
+        );
+    }
 
     #[test]
     fn staged_readback_requires_public_appview_and_preserves_reconciliation_evidence() {

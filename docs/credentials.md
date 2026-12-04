@@ -548,6 +548,21 @@ For an approved or failed item, you can also send
 `POST /api/campaigns/<id>/posts/<post-id>/channels/bluesky/mark-posted`
 with `{"posted_url":"<url>"}`.
 
+For a reply to a post outside a tracked campaign, first review a hash with:
+
+```sh
+kirzner publish bluesky --reply-to <parent-at-uri> --reply-cid <parent-cid> \
+  [--root-uri <root-at-uri> --root-cid <root-cid>] --text <text> \
+  [--credential <id>]
+```
+
+Then repeat the command with `--approval-hash <sha256>`. When replying to a
+reply, `--root-uri` and `--root-cid` are required. For a top-level post, they
+default to the parent. Use `--credential <id>` to select a stored credential
+when multiple credentials are available. The command verifies the public
+parent and root references and uses a deterministic record key so a retry
+checks the same post before writing.
+
 ## 6. Threat model
 
 | Threat | Mitigation | Residual risk or non-goal |
