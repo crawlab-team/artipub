@@ -5,7 +5,7 @@ use super::{
     timestamp,
 };
 use crate::{
-    linkedin::{LinkedIn, REDIRECT_URI},
+    linkedin::{LinkedIn, REDIRECT_PATH},
     x::{self, X},
 };
 use axum::{
@@ -95,7 +95,7 @@ struct Owner {
     session: Option<OwnerSession>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct ApiError(StatusCode, &'static str, &'static str);
 
 impl IntoResponse for ApiError {
@@ -509,10 +509,108 @@ async fn audit(
 }
 
 const OAUTH_TTL: Duration = Duration::from_secs(600);
+
+fn oauth_redirect_uri(override_name: &str, callback_path: &str) -> ApiResult<String> {
+    let configured = std::env::var(override_name).ok();
+    let base = std::env::var("KIRZNER_PUBLIC_BASE_URL").ok();
+    resolve_oauth_redirect(
+        configured.as_deref(),
+        base.as_deref(),
+        override_name,
+        callback_path,
+    )
+}
+
+fn resolve_oauth_redirect(
+    redirect_override: Option<&str>,
+    public_base: Option<&str>,
+    override_name: &str,
+    callback_path: &str,
+) -> ApiResult<String> {
+    let value = redirect_override
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            public_base
+                .filter(|value| !value.trim().is_empty())
+                .map(|base| format!("{}{}", base.trim().trim_end_matches('/'), callback_path))
+        });
+    let Some(value) = value else {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "oauth_redirect_unconfigured",
+            "Configure KIRZNER_PUBLIC_BASE_URL or the provider redirect URI environment variable before using OAuth",
+        ));
+    };
+    let parsed = Url::parse(&value).map_err(|_| oauth_redirect_invalid(override_name))?;
+    if !matches!(parsed.scheme(), "https" | "http")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != callback_path
+    {
+        return Err(oauth_redirect_invalid(override_name));
+    }
+    Ok(value)
+}
+
+fn oauth_redirect_invalid(override_name: &str) -> ApiError {
+    ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "oauth_redirect_invalid",
+        if override_name == "KIRZNER_X_REDIRECT_URI" {
+            "Set KIRZNER_X_REDIRECT_URI to an absolute callback URL or configure KIRZNER_PUBLIC_BASE_URL"
+        } else {
+            "Set KIRZNER_LINKEDIN_REDIRECT_URI to an absolute callback URL or configure KIRZNER_PUBLIC_BASE_URL"
+        },
+    )
+}
+
+#[cfg(test)]
+mod oauth_redirect_tests {
+    use super::*;
+
+    #[test]
+    fn redirect_override_takes_precedence() {
+        assert_eq!(
+            resolve_oauth_redirect(
+                Some("https://oauth.example/callback"),
+                Some("https://base.example"),
+                "KIRZNER_X_REDIRECT_URI",
+                "/callback",
+            )
+            .unwrap(),
+            "https://oauth.example/callback"
+        );
+    }
+
+    #[test]
+    fn public_base_derives_callback_with_or_without_trailing_slash() {
+        for base in ["https://kirzner.example", "https://kirzner.example/"] {
+            assert_eq!(
+                resolve_oauth_redirect(None, Some(base), "KIRZNER_X_REDIRECT_URI", "/callback")
+                    .unwrap(),
+                "https://kirzner.example/callback"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_or_whitespace_configuration_fails_closed() {
+        for base in [None, Some(" \t ")] {
+            let error = resolve_oauth_redirect(None, base, "KIRZNER_X_REDIRECT_URI", "/callback")
+                .unwrap_err();
+            assert_eq!(error.1, "oauth_redirect_unconfigured");
+            assert!(error.2.contains("KIRZNER_PUBLIC_BASE_URL"));
+        }
+    }
+}
+
 const LINKEDIN_BROWSER: OAuthBrowser = OAuthBrowser {
     cookie: "kirzner_oauth_bind",
     path: "/api/credentials/oauth/linkedin/callback",
-    redirect_uri: REDIRECT_URI,
     invalid_state: ApiError(
         StatusCode::BAD_REQUEST,
         "invalid_linkedin_state",
@@ -522,7 +620,6 @@ const LINKEDIN_BROWSER: OAuthBrowser = OAuthBrowser {
 const X_BROWSER: OAuthBrowser = OAuthBrowser {
     cookie: "kirzner_x_oauth_bind",
     path: "/api/credentials/oauth/x/callback",
-    redirect_uri: x::REDIRECT_URI,
     invalid_state: ApiError(
         StatusCode::BAD_REQUEST,
         "invalid_x_state",
@@ -599,17 +696,12 @@ impl<T> OAuthStates<T> {
 struct OAuthBrowser {
     cookie: &'static str,
     path: &'static str,
-    redirect_uri: &'static str,
     invalid_state: ApiError,
 }
 
 impl OAuthBrowser {
-    fn cookie(&self, value: &str, max_age: u64) -> header::HeaderValue {
-        let secure = if self.redirect_uri.starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
+    fn cookie(&self, value: &str, max_age: u64, secure: bool) -> header::HeaderValue {
+        let secure = if secure { "; Secure" } else { "" };
         header::HeaderValue::from_str(&format!(
             "{}={value}; HttpOnly; SameSite=Lax; Path={}; Max-Age={max_age}{secure}",
             self.cookie, self.path,
@@ -629,25 +721,29 @@ impl OAuthBrowser {
         matches.next().is_none().then_some(binding)
     }
 
-    fn started(&self, url: Url, session_bind: &str) -> Response {
+    fn started(&self, url: Url, session_bind: &str, redirect_uri: &str) -> Response {
         let expires_at = timestamp(OffsetDateTime::now_utc() + OAUTH_TTL);
         let mut response = Json(json!({ "authorize_url": url.as_str(), "expires_at": expires_at }))
             .into_response();
         response.headers_mut().insert(
             header::SET_COOKIE,
-            self.cookie(session_bind, OAUTH_TTL.as_secs()),
+            self.cookie(
+                session_bind,
+                OAUTH_TTL.as_secs(),
+                redirect_uri.starts_with("https://"),
+            ),
         );
         response
     }
 
-    fn finished(&self, result: ApiResult<()>) -> Response {
+    fn finished(&self, result: ApiResult<()>, secure: bool) -> Response {
         let mut response = match result {
             Ok(()) => Json(json!({ "status": "connected" })).into_response(),
             Err(error) => error.into_response(),
         };
         response
             .headers_mut()
-            .insert(header::SET_COOKIE, self.cookie("", 0));
+            .insert(header::SET_COOKIE, self.cookie("", 0, secure));
         response
     }
 }
@@ -656,6 +752,7 @@ async fn linkedin_start(
     State(state): State<HttpState>,
     Extension(owner): Extension<Owner>,
 ) -> ApiResult<Response> {
+    let redirect_uri = oauth_redirect_uri("KIRZNER_LINKEDIN_REDIRECT_URI", REDIRECT_PATH)?;
     let linkedin = state.linkedin.as_ref().map_err(|error| *error)?;
     let store = state.store().await?;
     let app = store.linkedin_app().await?;
@@ -665,7 +762,7 @@ async fn linkedin_start(
             &owner.actor,
             &app.id,
             version,
-            async |client_id, _, redirect_uri| {
+            async |client_id, _, _stored_redirect_uri| {
                 let (token, session_bind) = state.linkedin_states.start(
                     owner.actor.clone(),
                     app.id.clone(),
@@ -674,13 +771,13 @@ async fn linkedin_start(
                     Instant::now(),
                 )?;
                 Ok((
-                    linkedin.authorize_url(client_id, redirect_uri, &token),
+                    linkedin.authorize_url(client_id, &redirect_uri, &token),
                     session_bind,
                 ))
             },
         )
         .await?;
-    Ok(LINKEDIN_BROWSER.started(url, &session_bind))
+    Ok(LINKEDIN_BROWSER.started(url, &session_bind, &redirect_uri))
 }
 
 #[derive(Deserialize)]
@@ -695,18 +792,23 @@ async fn linkedin_callback(
     headers: HeaderMap,
     query: std::result::Result<Query<OAuthCallback>, QueryRejection>,
 ) -> ApiResult<Response> {
+    let redirect_uri = oauth_redirect_uri("KIRZNER_LINKEDIN_REDIRECT_URI", REDIRECT_PATH)?;
     let Query(input) = query.map_err(|_| Error::Invalid)?;
     let pending =
         state
             .linkedin_states
             .consume(&LINKEDIN_BROWSER, &input.state, &headers, Instant::now())?;
-    Ok(LINKEDIN_BROWSER.finished(finish_linkedin_callback(&state, input, pending).await))
+    Ok(LINKEDIN_BROWSER.finished(
+        finish_linkedin_callback(&state, input, pending, &redirect_uri).await,
+        redirect_uri.starts_with("https://"),
+    ))
 }
 
 async fn finish_linkedin_callback(
     state: &HttpState,
     input: OAuthCallback,
     pending: PendingOAuth<()>,
+    redirect_uri: &str,
 ) -> ApiResult<()> {
     let code = input.code()?;
     let linkedin = state.linkedin.as_ref().map_err(|error| *error)?;
@@ -716,7 +818,7 @@ async fn finish_linkedin_callback(
             &pending.actor,
             &pending.app_id,
             pending.app_version,
-            async |client_id, client_secret, redirect_uri| {
+            async |client_id, client_secret, _| {
                 let (payload, sub) = linkedin
                     .exchange(client_id, client_secret, redirect_uri, &code)
                     .await?;
@@ -751,6 +853,7 @@ async fn x_start(
     State(state): State<HttpState>,
     Extension(owner): Extension<Owner>,
 ) -> ApiResult<Response> {
+    let redirect_uri = oauth_redirect_uri("KIRZNER_X_REDIRECT_URI", x::REDIRECT_PATH)?;
     let x = state.x.as_ref().map_err(|error| *error)?;
     let store = state.store().await?;
     let app = store.x_app().await?;
@@ -776,10 +879,13 @@ async fn x_start(
                 proof,
                 Instant::now(),
             )?;
-            Ok((x.authorize_url(client_id, &token, &challenge), binding))
+            Ok((
+                x.authorize_url(client_id, &token, &challenge, &redirect_uri),
+                binding,
+            ))
         })
         .await?;
-    Ok(X_BROWSER.started(url, &session_bind))
+    Ok(X_BROWSER.started(url, &session_bind, &redirect_uri))
 }
 
 async fn x_callback(
@@ -787,17 +893,22 @@ async fn x_callback(
     headers: HeaderMap,
     query: std::result::Result<Query<OAuthCallback>, QueryRejection>,
 ) -> ApiResult<Response> {
+    let redirect_uri = oauth_redirect_uri("KIRZNER_X_REDIRECT_URI", x::REDIRECT_PATH)?;
     let Query(input) = query.map_err(|_| Error::Invalid)?;
     let pending = state
         .x_states
         .consume(&X_BROWSER, &input.state, &headers, Instant::now())?;
-    Ok(X_BROWSER.finished(finish_x_callback(&state, input, pending).await))
+    Ok(X_BROWSER.finished(
+        finish_x_callback(&state, input, pending, &redirect_uri).await,
+        redirect_uri.starts_with("https://"),
+    ))
 }
 
 async fn finish_x_callback(
     state: &HttpState,
     input: OAuthCallback,
     pending: PendingOAuth<Zeroizing<String>>,
+    redirect_uri: &str,
 ) -> ApiResult<()> {
     let code = input.code()?;
     let x = state.x.as_ref().map_err(|error| *error)?;
@@ -807,7 +918,7 @@ async fn finish_x_callback(
             &pending.actor,
             &pending.app_id,
             pending.app_version,
-            async |app| x.exchange(app, &code, &pending.proof).await,
+            async |app| x.exchange(app, &code, &pending.proof, redirect_uri).await,
         )
         .await?;
     store

@@ -21,8 +21,16 @@ use kirzner::{
         providers::LiveVerifier,
     },
     monitoring::{Collector, Platforms},
-    x::{self, Image, Post, Publication, REDIRECT_URI, X},
+    x::{self, Image, Post, Publication, X},
 };
+const REDIRECT_URI: &str = "https://kirzner.example.ts.net/api/credentials/oauth/x/callback";
+static OAUTH_ENV: std::sync::Once = std::sync::Once::new();
+
+fn configure_oauth_env() {
+    OAUTH_ENV.call_once(|| unsafe {
+        std::env::set_var("KIRZNER_PUBLIC_BASE_URL", "https://kirzner.example.ts.net");
+    });
+}
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -202,6 +210,7 @@ impl Fixture {
     }
 
     async fn begin(&self) -> (String, String) {
+        configure_oauth_env();
         let response = request(&self.router, Method::POST, START, Some(&self.owner), None).await;
         assert_eq!(response.status(), StatusCode::OK);
         let cookie = response.headers()[header::SET_COOKIE]

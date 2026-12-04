@@ -396,6 +396,14 @@ until browser capture is approved separately for each adapter.
 
 ### LinkedIn personal profile
 
+Self-hosted Kirzner binds to IPv4 loopback (`127.0.0.1`) by default and is a
+single-user application. Keep it on loopback or a private network; do not expose
+it publicly without adding authentication. OAuth is disabled until its callback
+origin is configured with `KIRZNER_PUBLIC_BASE_URL`, or an explicit provider
+callback is set with `KIRZNER_LINKEDIN_REDIRECT_URI` or
+`KIRZNER_X_REDIRECT_URI`. A provider-specific callback override takes
+precedence over the shared base URL.
+
 Enable **Share on LinkedIn** and **Sign In with LinkedIn using OpenID Connect**
 for the LinkedIn app. Register this exact redirect URI with LinkedIn and
 include its origin in the serving instance's `KIRZNER_ALLOWED_ORIGINS`.
@@ -441,8 +449,8 @@ publishing against another supported version.
 
 ### X Pay-Per-Use
 
-Register this exact redirect URI with the X confidential OAuth app and include
-its origin in the serving instance's `KIRZNER_ALLOWED_ORIGINS`.
+Register the configured redirect URI with the X confidential OAuth app and
+include its origin in the serving instance's `KIRZNER_ALLOWED_ORIGINS`.
 
 ```text
 https://<configured-origin>/api/credentials/oauth/x/callback

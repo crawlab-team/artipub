@@ -31,6 +31,13 @@ its BSD-3-Clause notice; Kirzner core is MIT licensed. See
 
 Requires Rust 1.95.0, Node 22.12+, and npm. SQLite is embedded.
 
+Self-hosted Kirzner binds to IPv4 loopback (`127.0.0.1`) by default and is a
+single-user application. Keep it on loopback or a private network; do not expose
+it publicly without adding authentication. To use provider OAuth, configure
+`KIRZNER_PUBLIC_BASE_URL` as the externally reachable origin (for example,
+`https://kirzner.example.com`). Provider-specific callback overrides are
+available as `KIRZNER_X_REDIRECT_URI` and `KIRZNER_LINKEDIN_REDIRECT_URI`.
+
 ```sh
 npm --prefix frontend ci
 npm --prefix frontend run build

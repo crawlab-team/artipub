@@ -14,8 +14,16 @@ use kirzner::{
         crypto::{Keys, MasterKey, random},
         http,
     },
-    linkedin::{self, Image, LinkedIn, Post, REDIRECT_URI},
+    linkedin::{self, Image, LinkedIn, Post},
 };
+const REDIRECT_URI: &str = "https://kirzner.example.ts.net/api/credentials/oauth/linkedin/callback";
+static OAUTH_ENV: std::sync::Once = std::sync::Once::new();
+
+fn configure_oauth_env() {
+    OAUTH_ENV.call_once(|| unsafe {
+        std::env::set_var("KIRZNER_PUBLIC_BASE_URL", "https://kirzner.example.ts.net");
+    });
+}
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -341,6 +349,7 @@ fn assert_pair(audit: &kirzner::credentials::AuditPage, target: &str, result: &s
 
 #[tokio::test]
 async fn oauth_consumes_state_once_and_keeps_member_identity_and_secrets_in_the_store() {
+    configure_oauth_env();
     let scratch = Scratch::new();
     let (db, store) = fixture(&scratch.db_url()).await;
     let actor = Actor::owner("owner").unwrap();

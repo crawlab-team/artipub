@@ -526,7 +526,7 @@ impl Payload {
             } => {
                 target_segment(client_id)
                     && !client_secret.trim().is_empty()
-                    && redirect_uri == crate::linkedin::REDIRECT_URI
+                    && valid_oauth_redirect_uri(redirect_uri)
             }
             Self::LinkedInMember {
                 access_token,
@@ -663,6 +663,17 @@ impl Payload {
             Self::BrowserSession { .. } => return None,
         })
     }
+}
+
+fn valid_oauth_redirect_uri(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "http")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
 }
 
 fn x_expiry(value: &str) -> Result<OffsetDateTime> {
