@@ -18,26 +18,62 @@ use kirzner::{
 };
 use serde_json::{Value, json};
 use std::{
+    ffi::OsString,
     fs,
     io::Write,
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
 };
 use tower::ServiceExt;
 use url::Url;
 
-const REDIRECT_URI: &str =
-    "https://kirzner.tailnet.example/api/credentials/oauth/linkedin/callback";
-static OAUTH_ENV: std::sync::Once = std::sync::Once::new();
+const REDIRECT_URI: &str = "https://kirzner.example/api/credentials/oauth/linkedin/callback";
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-fn configure_oauth_env() {
-    OAUTH_ENV.call_once(|| unsafe {
-        std::env::set_var("KIRZNER_PUBLIC_BASE_URL", "https://kirzner.tailnet.example");
-    });
+struct OAuthEnv {
+    _lock: MutexGuard<'static, ()>,
+    public_base: Option<OsString>,
+    redirect: Option<OsString>,
+}
+
+impl OAuthEnv {
+    fn configure() -> Self {
+        let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let public_base = std::env::var_os("KIRZNER_PUBLIC_BASE_URL");
+        let redirect = std::env::var_os("KIRZNER_LINKEDIN_REDIRECT_URI");
+        unsafe {
+            std::env::set_var("KIRZNER_PUBLIC_BASE_URL", "https://kirzner.example");
+            std::env::remove_var("KIRZNER_LINKEDIN_REDIRECT_URI");
+        }
+        Self {
+            _lock: lock,
+            public_base,
+            redirect,
+        }
+    }
+}
+
+impl Drop for OAuthEnv {
+    fn drop(&mut self) {
+        unsafe {
+            match self.public_base.take() {
+                Some(value) => std::env::set_var("KIRZNER_PUBLIC_BASE_URL", value),
+                None => std::env::remove_var("KIRZNER_PUBLIC_BASE_URL"),
+            }
+            match self.redirect.take() {
+                Some(value) => std::env::set_var("KIRZNER_LINKEDIN_REDIRECT_URI", value),
+                None => std::env::remove_var("KIRZNER_LINKEDIN_REDIRECT_URI"),
+            }
+        }
+    }
+}
+
+fn configure_oauth_env() -> OAuthEnv {
+    OAuthEnv::configure()
 }
 
 const OLD_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -105,7 +141,7 @@ fn app_document_with_redirect(redirect_uri: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn oauth_start_fails_closed_when_stored_redirect_uri_differs_from_configuration() {
-    configure_oauth_env();
+    let _oauth_env = configure_oauth_env();
     let scratch = Scratch::new();
     let (db, store) = fixture(&scratch.db_url()).await;
     let actor = Actor::owner("owner").unwrap();
@@ -388,6 +424,7 @@ fn assert_pair(audit: &kirzner::credentials::AuditPage, target: &str, result: &s
 
 #[tokio::test]
 async fn oauth_consumes_state_once_and_keeps_member_identity_and_secrets_in_the_store() {
+    let _oauth_env = configure_oauth_env();
     let scratch = Scratch::new();
     let (db, store) = fixture(&scratch.db_url()).await;
     let actor = Actor::owner("owner").unwrap();
@@ -581,6 +618,7 @@ async fn oauth_consumes_state_once_and_keeps_member_identity_and_secrets_in_the_
 
 #[tokio::test]
 async fn upgrade_preserves_credential_references_and_accepts_a_128_character_subject() {
+    let _oauth_env = configure_oauth_env();
     const LEGACY_ID: &str = "a0000000-b000-4c00-8d00-e00000000000";
     let scratch = Scratch::new();
     let options = sqlx::sqlite::SqliteConnectOptions::new()
@@ -638,6 +676,7 @@ async fn upgrade_preserves_credential_references_and_accepts_a_128_character_sub
 
 #[tokio::test]
 async fn publishing_uses_approved_bytes_and_returns_only_validated_receipts() {
+    let _oauth_env = configure_oauth_env();
     let scratch = Scratch::new();
     let (db, store) = fixture("sqlite::memory:").await;
     let actor = Actor::owner("owner").unwrap();

@@ -21,6 +21,8 @@ and Node 22.12+ are required. The server prints its local URL on startup.
 | `KIRZNER_PUBLIC_BASE_URL` | Public HTTPS origin used to derive OAuth callback URLs | Unset |
 | `KIRZNER_X_REDIRECT_URI` | Explicit X OAuth callback URL | Unset |
 | `KIRZNER_LINKEDIN_REDIRECT_URI` | Explicit LinkedIn OAuth callback URL | Unset |
+| `KIRZNER_BROWSER_PREFILL_SCRIPT` | Path to the browser pre-fill script | Detected from the checkout or install layout |
+| `KIRZNER_PLAYWRIGHT_CORE_PATH` | Path to the installed `playwright-core` package | Detected from the checkout or install layout |
 | `KIRZNER_WECHAT_PROXY_URL` | Optional proxy for WeChat API requests | Unset |
 | `KIRZNER_MASTER_KEY` | Key used to encrypt stored credentials | Unset |
 | `KIRZNER_MASTER_KEY_PREVIOUS` | Previous key during credential key rotation | Unset |
@@ -29,6 +31,7 @@ Store secrets in a protected environment file. This example path is specific
 to a systemd user service; choose a suitable location for other setups.
 
 ```sh
+mkdir -p ~/.config/kirzner
 install -m 600 /dev/null ~/.config/kirzner/master-key.env
 ```
 
@@ -57,7 +60,8 @@ key before starting the service.
 ## Deploy and rollback
 
 For operator deployments, use `scripts/deploy-verify.sh` and the systemd user
-service `kirzner.service`. Keep the previous release available until the
+service `kirzner.service`. This unit is provided by the operator; it is not
+shipped in the repository. Keep the previous release available until the
 verification script succeeds. If verification fails, restore the previous
 release and restart the service with its existing data directory and master
 key.

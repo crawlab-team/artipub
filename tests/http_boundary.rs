@@ -179,10 +179,8 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
     let app = router_with_allowed_origins(
         AppState::new(store.clone(), directory.clone()),
         directory.join("frontend"),
-        parse_allowed_origins(
-            "https://kirzner.tailnet.example:4317,https://other.example.ts.net:4317",
-        )
-        .unwrap(),
+        parse_allowed_origins("https://kirzner.tailnet.example:4317,https://other.example:4317")
+            .unwrap(),
     );
 
     for host in [
@@ -245,10 +243,7 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
             "kirzner.tailnet.example:80",
             "https://kirzner.tailnet.example:4317",
         ),
-        (
-            "other.example.ts.net:4317",
-            "https://kirzner.tailnet.example:4317",
-        ),
+        ("other.example:4317", "https://kirzner.tailnet.example:4317"),
     ] {
         let response = app
             .clone()
@@ -277,9 +272,9 @@ fn allowed_origins_parser_rejects_non_origins() {
         "https://kirzner.tailnet.example:4317?a=1",
         "https://kirzner.tailnet.example:4317#x",
         "https://user@kirzner.tailnet.example:4317",
-        "https://kirzner.\texample.ts.net:4317",
-        "https://kirzner.\nexample.ts.net:4317",
-        "https://kirzner. example.ts.net:4317",
+        "https://kirzner.\texample:4317",
+        "https://kirzner.\nexample:4317",
+        "https://kirzner. example:4317",
         "https://kirzner.tailnet.example\\:4317",
         "https://host:",
         "https://host:invalid",
@@ -290,8 +285,8 @@ fn allowed_origins_parser_rejects_non_origins() {
     }
     assert!(parse_allowed_origins("https://a.ts.net,").is_err());
     assert_eq!(
-        parse_allowed_origins("https://KIRZNER.example.ts.net:443").unwrap()[0].serialized,
-        "https://kirzner.example.ts.net"
+        parse_allowed_origins("https://KIRZNER.example:443").unwrap()[0].serialized,
+        "https://kirzner.example"
     );
     assert!(parse_allowed_origins("").unwrap().is_empty());
 }
@@ -384,19 +379,19 @@ async fn default_ports_are_normalized_for_hosts_and_origins() {
         AppState::new(store.clone(), directory.clone()),
         directory.join("frontend"),
         parse_allowed_origins(
-            "https://explicit-default.example.ts.net:443,https://implicit-default.example.ts.net",
+            "https://explicit-default.example:443,https://implicit-default.example",
         )
         .unwrap(),
     );
 
     for (host, origin) in [
         (
-            "explicit-default.example.ts.net",
-            "https://explicit-default.example.ts.net",
+            "explicit-default.example",
+            "https://explicit-default.example",
         ),
         (
-            "implicit-default.example.ts.net:443",
-            "https://implicit-default.example.ts.net:443",
+            "implicit-default.example:443",
+            "https://implicit-default.example:443",
         ),
     ] {
         let response = app

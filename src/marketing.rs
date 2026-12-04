@@ -1379,11 +1379,12 @@ mod settings_tests {
             vec!["bluesky".to_owned(), "x".to_owned()]
         );
         assert_eq!(workspace.settings.voice_notes, "voice");
+        let unchanged = workspace.settings.clone();
         assert!(
             !apply(
                 &mut workspace,
                 Command::SaveSettings {
-                    settings: workspace.settings.clone()
+                    settings: unchanged
                 }
             )
             .unwrap()
@@ -1462,7 +1463,7 @@ mod settings_tests {
     fn workspace_settings_are_backward_compatible_and_omitted_when_default() {
         let value = serde_json::to_value(Workspace::empty("local")).unwrap();
         assert!(value.get("settings").is_none());
-        let mut old = value;
+        let old = value;
         let decoded: Workspace = serde_json::from_value(old).unwrap();
         assert_eq!(decoded.settings, WorkspaceSettings::default());
     }

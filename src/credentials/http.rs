@@ -562,7 +562,7 @@ fn resolve_oauth_redirect(
         ));
     };
     let parsed = Url::parse(&value).map_err(|_| oauth_redirect_invalid(override_name))?;
-    if !matches!(parsed.scheme(), "https" | "http")
+    if parsed.scheme() != "https"
         || parsed.host_str().is_none()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -587,9 +587,9 @@ fn oauth_redirect_invalid(override_name: &str) -> ApiError {
         StatusCode::SERVICE_UNAVAILABLE,
         "oauth_redirect_invalid",
         if override_name == "KIRZNER_X_REDIRECT_URI" {
-            "Set KIRZNER_X_REDIRECT_URI to an absolute callback URL or configure KIRZNER_PUBLIC_BASE_URL"
+            "Set KIRZNER_X_REDIRECT_URI to an absolute HTTPS callback URL or configure an HTTPS KIRZNER_PUBLIC_BASE_URL"
         } else {
-            "Set KIRZNER_LINKEDIN_REDIRECT_URI to an absolute callback URL or configure KIRZNER_PUBLIC_BASE_URL"
+            "Set KIRZNER_LINKEDIN_REDIRECT_URI to an absolute HTTPS callback URL or configure an HTTPS KIRZNER_PUBLIC_BASE_URL"
         },
     )
 }
@@ -686,6 +686,24 @@ mod oauth_redirect_tests {
             .unwrap(),
             "https://base.example/callback"
         );
+    }
+
+    #[test]
+    fn rejects_http_redirects_cleanly() {
+        for (override_uri, public_base) in [
+            (Some("http://oauth.example/callback"), None),
+            (None, Some("http://base.example")),
+        ] {
+            let error = resolve_oauth_redirect(
+                override_uri,
+                public_base,
+                "KIRZNER_X_REDIRECT_URI",
+                "/callback",
+            )
+            .unwrap_err();
+            assert_eq!(error.1, "oauth_redirect_invalid");
+            assert!(error.2.contains("HTTPS"));
+        }
     }
 
     #[test]

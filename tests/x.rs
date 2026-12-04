@@ -27,9 +27,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
     },
 };
@@ -37,13 +38,49 @@ use time::OffsetDateTime;
 use tower::ServiceExt;
 use url::Url;
 
-const REDIRECT_URI: &str = "https://kirzner.tailnet.example/api/credentials/oauth/x/callback";
-static OAUTH_ENV: std::sync::Once = std::sync::Once::new();
+const REDIRECT_URI: &str = "https://kirzner.example/api/credentials/oauth/x/callback";
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-fn configure_oauth_env() {
-    OAUTH_ENV.call_once(|| unsafe {
-        std::env::set_var("KIRZNER_PUBLIC_BASE_URL", "https://kirzner.tailnet.example");
-    });
+struct OAuthEnv {
+    _lock: MutexGuard<'static, ()>,
+    public_base: Option<OsString>,
+    redirect: Option<OsString>,
+}
+
+impl OAuthEnv {
+    fn configure() -> Self {
+        let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let public_base = std::env::var_os("KIRZNER_PUBLIC_BASE_URL");
+        let redirect = std::env::var_os("KIRZNER_X_REDIRECT_URI");
+        unsafe {
+            std::env::set_var("KIRZNER_PUBLIC_BASE_URL", "https://kirzner.example");
+            std::env::remove_var("KIRZNER_X_REDIRECT_URI");
+        }
+        Self {
+            _lock: lock,
+            public_base,
+            redirect,
+        }
+    }
+}
+
+impl Drop for OAuthEnv {
+    fn drop(&mut self) {
+        unsafe {
+            match self.public_base.take() {
+                Some(value) => std::env::set_var("KIRZNER_PUBLIC_BASE_URL", value),
+                None => std::env::remove_var("KIRZNER_PUBLIC_BASE_URL"),
+            }
+            match self.redirect.take() {
+                Some(value) => std::env::set_var("KIRZNER_X_REDIRECT_URI", value),
+                None => std::env::remove_var("KIRZNER_X_REDIRECT_URI"),
+            }
+        }
+    }
+}
+
+fn configure_oauth_env() -> OAuthEnv {
+    OAuthEnv::configure()
 }
 
 const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -576,6 +613,7 @@ async fn upstream(State(state): State<Arc<Mock>>, request: Request) -> Response 
 
 #[tokio::test]
 async fn pkce_callback_requires_owner_and_initiating_browser_and_reverify_keeps_subject() {
+    let _oauth_env = configure_oauth_env();
     let f = Fixture::new().await;
     assert_eq!(
         request(&f.router, Method::POST, START, None, None)
@@ -623,6 +661,7 @@ async fn pkce_callback_requires_owner_and_initiating_browser_and_reverify_keeps_
 
 #[tokio::test]
 async fn callback_rejects_reimported_app_and_invalid_subject_without_exposing_input() {
+    let _oauth_env = configure_oauth_env();
     let f = Fixture::new().await;
     let (callback, cookie) = f.begin().await;
     f.store.import_x_app(&f.actor, &app_json()).await.unwrap();
@@ -655,6 +694,7 @@ async fn callback_rejects_reimported_app_and_invalid_subject_without_exposing_in
 
 #[tokio::test]
 async fn concurrent_calls_refresh_an_expired_token_once_and_save_an_encrypted_version() {
+    let _oauth_env = configure_oauth_env();
     let f = Fixture::new().await;
     f.mock.expires_in.store(1, Ordering::SeqCst);
     let member = f.connect().await;
@@ -753,6 +793,7 @@ fn validates_text_image_alt_and_parent_limits_before_hashing() {
 
 #[tokio::test]
 async fn approved_threads_upload_exact_bytes_and_collect_owned_metrics_without_text() {
+    let _oauth_env = configure_oauth_env();
     let f = Fixture::new().await;
     let collector = f.collector();
     let at = OffsetDateTime::now_utc();
@@ -908,6 +949,7 @@ async fn approved_threads_upload_exact_bytes_and_collect_owned_metrics_without_t
 
 #[tokio::test]
 async fn incomplete_owned_lookups_are_audited_without_saving_partial_snapshots() {
+    let _oauth_env = configure_oauth_env();
     let f = Fixture::new().await;
     let member = f.connect().await;
     let mut work = publication("First");
@@ -972,6 +1014,7 @@ async fn incomplete_owned_lookups_are_audited_without_saving_partial_snapshots()
 
 #[tokio::test]
 async fn invalid_receipts_and_untrusted_redirects_stop_publishing() {
+    let _oauth_env = configure_oauth_env();
     let f = Fixture::new().await;
     let member = f.connect().await;
     let mut work = publication("First");
@@ -1015,6 +1058,7 @@ async fn invalid_receipts_and_untrusted_redirects_stop_publishing() {
 
 #[tokio::test]
 async fn campaign_publishing_selects_only_x_members() {
+    let _oauth_env = configure_oauth_env();
     let f = Fixture::new().await;
     let select = |id| x_campaign_credential(&f.store, id);
     let app = f.store.list().await.unwrap().pop().unwrap();
@@ -1087,6 +1131,7 @@ async fn stage_x_campaign(f: &Fixture, status: &str) {
 
 #[tokio::test]
 async fn campaign_publish_checks_approval_and_records_the_confirmed_url() {
+    let _oauth_env = configure_oauth_env();
     let f = Fixture::new().await;
     let member = f.connect().await;
     f.mock.calls.lock().unwrap().clear();
@@ -1160,6 +1205,7 @@ async fn campaign_publish_checks_approval_and_records_the_confirmed_url() {
 
 #[tokio::test]
 async fn campaign_publish_keeps_the_receipt_when_recording_fails() {
+    let _oauth_env = configure_oauth_env();
     let f = Fixture::new().await;
     let member = f.connect().await;
     stage_x_campaign(&f, "approved").await;
