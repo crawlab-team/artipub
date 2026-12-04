@@ -50,6 +50,7 @@ export function ExceptionQueue() {
 
   return <>
     <PageHeading title="Publishing queue">Review drafts and check live outcomes.</PageHeading>
+    {(!workspace.settings || Object.values(workspace.settings).every(value => Array.isArray(value) ? value.length === 0 : value === '')) && <p className="card muted">Configure your brand name, site URL, and publishing channels in <Link to="/settings">Settings</Link>.</p>}
     {view.error ? <>
       <p className="error" role="alert">Could not load the publishing queue. {view.error.message}</p>
       <QueueSummary/>

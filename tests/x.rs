@@ -21,7 +21,7 @@ use kirzner::{
         providers::LiveVerifier,
     },
     monitoring::{Collector, Platforms},
-    x::{self, Image, Post, Publication, REDIRECT_URI, X},
+    x::{self, Image, Post, Publication, X},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

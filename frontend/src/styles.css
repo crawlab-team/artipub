@@ -298,6 +298,8 @@ form.campaign-review-panel { display: grid; justify-items: start; gap: 8px; }
 .campaign-images a { text-decoration: underline; }
 .field { display: grid; gap: 4px; font-weight: 500; max-width: 100%; }
 .field input, .field select { min-height: var(--control-h-touch); padding: 8px 10px; width: min(100%, 32rem); min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--card); color: var(--foreground); font-weight: 400; }
+.field textarea { min-height: var(--control-h-touch); width: min(100%, 32rem); min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--card); color: var(--foreground); font: inherit; font-weight: 400; resize: vertical; }
+.settings-channel { min-height: var(--control-h-touch); padding: 8px 10px; cursor: pointer; }
 input[aria-invalid="true"] { border-color: var(--error); }
 .field select { width: 100%; }
 .credential-form { display: grid; justify-items: start; gap: 8px; }

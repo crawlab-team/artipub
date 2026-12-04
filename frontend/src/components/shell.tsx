@@ -19,6 +19,7 @@ const businessLoop = [
   { to: '/results', label: 'Results' },
   { to: '/handoffs', label: 'Handoffs' },
   { to: '/platforms', label: 'Platforms' },
+  { to: '/settings', label: 'Settings' },
 ] as const
 
 const themeKey = 'kirzner-theme'

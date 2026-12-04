@@ -4,7 +4,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use kirzner::{
-    AppState, BusinessStore, parse_allowed_origins, router, router_with_allowed_origins,
+    AppState, BusinessStore, credentials::auth::Scope, parse_allowed_origins, router,
+    router_with_allowed_origins,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -187,7 +188,7 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
     for host in [
         "127.0.0.1:4317",
         "kirzner.tailnet.example:4317",
-        "HP-CODE-2.TAIL6262A7.TS.NET:4317",
+        "OTHER.EXAMPLE.TS.NET:4317",
     ] {
         for method in ["GET", "POST"] {
             let mut request = Request::builder()
@@ -289,10 +290,83 @@ fn allowed_origins_parser_rejects_non_origins() {
     }
     assert!(parse_allowed_origins("https://a.ts.net,").is_err());
     assert_eq!(
-        parse_allowed_origins("https://HP-Code-2.example.ts.net:443").unwrap()[0].serialized,
-        "https://kirzner.tailnet.example"
+        parse_allowed_origins("https://KIRZNER.example.ts.net:443").unwrap()[0].serialized,
+        "https://kirzner.example.ts.net"
     );
     assert!(parse_allowed_origins("").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn settings_are_owner_only_and_route_has_spa_shell() {
+    let directory =
+        std::env::temp_dir().join(format!("kirzner-settings-http-{}", std::process::id()));
+    std::fs::create_dir_all(directory.join("frontend")).unwrap();
+    std::fs::write(directory.join("frontend/index.html"), "settings shell").unwrap();
+    let store = BusinessStore::connect(&format!(
+        "sqlite://{}",
+        directory.join("business.sqlite3").display()
+    ))
+    .await
+    .unwrap();
+    let database = store.credential_database();
+    let agent = database
+        .issue_token(Scope::Agent, "agent", &[])
+        .await
+        .unwrap()
+        .to_string();
+    let owner = database
+        .issue_token(Scope::Owner, "owner", &[])
+        .await
+        .unwrap()
+        .to_string();
+    let app = router(
+        AppState::new(store.clone(), directory.clone()),
+        directory.join("frontend"),
+    );
+    let mutation = json!({"expected_revision":0,"command":{"type":"save_settings","settings":{"brand_name":" Example ","site_url":"https://example.com","enabled_channels":["x"],"voice_notes":"","schedule_notes":""}}});
+    for (token, expected) in [(&agent, StatusCode::FORBIDDEN), (&owner, StatusCode::OK)] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/workspace")
+                    .header("Host", "127.0.0.1:4317")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(mutation.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/settings")
+                .header("Host", "127.0.0.1:4317")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.into_body().collect().await.unwrap().to_bytes(),
+        "settings shell"
+    );
+    assert_eq!(
+        store
+            .load_workspace("local")
+            .await
+            .unwrap()
+            .settings
+            .brand_name,
+        "Example"
+    );
+    store.close().await;
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[tokio::test]

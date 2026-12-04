@@ -588,7 +588,8 @@ impl Payload {
             } => {
                 target_segment(client_id)
                     && !client_secret.trim().is_empty()
-                    && redirect_uri == crate::linkedin::REDIRECT_URI
+                    && url::Url::parse(redirect_uri)
+                        .is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some())
             }
             Self::LinkedInMember {
                 access_token,

@@ -15,8 +15,7 @@ use time::{Duration, OffsetDateTime};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
-pub const REDIRECT_URI: &str =
-    "https://hp-code-2.tail6262a7.ts.net:4317/api/credentials/oauth/linkedin/callback";
+pub const REDIRECT_PATH: &str = "/api/credentials/oauth/linkedin/callback";
 pub const API_VERSION: &str = "202611";
 const VISIBILITY: &str = "PUBLIC";
 const SCOPE: &str = "openid profile email w_member_social";

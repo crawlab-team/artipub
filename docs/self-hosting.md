@@ -1,0 +1,63 @@
+# Self-hosting Kirzner
+
+Kirzner is a single-user, local-first workspace. By default it binds to
+`127.0.0.1`, and its local HTTP boundary is not an authentication system.
+**Never expose Kirzner directly to the public internet without adding
+authentication.** Keep it on loopback, or place it on a private tailnet or
+behind an authenticated reverse proxy.
+
+## Install and configure
+
+Build the frontend with `npm --prefix frontend ci` and
+`npm --prefix frontend run build`, then run `cargo run --locked`. Rust 1.95.0
+and Node 22.12+ are required. The server prints its local URL on startup.
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `KIRZNER_DATA_DIR` | SQLite database and application data | `$XDG_DATA_HOME/kirzner`, then `~/.local/share/kirzner`, then `data` |
+| `KIRZNER_PORT` | Local HTTP port | `4317` |
+| `KIRZNER_FRONTEND_DIR` | Built frontend directory | `frontend/dist` |
+| `KIRZNER_ALLOWED_ORIGINS` | Comma-separated additional browser origins | Empty |
+| `KIRZNER_PUBLIC_BASE_URL` | Public HTTPS origin used to derive OAuth callback URLs | Unset |
+| `KIRZNER_X_REDIRECT_URI` | Explicit X OAuth callback URL | Unset |
+| `KIRZNER_LINKEDIN_REDIRECT_URI` | Explicit LinkedIn OAuth callback URL | Unset |
+| `KIRZNER_WECHAT_PROXY_URL` | Optional proxy for WeChat API requests | Unset |
+| `KIRZNER_MASTER_KEY` | Key used to encrypt stored credentials | Unset |
+| `KIRZNER_MASTER_KEY_PREVIOUS` | Previous key during credential key rotation | Unset |
+
+Store secrets in a protected environment file. This example path is specific
+to a systemd user service; choose a suitable location for other setups.
+
+```sh
+install -m 600 /dev/null ~/.config/kirzner/master-key.env
+```
+
+Edit that file with `KIRZNER_MASTER_KEY=...` and load it through the service's
+`EnvironmentFile=` directive.
+
+## First workspace setup
+
+Open `/settings` in the local UI to set a brand name, HTTPS site URL, publishing
+channels, voice notes, and schedule notes. The same settings can be edited from
+the CLI:
+
+```sh
+kirzner workspace settings show
+kirzner workspace settings set --brand-name "Example Studio" \
+  --site-url https://example.com --enabled-channels bluesky,linkedin
+```
+
+## Backup and restore
+
+Use `scripts/backup.py` to make a consistent backup of the SQLite data. The
+master key must be backed up separately and restored with the same value;
+without it, encrypted credentials cannot be decrypted. Restore the data and
+key before starting the service.
+
+## Deploy and rollback
+
+For operator deployments, use `scripts/deploy-verify.sh` and the systemd user
+service `kirzner.service`. Keep the previous release available until the
+verification script succeeds. If verification fails, restore the previous
+release and restart the service with its existing data directory and master
+key.

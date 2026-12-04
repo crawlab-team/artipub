@@ -3,6 +3,7 @@
 use crate::{handoffs, model::*};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use url::Url;
 
 #[derive(Debug)]
 pub struct Applied {
@@ -500,6 +501,60 @@ pub(crate) fn apply_with_owner_decisions(
     owner: bool,
 ) -> Result<Applied> {
     match command {
+        Command::SaveSettings { mut settings } => {
+            settings.brand_name = settings.brand_name.trim().to_owned();
+            settings.site_url = settings.site_url.trim().to_owned();
+            settings.voice_notes = settings.voice_notes.trim().to_owned();
+            settings.schedule_notes = settings.schedule_notes.trim().to_owned();
+            for (field, value, max) in [
+                ("brand_name", settings.brand_name.as_str(), 120),
+                ("site_url", settings.site_url.as_str(), 512),
+                ("voice_notes", settings.voice_notes.as_str(), 4000),
+                ("schedule_notes", settings.schedule_notes.as_str(), 2000),
+            ] {
+                if value.chars().count() > max {
+                    return Err(BusinessError::Invalid(format!(
+                        "{field} exceeds {max} characters"
+                    )));
+                }
+            }
+            if !settings.site_url.is_empty() {
+                let valid_chars = !settings
+                    .site_url
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control());
+                let parsed = Url::parse(&settings.site_url).ok();
+                if !valid_chars
+                    || parsed
+                        .as_ref()
+                        .is_none_or(|url| url.scheme() != "https" || url.host_str().is_none())
+                {
+                    return Err(BusinessError::Invalid(
+                        "site_url must be an absolute https:// URL without whitespace".into(),
+                    ));
+                }
+            }
+            let mut channels = Vec::new();
+            for channel in settings.enabled_channels {
+                let channel = channel.trim().to_owned();
+                if channel.is_empty()
+                    || !crate::campaigns_track::CHANNELS.contains(&channel.as_str())
+                {
+                    return Err(BusinessError::Invalid(format!(
+                        "Unknown channel '{channel}'. Allowed channels: {}",
+                        crate::campaigns_track::CHANNELS.join(", ")
+                    )));
+                }
+                if !channels.contains(&channel) {
+                    channels.push(channel);
+                }
+            }
+            settings.enabled_channels = channels;
+            if workspace.settings == settings {
+                return Ok(unchanged());
+            }
+            workspace.settings = settings;
+        }
         Command::SaveBrief { brief } => {
             validate_brief(&brief)?;
             if workspace.brief.as_ref() == Some(&brief) {
@@ -1290,5 +1345,125 @@ fn unchanged() -> Applied {
         changed: false,
         conflict: false,
         message: "Already recorded; no duplicate created",
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn settings_trim_validate_channels_and_noop() {
+        let mut workspace = Workspace::empty("local");
+        let mut settings = WorkspaceSettings {
+            brand_name: "  Example  ".into(),
+            site_url: " https://example.com ".into(),
+            enabled_channels: vec![" bluesky ".into(), "x".into(), "bluesky".into()],
+            voice_notes: " voice ".into(),
+            schedule_notes: " schedule ".into(),
+        };
+        assert!(
+            apply(
+                &mut workspace,
+                Command::SaveSettings {
+                    settings: settings.clone()
+                }
+            )
+            .unwrap()
+            .changed
+        );
+        assert_eq!(workspace.settings.brand_name, "Example");
+        assert_eq!(workspace.settings.site_url, "https://example.com");
+        assert_eq!(
+            workspace.settings.enabled_channels,
+            vec!["bluesky".to_owned(), "x".to_owned()]
+        );
+        assert_eq!(workspace.settings.voice_notes, "voice");
+        assert!(
+            !apply(
+                &mut workspace,
+                Command::SaveSettings {
+                    settings: workspace.settings.clone()
+                }
+            )
+            .unwrap()
+            .changed
+        );
+        settings.site_url = "http://example.com".into();
+        assert!(apply(&mut workspace, Command::SaveSettings { settings }).is_err());
+        for site_url in ["https://", "https://bad host", "javascript:alert(1)"] {
+            assert!(
+                apply(
+                    &mut workspace,
+                    Command::SaveSettings {
+                        settings: WorkspaceSettings {
+                            site_url: site_url.into(),
+                            ..WorkspaceSettings::default()
+                        }
+                    }
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            apply(
+                &mut workspace,
+                Command::SaveSettings {
+                    settings: WorkspaceSettings {
+                        enabled_channels: vec!["unknown".into()],
+                        ..WorkspaceSettings::default()
+                    }
+                }
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("Allowed channels")
+        );
+        for (brand_name, site_url, voice_notes, schedule_notes) in [
+            ("a".repeat(121), String::new(), String::new(), String::new()),
+            (
+                String::new(),
+                String::new(),
+                "a".repeat(4001),
+                String::new(),
+            ),
+            (
+                String::new(),
+                String::new(),
+                String::new(),
+                "a".repeat(2001),
+            ),
+            (
+                String::new(),
+                format!("https://example.com/{}", "a".repeat(512)),
+                String::new(),
+                String::new(),
+            ),
+        ] {
+            assert!(
+                apply(
+                    &mut workspace,
+                    Command::SaveSettings {
+                        settings: WorkspaceSettings {
+                            brand_name,
+                            site_url,
+                            voice_notes,
+                            schedule_notes,
+                            ..WorkspaceSettings::default()
+                        }
+                    }
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_settings_are_backward_compatible_and_omitted_when_default() {
+        let value = serde_json::to_value(Workspace::empty("local")).unwrap();
+        assert!(value.get("settings").is_none());
+        let mut old = value;
+        let decoded: Workspace = serde_json::from_value(old).unwrap();
+        assert_eq!(decoded.settings, WorkspaceSettings::default());
     }
 }

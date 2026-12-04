@@ -648,6 +648,47 @@ mod oauth_redirect_tests {
     }
 
     #[test]
+    fn padded_oauth_environment_values_are_trimmed_and_blank_values_fail_closed() {
+        for (name, path) in [
+            (
+                "KIRZNER_X_REDIRECT_URI",
+                "/api/credentials/oauth/x/callback",
+            ),
+            (
+                "KIRZNER_LINKEDIN_REDIRECT_URI",
+                "/api/credentials/oauth/linkedin/callback",
+            ),
+        ] {
+            let expected = format!("https://oauth.example{path}");
+            assert_eq!(
+                resolve_oauth_redirect(Some(&format!(" {expected} \t")), None, name, path).unwrap(),
+                expected
+            );
+            assert_eq!(
+                resolve_oauth_redirect(Some(" \t "), Some(" https://base.example/ "), name, path)
+                    .unwrap(),
+                format!("https://base.example{path}")
+            );
+            assert_eq!(
+                resolve_oauth_redirect(None, Some(" \t "), name, path)
+                    .unwrap_err()
+                    .1,
+                "oauth_redirect_unconfigured"
+            );
+        }
+        assert_eq!(
+            resolve_oauth_redirect(
+                None,
+                Some(" https://base.example/ "),
+                "KIRZNER_PUBLIC_BASE_URL",
+                "/callback"
+            )
+            .unwrap(),
+            "https://base.example/callback"
+        );
+    }
+
+    #[test]
     fn rejects_wrong_path_or_query_in_base_and_override() {
         for (override_uri, base) in [
             (Some("https://oauth.example/wrong"), None),

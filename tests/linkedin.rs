@@ -14,7 +14,7 @@ use kirzner::{
         crypto::{Keys, MasterKey, random},
         http,
     },
-    linkedin::{self, Image, LinkedIn, Post, REDIRECT_URI},
+    linkedin::{self, Image, LinkedIn, Post},
 };
 use serde_json::{Value, json};
 use std::{
