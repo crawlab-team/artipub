@@ -17,7 +17,7 @@ import type { DraftReviewChoice } from '../types'
 export function AgentArticleEmpty() {
   return <div className="card empty">
     <h2>No articles or drafts yet</h2>
-    <p>Agents create articles with <code>POST /api/articles</code> and prepare packages for owner review. The <code>kirzner publish package</code> command uses an approved experiment. Draft evidence appears here as agents report it.</p>
+    <p>Drafts, publishing packages, and items waiting for your approval will show up here. <a href="https://github.com/onsager-ai/kirzner/blob/main/docs/self-hosting.md#agents" target="_blank" rel="noopener noreferrer">Connect your agent</a>.</p>
   </div>
 }
 

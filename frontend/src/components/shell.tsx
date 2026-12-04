@@ -5,11 +5,11 @@ import { Icon } from './icons'
 import { Button } from './ui/button'
 
 const publishing = [
-  { to: '/campaigns', label: 'Campaigns', caption: 'Campaigns', icon: 'campaigns' },
-  { to: '/', label: 'Queue', caption: 'Queue', icon: 'queue' },
-  { to: '/articles', label: 'Article Radar', caption: 'Radar', icon: 'radar' },
-  { to: '/monitoring', label: 'Monitoring', caption: 'Monitor', icon: 'monitoring' },
-  { to: '/credentials', label: 'Credentials', caption: 'Access', icon: 'credentials' },
+  { to: '/campaigns', label: 'Campaigns', icon: 'campaigns' },
+  { to: '/', label: 'Queue', icon: 'queue' },
+  { to: '/articles', label: 'Radar', icon: 'radar' },
+  { to: '/monitoring', label: 'Monitoring', icon: 'monitoring' },
+  { to: '/credentials', label: 'Credentials', icon: 'credentials' },
 ] as const
 
 const businessLoop = [
@@ -64,7 +64,7 @@ export function Shell() {
       const active = pathname === item.to || (item.to === '/articles' && pathname.startsWith('/articles/'))
       return <Link key={item.to} to={item.to} activeOptions={{ exact: true }}
         className={`nav-item${mobile ? ' mobile-nav-item' : ''}`} aria-label={mobile ? item.label : undefined}
-        aria-current={active ? 'page' : undefined}>{mobile && 'icon' in item ? <><Icon name={item.icon} width="18" height="18" strokeWidth="1.5"/><span>{item.caption}</span></> : item.label}</Link>
+        aria-current={active ? 'page' : undefined}>{mobile && 'icon' in item ? <><Icon name={item.icon} width="18" height="18" strokeWidth="1.5"/><span>{item.label}</span></> : item.label}</Link>
     })
   }
 
@@ -75,9 +75,9 @@ export function Shell() {
         <nav aria-label="Publishing" className="primary-nav">{links(publishing)}</nav>
         <div className="header-controls">
           {session ? <Button type="button" variant="outline" className="owner-pill" onClick={lock}
-            aria-label="Lock owner session"><Icon name="unlock"/> Owner unlocked</Button> :
+            aria-label="Lock owner session" title="Signed in as owner. Click to sign out."><Icon name="unlock"/> Signed in as owner</Button> :
             <Link to={pathname === '/credentials' ? '/credentials' : '/monitoring'} hash="owner-token"
-              className="button button-outline owner-pill" aria-label="Unlock owner session"><Icon name="lock"/> Owner locked</Link>}
+              className="button button-outline owner-pill" aria-label="Unlock owner session" title="Sign in with your owner token to manage credentials and publishing actions"><Icon name="lock"/> Owner sign-in</Link>}
           <ThemeToggle/>
         </div>
       </div>

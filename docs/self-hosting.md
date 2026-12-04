@@ -33,10 +33,14 @@ to a systemd user service; choose a suitable location for other setups.
 ```sh
 mkdir -p ~/.config/kirzner
 install -m 600 /dev/null ~/.config/kirzner/master-key.env
+openssl rand -hex 32
 ```
 
-Edit that file with `KIRZNER_MASTER_KEY=...` and load it through the service's
-`EnvironmentFile=` directive.
+Put the generated value in that file as `KIRZNER_MASTER_KEY=...` and load it
+through the service's `EnvironmentFile=` directive.
+
+Bluesky, GitHub Releases, and manual handoffs work right away. X and WeChat OA
+are optional and can be connected later in **Credentials**.
 
 ## First workspace setup
 
@@ -49,6 +53,17 @@ kirzner workspace settings show
 kirzner workspace settings set --brand-name "Example Studio" \
   --site-url https://example.com --enabled-channels bluesky,linkedin
 ```
+
+## Agents
+
+Issue an agent token with `kirzner credentials issue-token --scope agent
+--actor <actor_id>`. The CLI prints a `kz_agent_` bearer token; keep it secret
+and send it in the `Authorization: Bearer <token>` header. Agents can create a
+workspace with `POST /api/workspace`, create articles with `POST /api/articles`,
+and prepare publishing packages with `POST /api/articles/{id}/package`. The
+`kirzner publish package` command creates a package from an approved experiment
+for owner review. Drafts, packages, and items waiting for approval appear in
+the publishing queue.
 
 ## Backup and restore
 

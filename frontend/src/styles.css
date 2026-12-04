@@ -375,13 +375,13 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
     bottom: var(--nav-offset);
     max-width: 460px;
     margin-inline: auto;
-    grid-template-columns: repeat(5, auto);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     padding: 4px;
     background: var(--report-topbar-bg);
     border: 1px solid var(--glass-border);
     box-shadow: 0 10px 30px var(--glass-shadow);
   }
-  .mobile-nav .nav-item { min-width: 0; min-height: 48px; padding: 6px; border-radius: var(--radius-pill); flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+  .mobile-nav .nav-item { min-width: 0; min-height: 48px; padding: 6px 2px; border-radius: var(--radius-pill); flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
   .mobile-nav-item span { font-size: 11px; line-height: 1.1; font-weight: 500; white-space: nowrap; }
   .page, .workspace-links { padding-bottom: var(--nav-clearance); }
   .toast { bottom: var(--nav-clearance); }
