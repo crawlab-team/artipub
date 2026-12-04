@@ -93,18 +93,17 @@ pub async fn publish_bluesky_reply(
     {
         return Err(BlueskyCampaignPublishError::ApprovalMismatch);
     }
-    let request_key = format!(
-        "sha256:{}",
-        sha256(&serde_json::to_vec(&(
-            "kirzner-bluesky-reply-v1",
-            &credential.id,
-            &reply.root.uri,
-            &reply.root.cid,
-            &reply.parent.uri,
-            &reply.parent.cid,
-            text,
-        ))?)
-    );
+    let request_key_json = serde_json::to_vec(&(
+        "kirzner-bluesky-reply-v1",
+        &credential.id,
+        &reply.root.uri,
+        &reply.root.cid,
+        &reply.parent.uri,
+        &reply.parent.cid,
+        text,
+    ))
+    .map_err(Error::from)?;
+    let request_key = format!("sha256:{}", sha256(&request_key_json));
     let store = database
         .open(credentials::crypto::Keys::from_env()?)
         .await?;
