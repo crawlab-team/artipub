@@ -501,6 +501,52 @@ impl Bluesky {
         Ok(())
     }
 
+    async fn verify_external_reply(&self, reply: &BlueskyReply) -> Result<(), String> {
+        let uris = if reply.parent.uri == reply.root.uri {
+            reply.parent.uri.clone()
+        } else {
+            format!("{},{}", reply.parent.uri, reply.root.uri)
+        };
+        let (_, posts): (_, PublicPosts) = self
+            .read(self.query(PUBLIC_API, "app.bsky.feed.getPosts", &[("uris", &uris)]))
+            .await
+            .map_err(|error| self.diagnostic(&error, "thread lookup"))?;
+        let find = |reference: &crate::campaign::StrongRef| {
+            posts
+                .posts
+                .iter()
+                .find(|post| post.receipt.uri == reference.uri && post.receipt.cid == reference.cid)
+        };
+        let parent = find(&reply.parent)
+            .ok_or("Bluesky AppView could not confirm the external reply parent")?;
+        if find(&reply.root).is_none() {
+            return Err("Bluesky AppView could not confirm the external reply root".into());
+        }
+        let recorded_root = parent
+            .record
+            .get("reply")
+            .and_then(|value| value.get("root"));
+        match recorded_root {
+            Some(root)
+                if root.get("uri").and_then(Value::as_str) == Some(reply.root.uri.as_str())
+                    && root.get("cid").and_then(Value::as_str) == Some(reply.root.cid.as_str()) => {
+            }
+            Some(_) => {
+                return Err(
+                    "Bluesky reply root does not match the parent's recorded thread root".into(),
+                );
+            }
+            None if reply.root == reply.parent => {}
+            None => {
+                return Err(
+                    "Bluesky reply root must equal the parent when the parent is not a reply"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn lookup(
         &self,
         intent: &BlueskyIntent,
@@ -723,6 +769,44 @@ impl Bluesky {
         let lookup = self.lookup(&intent, Some(&receipt.cid)).await;
         staged_readback(&intent, lookup, Some(&receipt))
     }
+
+    pub(crate) async fn publish_staged_reply(
+        &self,
+        account: &str,
+        text: &str,
+        request_key: &str,
+        reply: BlueskyReply,
+    ) -> Result<Evidence, String> {
+        let mut intent = self.resolve(account, text, request_key).await?;
+        if !reply.root.valid_external() || !reply.parent.valid_external() {
+            return Err("Bluesky reply references must be valid AT post URIs and CIDs".into());
+        }
+        intent.reply = Some(reply.clone());
+        self.verify_external_reply(&reply).await?;
+        let lookup = self.lookup(&intent, None).await;
+        if !matches!(lookup, Lookup::Missing) {
+            return staged_readback(&intent, lookup, None);
+        }
+        let token = Zeroizing::new(self.session(&intent).await?);
+        let embed = match self.card(text).await {
+            Some(card) => self.upload_card(&intent, &token, card).await,
+            None => None,
+        };
+        let lookup = self.lookup(&intent, None).await;
+        if !matches!(lookup, Lookup::Missing) {
+            return staged_readback(&intent, lookup, None);
+        }
+        let receipt = self.create(&intent, &token, embed).await.map_err(|error| {
+            let status = if error.rejected {
+                "rejected"
+            } else {
+                "unknown write"
+            };
+            staged_diagnostic(&intent, status, &error.reason, None)
+        })?;
+        let lookup = self.lookup(&intent, Some(&receipt.cid)).await;
+        staged_readback(&intent, lookup, Some(&receipt))
+    }
 }
 
 fn staged_readback(
@@ -815,7 +899,7 @@ fn valid_receipt(receipt: &Receipt, intent: &BlueskyIntent) -> bool {
     valid_cid(&receipt.cid) && receipt.uri == at_uri(intent)
 }
 
-pub(super) fn valid_cid(cid: &str) -> bool {
+pub(crate) fn valid_cid(cid: &str) -> bool {
     let Some(encoded) = cid.strip_prefix('b').filter(|cid| cid.len() == 58) else {
         return false;
     };

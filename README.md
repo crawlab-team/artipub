@@ -256,6 +256,7 @@ the approval hash for a staged Bluesky item. Pass the reviewed hash with
 `--approval-hash` to publish using a stored app password. Kirzner records
 the URL after Bluesky's public AppView confirms the post. See
 [Bluesky credentials and publishing](docs/credentials.md#publish-a-staged-bluesky-post).
+To reply to an existing public post, use `kirzner publish bluesky --reply-to <parent-at-uri> --reply-cid <parent-cid> --text <text>`; add `--root-uri` and `--root-cid` when replying within an existing thread. The command prints a review hash first; pass it back with `--approval-hash` to publish.
 
 - At the top level, provide `slug`, `title`, `start_date`, `end_date`, and
   `posts`. `id` defaults to the slug and `description` is optional. Use

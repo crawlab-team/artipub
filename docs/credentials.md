@@ -548,6 +548,18 @@ For an approved or failed item, you can also send
 `POST /api/campaigns/<id>/posts/<post-id>/channels/bluesky/mark-posted`
 with `{"posted_url":"<url>"}`.
 
+For a reply to a post outside a tracked campaign, first review a hash with:
+
+```sh
+kirzner publish bluesky --reply-to <parent-at-uri> --reply-cid <parent-cid> \
+  [--root-uri <root-at-uri> --root-cid <root-cid>] --text <text>
+```
+
+Then repeat the command with `--approval-hash <sha256>`. When root references
+are omitted, the parent is treated as the root. The command verifies the public
+parent and root references and uses a deterministic record key so a retry
+checks the same post before writing.
+
 ## 6. Threat model
 
 | Threat | Mitigation | Residual risk or non-goal |
@@ -633,3 +645,14 @@ KMS-backed key selection remains future and optional.
   and monitoring tokens receive `403` on all credential routes, and that
   capture rejects changed sessions, expired or reused state and missing CSRF
   tokens on completion.
+For a reply to a post outside a tracked campaign, first review a hash with:
+
+```sh
+kirzner publish bluesky --reply-to <parent-at-uri> --reply-cid <parent-cid> \
+  [--root-uri <root-at-uri> --root-cid <root-cid>] --text <text>
+```
+
+Then repeat the command with `--approval-hash <sha256>`. When root references
+are omitted, the parent is treated as the root. The command verifies the public
+parent and root references and uses a deterministic record key so a retry
+checks the same post before writing.

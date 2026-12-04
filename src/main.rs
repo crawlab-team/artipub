@@ -60,6 +60,9 @@ const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>
     [--allow-draft] [--allow-held] [--reply-to <tweet-id>] [--approval-hash <sha256>]\n  \
     kirzner publish bluesky --campaign <slug> --post <post-slug> [--credential <id>] \
     [--allow-draft] [--allow-held] [--approval-hash <sha256>]\n  \
+    kirzner publish bluesky --reply-to <parent-at-uri> --reply-cid <parent-cid> \
+    [--root-uri <root-at-uri> --root-cid <root-cid>] --text <text> [--credential <id>] \
+    [--approval-hash <sha256>]\n  \
     kirzner credentials issue-token --scope <owner|agent|monitoring> --actor <actor_id> \
     [--capabilities <comma-separated-allowlist>]";
 
@@ -1334,6 +1337,14 @@ async fn x_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error:
 }
 
 async fn bluesky_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    if args.iter().any(|arg| {
+        matches!(
+            arg.to_str(),
+            Some("--reply-cid" | "--root-uri" | "--root-cid" | "--text")
+        )
+    }) {
+        return bluesky_external_reply_cli(data, args).await;
+    }
     let (flags, campaign) = PublishPostFlags::bluesky(args)?;
     let post_slug = text(flags.post)?;
     let business = if flags.hash.is_some() {
@@ -1371,6 +1382,105 @@ async fn bluesky_cli(data: &Path, args: &[OsString]) -> Result<(), Box<dyn std::
         println!("{}", serde_json::to_string_pretty(&receipt)?);
     } else {
         println!("{}", post.approval_hash(&credential)?);
+    }
+    Ok(())
+}
+
+struct ExternalReplyFlags<'a> {
+    parent_uri: &'a str,
+    parent_cid: &'a str,
+    root_uri: Option<&'a str>,
+    root_cid: Option<&'a str>,
+    text: &'a str,
+    credential: Option<&'a str>,
+    hash: Option<&'a str>,
+}
+
+impl<'a> ExternalReplyFlags<'a> {
+    fn parse(args: &'a [OsString]) -> io::Result<Self> {
+        let mut values = BTreeMap::new();
+        let mut index = 0;
+        while index < args.len() {
+            let key = text(&args[index])?;
+            if ![
+                "--reply-to",
+                "--reply-cid",
+                "--root-uri",
+                "--root-cid",
+                "--text",
+                "--credential",
+                "--approval-hash",
+            ]
+            .contains(&key)
+                || values.contains_key(key)
+                || index + 1 >= args.len()
+            {
+                return Err(usage());
+            }
+            let value = text(&args[index + 1])?;
+            if value.is_empty() || (key != "--text" && value.starts_with('-')) {
+                return Err(usage());
+            }
+            values.insert(key, value);
+            index += 2;
+        }
+        let root_uri = values.get("--root-uri").copied();
+        let root_cid = values.get("--root-cid").copied();
+        if root_uri.is_some() != root_cid.is_some() {
+            return Err(usage());
+        }
+        Ok(Self {
+            parent_uri: *values.get("--reply-to").ok_or_else(usage)?,
+            parent_cid: *values.get("--reply-cid").ok_or_else(usage)?,
+            root_uri,
+            root_cid,
+            text: *values.get("--text").ok_or_else(usage)?,
+            credential: values.get("--credential").copied(),
+            hash: values.get("--approval-hash").copied(),
+        })
+    }
+}
+
+async fn bluesky_external_reply_cli(
+    data: &Path,
+    args: &[OsString],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let flags = ExternalReplyFlags::parse(args)?;
+    let parent = campaign::StrongRef {
+        uri: flags.parent_uri.to_owned(),
+        cid: flags.parent_cid.to_owned(),
+    };
+    let root = match (flags.root_uri, flags.root_cid) {
+        (Some(uri), Some(cid)) => campaign::StrongRef {
+            uri: uri.to_owned(),
+            cid: cid.to_owned(),
+        },
+        _ => parent.clone(),
+    };
+    let reply = campaign::BlueskyReply { root, parent };
+    let business = if flags.hash.is_some() {
+        open_business_store(data).await?
+    } else {
+        let url = format!("sqlite://{}", data.join("kirzner.sqlite3").display());
+        BusinessStore::connect_readonly(&url).await?
+    };
+    let database = business.credential_database();
+    let credential =
+        campaigns_track::bluesky_campaign_credential(&database, flags.credential).await?;
+    let hash = campaigns_track::bluesky_reply_approval_hash(&credential, &reply, flags.text)?;
+    if let Some(expected) = flags.hash {
+        let receipt = campaigns_track::publish_bluesky_reply(
+            &database,
+            &credentials::Actor::system(),
+            &credential,
+            reply,
+            flags.text,
+            expected,
+        )
+        .await?;
+        println!("{}", serde_json::to_string_pretty(&receipt)?);
+    } else {
+        println!("{hash}");
     }
     Ok(())
 }
@@ -1564,6 +1674,56 @@ mod tests {
         ] {
             let args: Vec<_> = args.iter().copied().map(OsString::from).collect();
             assert!(PublishPostFlags::bluesky(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn external_bluesky_reply_flags_require_refs_text_and_paired_root() {
+        let valid = [
+            "--reply-to",
+            "at://did:plc:abc/app.bsky.feed.post/234567abcdefgh",
+            "--reply-cid",
+            &format!("b{}", "a".repeat(58)),
+            "--text",
+            "-reply text",
+        ];
+        let parsed = ExternalReplyFlags::parse(&valid.map(OsString::from)).unwrap();
+        assert_eq!(parsed.text, "-reply text");
+        assert!(parsed.root_uri.is_none() && parsed.root_cid.is_none());
+        for invalid in [
+            vec![
+                "--reply-to",
+                "at://did:plc:abc/app.bsky.feed.post/234567abcdefgh",
+                "--text",
+                "hello",
+            ],
+            vec![
+                "--reply-to",
+                "parent",
+                "--reply-cid",
+                "cid",
+                "--root-uri",
+                "root",
+                "--text",
+                "hello",
+            ],
+            vec![
+                "--campaign",
+                "c",
+                "--reply-to",
+                "parent",
+                "--reply-cid",
+                "cid",
+                "--text",
+                "hello",
+            ],
+        ] {
+            assert!(
+                ExternalReplyFlags::parse(
+                    &invalid.into_iter().map(OsString::from).collect::<Vec<_>>()
+                )
+                .is_err()
+            );
         }
     }
 

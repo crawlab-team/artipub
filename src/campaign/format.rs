@@ -171,6 +171,18 @@ pub struct StrongRef {
 }
 
 impl StrongRef {
+    pub(crate) fn valid_external(&self) -> bool {
+        let Some(rest) = self.uri.strip_prefix("at://") else {
+            return false;
+        };
+        let Some((did, path)) = rest.split_once('/') else {
+            return false;
+        };
+        let Some(rkey) = path.strip_prefix("app.bsky.feed.post/") else {
+            return false;
+        };
+        BlueskyIntent::valid_did(did) && BlueskyIntent::valid_rkey(rkey) && valid_cid(&self.cid)
+    }
     pub(super) fn record_key(&self, did: &str) -> Option<&str> {
         let prefix = format!("at://{did}/{}/", BlueskyIntent::COLLECTION);
         self.uri
@@ -416,7 +428,7 @@ impl BlueskyIntent {
         self.collection.as_deref().unwrap_or(Self::COLLECTION)
     }
 
-    pub(super) fn valid_did(did: &str) -> bool {
+    pub(crate) fn valid_did(did: &str) -> bool {
         did.strip_prefix("did:plc:").is_some_and(|id| {
             !id.is_empty()
                 && id
@@ -438,7 +450,7 @@ impl BlueskyIntent {
                 .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
     }
 
-    fn valid_rkey(key: &str) -> bool {
+    pub(crate) fn valid_rkey(key: &str) -> bool {
         Self::valid_tid(key)
             || key
                 .strip_prefix("kirzner-")

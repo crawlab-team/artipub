@@ -1,6 +1,6 @@
 use super::{CampaignStore, Error, MarkPosted, Result, Transition, assets, prefill::hold_note};
 use crate::{
-    campaign::{ApprovedImage, BlueskyEvidence, BlueskyImage, valid_bluesky_text},
+    campaign::{ApprovedImage, BlueskyEvidence, BlueskyImage, BlueskyReply, valid_bluesky_text},
     credentials,
     storage::sha256,
 };
@@ -49,6 +49,114 @@ pub struct BlueskyCampaignReceipt {
     pub campaign_recorded: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct BlueskyReplyReceipt {
+    pub uri: String,
+    pub cid: String,
+    pub url: String,
+    pub approval_hash: String,
+    pub reply: BlueskyReply,
+}
+
+pub fn bluesky_reply_approval_hash(
+    credential: &credentials::Credential,
+    reply: &BlueskyReply,
+    text: &str,
+) -> Result<String> {
+    if !valid_bluesky_text(text) || !reply.root.valid_external() || !reply.parent.valid_external() {
+        return Err(Error::invalid("Invalid Bluesky reply text or reference"));
+    }
+    let bytes = serde_json::to_vec(&(
+        "kirzner-bluesky-reply-v1",
+        &credential.id,
+        &credential.account_label,
+        &reply.root.uri,
+        &reply.root.cid,
+        &reply.parent.uri,
+        &reply.parent.cid,
+        text,
+    ))?;
+    Ok(sha256(&bytes))
+}
+
+pub async fn publish_bluesky_reply(
+    database: &credentials::Database,
+    actor: &credentials::Actor,
+    credential: &credentials::Credential,
+    reply: BlueskyReply,
+    text: &str,
+    hash: &str,
+) -> PublishResult<BlueskyReplyReceipt> {
+    if bluesky_reply_approval_hash(credential, &reply, text)
+        .map_err(BlueskyCampaignPublishError::Campaign)?
+        != hash
+    {
+        return Err(BlueskyCampaignPublishError::ApprovalMismatch);
+    }
+    let request_key = format!(
+        "sha256:{}",
+        sha256(&serde_json::to_vec(&(
+            "kirzner-bluesky-reply-v1",
+            &credential.id,
+            &reply.root.uri,
+            &reply.root.cid,
+            &reply.parent.uri,
+            &reply.parent.cid,
+            text,
+        ))?)
+    );
+    let store = database
+        .open(credentials::crypto::Keys::from_env()?)
+        .await?;
+    let mut outcome = None;
+    let audit = store
+        .use_bluesky(
+            actor,
+            &credential.id,
+            &credential.account_label,
+            async |client| {
+                let result = client
+                    .publish_staged_reply(
+                        &credential.account_label,
+                        text,
+                        &request_key,
+                        reply.clone(),
+                    )
+                    .await;
+                let status = result
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(|_| credentials::Error::ProviderUnavailable);
+                outcome = Some(result);
+                status
+            },
+        )
+        .await;
+    match outcome {
+        Some(Ok(evidence)) => {
+            let receipt = BlueskyReplyReceipt {
+                uri: evidence.receipt.uri,
+                cid: evidence.receipt.cid,
+                url: evidence.url,
+                approval_hash: hash.to_owned(),
+                reply,
+            };
+            match audit {
+                Ok(()) => Ok(receipt),
+                Err(source) => Err(BlueskyCampaignPublishError::ReplyReconcile {
+                    receipt: Box::new(receipt),
+                    source: Box::new(source),
+                }),
+            }
+        }
+        Some(Err(reason)) => Err(BlueskyCampaignPublishError::Publish(reason)),
+        None => {
+            audit?;
+            unreachable!("credential admission must either run the Bluesky operation or fail");
+        }
+    }
+}
+
 impl BlueskyCampaignReceipt {
     fn confirmed(evidence: BlueskyEvidence, hash: &str) -> Self {
         Self {
@@ -85,6 +193,17 @@ pub enum BlueskyCampaignPublishError {
     )]
     Reconcile {
         receipt: Box<BlueskyCampaignReceipt>,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    #[error(
+        "Bluesky confirmed {uri}, CID {cid}, URL {url}. {source}. Preserve this receipt; do not rerun the publish command.",
+        uri = .receipt.uri,
+        cid = .receipt.cid,
+        url = .receipt.url,
+    )]
+    ReplyReconcile {
+        receipt: Box<BlueskyReplyReceipt>,
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
@@ -344,6 +463,7 @@ mod tests {
     use super::*;
     use crate::{
         BusinessStore,
+        campaign::StrongRef,
         credentials::{
             Actor, Credential, Payload, Store,
             crypto::{Keys, MasterKey},
@@ -352,6 +472,78 @@ mod tests {
     };
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::fs;
+
+    #[test]
+    fn external_reply_hash_requires_valid_refs_and_tracks_approved_fields() {
+        let credential = Credential {
+            id: "credential-id".into(),
+            provider: "bluesky".into(),
+            kind: "app_password".into(),
+            account_label: "founder.example".into(),
+            status: "valid".into(),
+            current_version: Some(1),
+            expires_at: None,
+            last_used_at: None,
+            last_checked_at: None,
+            last_error_code: None,
+            last_error_summary: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            revoked_at: None,
+        };
+        let reference = |did: &str| StrongRef {
+            uri: format!("at://{did}/app.bsky.feed.post/2222222222222"),
+            cid: "bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        };
+        let reply = BlueskyReply {
+            root: reference("did:plc:abcdefgh"),
+            parent: reference("did:plc:abcdefgh"),
+        };
+        let hash = bluesky_reply_approval_hash(&credential, &reply, "hello").unwrap();
+        assert_ne!(
+            hash,
+            bluesky_reply_approval_hash(&credential, &reply, "hello!").unwrap()
+        );
+        let mut changed = reply.clone();
+        changed.parent.uri = reference("did:plc:bcdefghi").uri;
+        assert_ne!(
+            hash,
+            bluesky_reply_approval_hash(&credential, &changed, "hello").unwrap()
+        );
+        let mut changed = reply.clone();
+        changed.root.uri = reference("did:plc:bcdefghi").uri;
+        assert_ne!(
+            hash,
+            bluesky_reply_approval_hash(&credential, &changed, "hello").unwrap()
+        );
+        let mut changed = reply.clone();
+        changed.parent.cid.pop();
+        changed.parent.cid.push('b');
+        assert_ne!(
+            hash,
+            bluesky_reply_approval_hash(&credential, &changed, "hello").unwrap()
+        );
+        let mut changed = reply.clone();
+        changed.root.cid.pop();
+        changed.root.cid.push('b');
+        assert_ne!(
+            hash,
+            bluesky_reply_approval_hash(&credential, &changed, "hello").unwrap()
+        );
+        let mut changed_credential = credential.clone();
+        changed_credential.id.push_str("-other");
+        assert_ne!(
+            hash,
+            bluesky_reply_approval_hash(&changed_credential, &reply, "hello").unwrap()
+        );
+        let mut changed = reply.clone();
+        changed.parent.cid.push('a');
+        assert!(bluesky_reply_approval_hash(&credential, &changed, "hello").is_err());
+        let mut invalid = reply.clone();
+        invalid.parent.uri = "https://example.com/post".into();
+        assert!(bluesky_reply_approval_hash(&credential, &invalid, "hello").is_err());
+        assert!(bluesky_reply_approval_hash(&credential, &reply, &"a".repeat(301)).is_err());
+    }
 
     fn staged(status: &str, notes: &str, copy: &str) -> StagedItem {
         StagedItem {
