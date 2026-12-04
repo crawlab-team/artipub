@@ -545,6 +545,49 @@ mod tests {
         assert!(bluesky_reply_approval_hash(&credential, &reply, &"a".repeat(301)).is_err());
     }
 
+    #[tokio::test]
+    async fn external_reply_approval_mismatch_precedes_key_or_network_use() {
+        let business = BusinessStore::connect("sqlite::memory:").await.unwrap();
+        let credential = Credential {
+            id: "credential-id".into(),
+            provider: "bluesky".into(),
+            kind: "app_password".into(),
+            account_label: "founder.example".into(),
+            status: "valid".into(),
+            current_version: Some(1),
+            expires_at: None,
+            last_used_at: None,
+            last_checked_at: None,
+            last_error_code: None,
+            last_error_summary: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            revoked_at: None,
+        };
+        let strong_ref = StrongRef {
+            uri: "at://did:plc:abcdefgh/app.bsky.feed.post/2222222222222".into(),
+            cid: "bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        };
+        let reply = BlueskyReply {
+            root: strong_ref.clone(),
+            parent: strong_ref,
+        };
+        let error = publish_bluesky_reply(
+            &business.credential_database(),
+            &Actor::system(),
+            &credential,
+            reply,
+            "hello",
+            "not-the-approval-hash",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            BlueskyCampaignPublishError::ApprovalMismatch
+        ));
+    }
+
     fn staged(status: &str, notes: &str, copy: &str) -> StagedItem {
         StagedItem {
             campaign_id: "campaign-id".into(),
