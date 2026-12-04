@@ -129,6 +129,22 @@ impl From<Error> for ApiError {
                 StatusCode::BAD_GATEWAY,
                 "Provider verification failed temporarily",
             ),
+            Error::WechatIpNotAllowed => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "WeChat rejected the source IP (40164). Check the Official Account IP allowlist (IP白名单).",
+            ),
+            Error::WechatInvalidAppId => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "WeChat rejected the AppID (40013). Check the Official Account AppID.",
+            ),
+            Error::WechatInvalidAppSecret => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "WeChat rejected the AppSecret (40125). Check the Official Account AppSecret.",
+            ),
+            Error::WechatNetwork => (
+                StatusCode::BAD_GATEWAY,
+                "Could not reach WeChat. Check the network and KIRZNER_WECHAT_PROXY_URL.",
+            ),
             Error::Key | Error::KeyLimit => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Credential master key is unavailable for this operation",
@@ -423,13 +439,11 @@ async fn create(
 ) -> ApiResult<impl IntoResponse> {
     let bytes = body(bytes)?;
     let input: CreateInput<'_> = request_json(&headers, &bytes)?;
-    if matches!(input.provider, Provider::LinkedIn | Provider::X)
-        || input.provider.is_browser_session()
-        || input.provider.kind() != input.kind
-    {
+    if !input.provider.supports_manual_entry(&input.kind) {
         return Err(Error::Invalid.into());
     }
-    let payload = Payload::parse(input.provider, input.payload.get().as_bytes())?;
+    let payload =
+        Payload::parse_for_kind(input.provider, &input.kind, input.payload.get().as_bytes())?;
     let store = state.store().await?;
     let check = state.verifier.verify(&payload).await?;
     Ok((
@@ -456,10 +470,10 @@ async fn replace(
         return Err(Error::Conflict.into());
     }
     let provider = Provider::parse(&current.provider)?;
-    if matches!(provider, Provider::LinkedIn | Provider::X) || provider.is_browser_session() {
+    if !provider.supports_manual_entry(&current.kind) {
         return Err(Error::Invalid.into());
     }
-    let payload = Payload::parse(provider, input.payload.get().as_bytes())?;
+    let payload = Payload::parse_for_kind(provider, &current.kind, input.payload.get().as_bytes())?;
     let checked = state.verifier.verify(&payload).await?;
     Ok(Json(
         store

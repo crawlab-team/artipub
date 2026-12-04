@@ -68,7 +68,7 @@ impl Store {
         let mut tx = self.database.pool.begin().await?;
         self.active(&mut tx).await?;
         let row = metadata(&mut tx, id).await?;
-        if !provider.is_browser_session() || row.provider != provider.as_str() {
+        if row.kind != "browser_session" || row.provider != provider.as_str() {
             return Err(Error::Target);
         }
         let session = self.match_payload(&mut tx, Some(&row), TargetAction::BrowserPrefill, |payload| {
