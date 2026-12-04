@@ -16,6 +16,7 @@ import { OpportunitiesPage } from './pages/opportunities'
 import { ExperimentsPage } from './pages/experiments'
 import { HandoffsPage } from './pages/handoffs'
 import { ResultsPage } from './pages/results'
+import { SettingsPage } from './pages/settings'
 import './styles.css'
 
 function WorkspaceRoot() {
@@ -52,6 +53,7 @@ const routes = [
     attempt: typeof search.attempt === 'string' ? search.attempt : undefined,
   }), component: HandoffsPage }),
   createRoute({ getParentRoute, path: '/results', component: ResultsPage }),
+  createRoute({ getParentRoute, path: '/settings', component: SettingsPage }),
 ]
 const router = createRouter({ routeTree: rootRoute.addChildren(routes), scrollRestoration: true })
 

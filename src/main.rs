@@ -13,6 +13,8 @@ use std::{
 };
 
 const USAGE: &str = "Usage:\n  kirzner\n  kirzner article import <markdown-path>\n  \
+    kirzner workspace settings show [--json]\n  \
+    kirzner workspace settings set [--brand-name <v>] [--site-url <v>] [--enabled-channels <csv>] [--voice-notes <v>] [--schedule-notes <v>]\n  \
     kirzner publish package --experiment <id> --version <n> --article <id-or-path> \
     --platform <generic|juejin|zhihu|csdn|segmentfault|cnblogs|v2ex|jianshu| \
     oschina|wechat_oa> \
@@ -505,6 +507,55 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         && group == "credentials"
     {
         credentials_cli(&data, rest).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [group, noun, verb, rest @ ..] = args.as_slice()
+        && group == "workspace"
+        && noun == "settings"
+    {
+        let store = open_business_store(&data).await?;
+        let mut workspace = store.load_workspace("local").await?;
+        if verb == "show" {
+            if !rest.is_empty() && rest != [OsString::from("--json")] {
+                return Err(usage().into());
+            }
+            println!("{}", serde_json::to_string_pretty(&workspace.settings)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        if verb != "set" || rest.len() % 2 != 0 {
+            return Err(usage().into());
+        }
+        let mut settings = workspace.settings.clone();
+        let mut provided = BTreeMap::new();
+        for pair in rest.chunks_exact(2) {
+            let key = text(&pair[0])?;
+            let value = text(&pair[1])?;
+            if provided.insert(key, ()).is_some() {
+                return Err(usage().into());
+            }
+            match key {
+                "--brand-name" => settings.brand_name = value.into(),
+                "--site-url" => settings.site_url = value.into(),
+                "--voice-notes" => settings.voice_notes = value.into(),
+                "--schedule-notes" => settings.schedule_notes = value.into(),
+                "--enabled-channels" => {
+                    settings.enabled_channels = if value.is_empty() {
+                        vec![]
+                    } else {
+                        value.split(',').map(str::to_owned).collect()
+                    }
+                }
+                _ => return Err(usage().into()),
+            }
+        }
+        let expected = workspace.revision;
+        let applied =
+            kirzner::marketing::apply(&mut workspace, Command::SaveSettings { settings })?;
+        if applied.changed {
+            workspace.revision += 1;
+            store.commit_workspace(expected, &workspace).await?;
+        }
+        println!("{}", serde_json::to_string_pretty(&workspace.settings)?);
         return Ok(ExitCode::SUCCESS);
     }
     if let [group, command, rest @ ..] = args.as_slice()

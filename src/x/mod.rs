@@ -18,8 +18,7 @@ use time::{Duration, OffsetDateTime};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
-pub const REDIRECT_URI: &str =
-    "https://hp-code-2.tail6262a7.ts.net:4317/api/credentials/oauth/x/callback";
+pub const REDIRECT_PATH: &str = "/api/credentials/oauth/x/callback";
 const SCOPE: &str = "tweet.read tweet.write users.read media.write offline.access";
 pub(crate) const REFRESH_BUFFER: Duration = Duration::minutes(5);
 
@@ -133,7 +132,13 @@ impl X {
         })
     }
 
-    pub(crate) fn authorize_url(&self, client_id: &str, state: &str, challenge: &str) -> Url {
+    pub(crate) fn authorize_url(
+        &self,
+        client_id: &str,
+        state: &str,
+        challenge: &str,
+        redirect_uri: &str,
+    ) -> Url {
         let mut url = self
             .oauth_base
             .join("i/oauth2/authorize")
@@ -141,7 +146,7 @@ impl X {
         url.query_pairs_mut().extend_pairs([
             ("response_type", "code"),
             ("client_id", client_id),
-            ("redirect_uri", REDIRECT_URI),
+            ("redirect_uri", redirect_uri),
             ("scope", SCOPE),
             ("state", state),
             ("code_challenge", challenge),
@@ -155,6 +160,7 @@ impl X {
         app: &Payload,
         code: &str,
         verifier: &str,
+        redirect_uri: &str,
     ) -> Result<Payload, Error> {
         let token = self
             .token_request(
@@ -162,7 +168,7 @@ impl X {
                 &[
                     ("grant_type", "authorization_code"),
                     ("code", code),
-                    ("redirect_uri", REDIRECT_URI),
+                    ("redirect_uri", redirect_uri),
                     ("code_verifier", verifier),
                 ],
             )

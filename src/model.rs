@@ -365,6 +365,28 @@ pub struct Workspace {
     pub draft_reviews: Vec<DraftReview>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub articles: Vec<ArticleRecord>,
+    #[serde(default, skip_serializing_if = "WorkspaceSettings::is_default")]
+    pub settings: WorkspaceSettings,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkspaceSettings {
+    pub brand_name: String,
+    pub site_url: String,
+    pub enabled_channels: Vec<String>,
+    pub voice_notes: String,
+    pub schedule_notes: String,
+}
+
+impl WorkspaceSettings {
+    pub fn is_default(&self) -> bool {
+        self.brand_name.is_empty()
+            && self.site_url.is_empty()
+            && self.enabled_channels.is_empty()
+            && self.voice_notes.is_empty()
+            && self.schedule_notes.is_empty()
+    }
 }
 
 impl Workspace {
@@ -381,6 +403,7 @@ impl Workspace {
             adopted_learning: vec![],
             draft_reviews: vec![],
             articles: vec![],
+            settings: WorkspaceSettings::default(),
         }
     }
 }
@@ -395,6 +418,9 @@ pub struct Mutation {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    SaveSettings {
+        settings: WorkspaceSettings,
+    },
     SaveBrief {
         brief: Brief,
     },

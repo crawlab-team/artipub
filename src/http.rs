@@ -295,6 +295,7 @@ pub fn router_with_allowed_origins(
         .route("/experiments", get(index))
         .route("/handoffs", get(index))
         .route("/results", get(index))
+        .route("/settings", get(index))
         .route("/brief", get(index))
         .route("/articles", get(index))
         .route("/articles/new", get(index))
@@ -385,7 +386,8 @@ fn agent_workspace_command(command: &Command) -> bool {
         | Command::VerifyDraft { .. }
         | Command::UnknownDraft { .. }
         | Command::ReconcileDraft { .. } => true,
-        Command::DecideOpportunity { .. }
+        Command::SaveSettings { .. }
+        | Command::DecideOpportunity { .. }
         | Command::DecideProposal { .. }
         | Command::DecideNext { .. }
         | Command::AdoptLearning { .. }

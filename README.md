@@ -29,6 +29,11 @@ its BSD-3-Clause notice; Kirzner core is MIT licensed. See
 
 ## Run locally
 
+See the [self-hosting guide](docs/self-hosting.md) for install, configuration,
+workspace setup, backup, and deploy guidance. Kirzner binds to loopback by
+default; never expose it directly to the public internet without adding
+authentication.
+
 Requires Rust 1.95.0, Node 22.12+, and npm. SQLite is embedded.
 
 ```sh
@@ -299,12 +304,15 @@ Kirzner uses `data`. The database is `<data-dir>/kirzner.sqlite3`; uploaded
 files are in `<data-dir>/files`. Migrations run at startup. `KIRZNER_DATA_DIR`,
 `KIRZNER_PORT`, and `KIRZNER_FRONTEND_DIR` customize local paths and port; set
 `KIRZNER_ALLOWED_ORIGINS` to allow exact origins when a tailnet reverse proxy
-serves the UI. The app binds IPv4 loopback and serves one local workspace.
+serves the UI. `KIRZNER_WECHAT_PROXY_URL` configures an optional WeChat API
+proxy, and `KIRZNER_PUBLIC_BASE_URL` supplies an OAuth callback origin. The app
+binds IPv4 loopback and serves one local workspace.
 
 ## Backup
 
 Stop Kirzner first. Back up the SQLite database and referenced files together.
-Restore into a fresh data directory.
+Restore into a fresh data directory. Back up `KIRZNER_MASTER_KEY` separately
+and restore the same value so encrypted credentials remain decryptable.
 
 ```sh
 python3 scripts/backup.py backup backups/first
