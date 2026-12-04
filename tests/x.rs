@@ -37,6 +37,15 @@ use time::OffsetDateTime;
 use tower::ServiceExt;
 use url::Url;
 
+const REDIRECT_URI: &str = "https://kirzner.tailnet.example/api/credentials/oauth/x/callback";
+static OAUTH_ENV: std::sync::Once = std::sync::Once::new();
+
+fn configure_oauth_env() {
+    OAUTH_ENV.call_once(|| unsafe {
+        std::env::set_var("KIRZNER_PUBLIC_BASE_URL", "https://kirzner.tailnet.example");
+    });
+}
+
 const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const APP_ID: &str = "synthetic-app";
 const APP_SECRET: &str = "synthetic-app-secret";
