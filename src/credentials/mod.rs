@@ -53,6 +53,8 @@ pub enum Error {
     WechatInvalidAppSecret,
     #[error("Could not reach WeChat. Check the network and KIRZNER_WECHAT_PROXY_URL.")]
     WechatNetwork,
+    #[error("Stored LinkedIn app redirect URI does not match OAuth configuration")]
+    LinkedInRedirectMismatch,
     #[error("LinkedIn approval hash does not match the post")]
     ApprovalMismatch,
     #[error("LinkedIn publication outcome is unknown. Check LinkedIn before trying again")]
@@ -93,6 +95,7 @@ impl Error {
             Self::WechatInvalidAppId => "wechat_invalid_app_id",
             Self::WechatInvalidAppSecret => "wechat_invalid_app_secret",
             Self::WechatNetwork => "wechat_network",
+            Self::LinkedInRedirectMismatch => "linkedin_redirect_mismatch",
             Self::ApprovalMismatch => "approval_mismatch",
             Self::PublishUnknown | Self::XPublishUnknown => "publish_unknown",
             Self::XApprovalMismatch => "approval_mismatch",
