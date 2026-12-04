@@ -179,14 +179,16 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
     let app = router_with_allowed_origins(
         AppState::new(store.clone(), directory.clone()),
         directory.join("frontend"),
-        parse_allowed_origins("https://kirzner.tailnet.example:4317,https://other.example:4317")
-            .unwrap(),
+        parse_allowed_origins(
+            "https://kirzner.tailnet.example:4317,https://other.tailnet.example:4317",
+        )
+        .unwrap(),
     );
 
     for host in [
         "127.0.0.1:4317",
         "kirzner.tailnet.example:4317",
-        "OTHER.EXAMPLE.TS.NET:4317",
+        "OTHER.TAILNET.EXAMPLE:4317",
     ] {
         for method in ["GET", "POST"] {
             let mut request = Request::builder()
@@ -283,7 +285,7 @@ fn allowed_origins_parser_rejects_non_origins() {
     ] {
         assert!(parse_allowed_origins(origin).is_err(), "accepted {origin}");
     }
-    assert!(parse_allowed_origins("https://a.ts.net,").is_err());
+    assert!(parse_allowed_origins("https://a.example,").is_err());
     assert_eq!(
         parse_allowed_origins("https://KIRZNER.example:443").unwrap()[0].serialized,
         "https://kirzner.example"
