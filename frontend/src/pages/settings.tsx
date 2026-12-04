@@ -4,7 +4,11 @@ import { PageHeading, Panel } from '../components/forms'
 import { useWorkspace } from '../store'
 import type { WorkspaceSettings } from '../types'
 
-const channels = ['bluesky', 'x', 'linkedin', 'wechat_oa', 'v2ex', 'juejin', 'zhihu', 'xiaohongshu']
+const channels = ['bluesky', 'x', 'linkedin', 'wechat_oa', 'v2ex', 'juejin', 'zhihu', 'xiaohongshu'] as const
+const channelLabels: Record<(typeof channels)[number], string> = {
+  bluesky: 'Bluesky', x: 'X', linkedin: 'LinkedIn', wechat_oa: 'WeChat OA',
+  v2ex: 'V2EX', juejin: 'Juejin', zhihu: 'Zhihu', xiaohongshu: 'Xiaohongshu',
+}
 const empty: WorkspaceSettings = { brand_name: '', site_url: '', enabled_channels: [], voice_notes: '', schedule_notes: '' }
 
 export function SettingsPage() {
@@ -36,7 +40,12 @@ export function SettingsPage() {
       <Panel title="Publishing channels">
         <p className="muted">Choose the channels relevant to this workspace.</p>
         <div className="inline" role="group" aria-label="Enabled channels">
-          {channels.map(channel => <label className="badge settings-channel" key={channel}><input type="checkbox" checked={settings.enabled_channels.includes(channel)} onChange={event => update('enabled_channels', event.target.checked ? [...settings.enabled_channels, channel] : settings.enabled_channels.filter(value => value !== channel))}/>{channel}</label>)}
+          {channels.map(channel => {
+            const selected = settings.enabled_channels.includes(channel)
+            return <Button type="button" key={channel} variant={selected ? 'default' : 'outline'} aria-pressed={selected}
+              onClick={() => update('enabled_channels', channels.filter(value =>
+                value === channel ? !selected : settings.enabled_channels.includes(value)))}>{channelLabels[channel]}</Button>
+          })}
         </div>
       </Panel>
       <Panel title="Voice and schedule">
