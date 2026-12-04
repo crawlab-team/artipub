@@ -570,6 +570,17 @@ fn resolve_oauth_redirect(
     Ok(value)
 }
 
+fn validate_linkedin_redirect_uri(stored: &str, configured: &str) -> ApiResult<()> {
+    if stored.trim() == configured.trim() {
+        return Ok(());
+    }
+    Err(ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "linkedin_redirect_mismatch",
+        "The stored LinkedIn app redirect_uri does not match the configured KIRZNER_LINKEDIN_REDIRECT_URI or KIRZNER_PUBLIC_BASE_URL callback URI; update the stored LinkedIn app or OAuth configuration",
+    ))
+}
+
 fn oauth_redirect_invalid(override_name: &str) -> ApiError {
     ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -619,6 +630,56 @@ mod oauth_redirect_tests {
             assert_eq!(error.1, "oauth_redirect_unconfigured");
             assert!(error.2.contains("KIRZNER_PUBLIC_BASE_URL"));
         }
+    }
+
+    #[test]
+    fn whitespace_override_falls_back_to_public_base() {
+        assert_eq!(
+            resolve_oauth_redirect(
+                Some(" \t "),
+                Some("https://kirzner.example/"),
+                "KIRZNER_X_REDIRECT_URI",
+                "/callback",
+            )
+            .unwrap(),
+            "https://kirzner.example/callback"
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_path_or_query_in_base_and_override() {
+        for (override_uri, base) in [
+            (Some("https://oauth.example/wrong"), None),
+            (Some("https://oauth.example/callback?state=x"), None),
+            (None, Some("https://base.example/wrong")),
+            (None, Some("https://base.example?state=x")),
+        ] {
+            assert_eq!(
+                resolve_oauth_redirect(override_uri, base, "KIRZNER_X_REDIRECT_URI", "/callback")
+                    .unwrap_err()
+                    .1,
+                "oauth_redirect_invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn linked_in_stored_redirect_must_match_resolved_uri() {
+        assert!(
+            validate_linkedin_redirect_uri(
+                " https://kirzner.example/callback ",
+                "https://kirzner.example/callback"
+            )
+            .is_ok()
+        );
+        let error = validate_linkedin_redirect_uri(
+            "https://old.example/callback",
+            "https://kirzner.example/callback",
+        )
+        .unwrap_err();
+        assert_eq!(error.1, "linkedin_redirect_mismatch");
+        assert!(error.2.contains("KIRZNER_LINKEDIN_REDIRECT_URI"));
+        assert!(error.2.contains("KIRZNER_PUBLIC_BASE_URL"));
     }
 }
 
@@ -776,7 +837,8 @@ async fn linkedin_start(
             &owner.actor,
             &app.id,
             version,
-            async |client_id, _, _stored_redirect_uri| {
+            async |client_id, _, stored_redirect_uri| {
+                validate_linkedin_redirect_uri(stored_redirect_uri, &redirect_uri)?;
                 let (token, session_bind) = state.linkedin_states.start(
                     owner.actor.clone(),
                     app.id.clone(),
@@ -832,7 +894,8 @@ async fn finish_linkedin_callback(
             &pending.actor,
             &pending.app_id,
             pending.app_version,
-            async |client_id, client_secret, _| {
+            async |client_id, client_secret, stored_redirect_uri| {
+                validate_linkedin_redirect_uri(stored_redirect_uri, redirect_uri)?;
                 let (payload, sub) = linkedin
                     .exchange(client_id, client_secret, redirect_uri, &code)
                     .await?;
@@ -1100,7 +1163,7 @@ mod tests {
         assert_ne!(token, *binding);
         let headers_for = |value| {
             let mut headers = HeaderMap::new();
-            headers.insert(header::COOKIE, LINKEDIN_BROWSER.cookie(value, 600));
+            headers.insert(header::COOKIE, LINKEDIN_BROWSER.cookie(value, 600, true));
             headers
         };
         let headers = headers_for(&binding);

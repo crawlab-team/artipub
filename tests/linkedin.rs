@@ -16,14 +16,6 @@ use kirzner::{
     },
     linkedin::{self, Image, LinkedIn, Post},
 };
-const REDIRECT_URI: &str = "https://kirzner.example.ts.net/api/credentials/oauth/linkedin/callback";
-static OAUTH_ENV: std::sync::Once = std::sync::Once::new();
-
-fn configure_oauth_env() {
-    OAUTH_ENV.call_once(|| unsafe {
-        std::env::set_var("KIRZNER_PUBLIC_BASE_URL", "https://kirzner.example.ts.net");
-    });
-}
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -37,6 +29,16 @@ use std::{
 };
 use tower::ServiceExt;
 use url::Url;
+
+const REDIRECT_URI: &str =
+    "https://kirzner.tailnet.example/api/credentials/oauth/linkedin/callback";
+static OAUTH_ENV: std::sync::Once = std::sync::Once::new();
+
+fn configure_oauth_env() {
+    OAUTH_ENV.call_once(|| unsafe {
+        std::env::set_var("KIRZNER_PUBLIC_BASE_URL", "https://kirzner.tailnet.example");
+    });
+}
 
 const OLD_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const NEW_KEY: &str = "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f";
@@ -89,12 +91,49 @@ fn keys(current: &str, previous: Option<&str>) -> Keys {
 }
 
 fn app_document() -> Vec<u8> {
+    app_document_with_redirect(REDIRECT_URI)
+}
+
+fn app_document_with_redirect(redirect_uri: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "client_id": CLIENT_ID,
         "client_secret": CLIENT_SECRET,
-        "redirect_uri": REDIRECT_URI
+        "redirect_uri": redirect_uri
     }))
     .unwrap()
+}
+
+#[tokio::test]
+async fn oauth_start_fails_closed_when_stored_redirect_uri_differs_from_configuration() {
+    configure_oauth_env();
+    let scratch = Scratch::new();
+    let (db, store) = fixture(&scratch.db_url()).await;
+    let actor = Actor::owner("owner").unwrap();
+    store
+        .import_linkedin_app(
+            &actor,
+            &app_document_with_redirect(
+                "https://old.example/api/credentials/oauth/linkedin/callback",
+            ),
+        )
+        .await
+        .unwrap();
+    let owner = db.issue_token(Scope::Owner, "owner", &[]).await.unwrap();
+    let (linkedin, _) = mock_server().await;
+    let router = http::router_with_linkedin(db, store, Arc::new(linkedin.clone()), linkedin);
+
+    let (status, body, _) = request(
+        &router,
+        Method::POST,
+        "/api/credentials/oauth/linkedin/start",
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let message = String::from_utf8_lossy(&body);
+    assert!(message.contains("linkedin_redirect_mismatch"));
+    assert!(message.contains("KIRZNER_LINKEDIN_REDIRECT_URI"));
+    assert!(message.contains("KIRZNER_PUBLIC_BASE_URL"));
 }
 
 async fn fixture(url: &str) -> (Database, Store) {

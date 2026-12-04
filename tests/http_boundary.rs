@@ -179,14 +179,14 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
         AppState::new(store.clone(), directory.clone()),
         directory.join("frontend"),
         parse_allowed_origins(
-            "https://kirzner.example.ts.net:4317,https://other.example.ts.net:4317",
+            "https://kirzner.tailnet.example:4317,https://other.example.ts.net:4317",
         )
         .unwrap(),
     );
 
     for host in [
         "127.0.0.1:4317",
-        "kirzner.example.ts.net:4317",
+        "kirzner.tailnet.example:4317",
         "HP-CODE-2.TAIL6262A7.TS.NET:4317",
     ] {
         for method in ["GET", "POST"] {
@@ -194,7 +194,7 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
                 .method(method)
                 .uri("/api/workspace")
                 .header("Host", host)
-                .header("Origin", "https://kirzner.example.ts.net:4317");
+                .header("Origin", "https://kirzner.tailnet.example:4317");
             if method == "POST" {
                 request = request.header("Content-Type", "application/json");
             }
@@ -230,23 +230,23 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
 
     for (host, origin) in [
         ("127.0.0.1:4317", "https://evil.example"),
-        ("127.0.0.1:4317", "http://kirzner.example.ts.net:4317"),
+        ("127.0.0.1:4317", "http://kirzner.tailnet.example:4317"),
         (
-            "kirzner.example.ts.net:4317",
-            "http://kirzner.example.ts.net:4317",
+            "kirzner.tailnet.example:4317",
+            "http://kirzner.tailnet.example:4317",
         ),
-        ("evil.example", "https://kirzner.example.ts.net:4317"),
+        ("evil.example", "https://kirzner.tailnet.example:4317"),
         (
-            "kirzner.example.ts.net:4318",
-            "https://kirzner.example.ts.net:4317",
+            "kirzner.tailnet.example:4318",
+            "https://kirzner.tailnet.example:4317",
         ),
         (
-            "kirzner.example.ts.net:80",
-            "https://kirzner.example.ts.net:4317",
+            "kirzner.tailnet.example:80",
+            "https://kirzner.tailnet.example:4317",
         ),
         (
             "other.example.ts.net:4317",
-            "https://kirzner.example.ts.net:4317",
+            "https://kirzner.tailnet.example:4317",
         ),
     ] {
         let response = app
@@ -271,15 +271,15 @@ async fn configured_tailnet_origin_allows_proxy_hosts_and_rejects_mismatches() {
 #[test]
 fn allowed_origins_parser_rejects_non_origins() {
     for origin in [
-        "https://kirzner.example.ts.net:4317/",
-        "https://kirzner.example.ts.net:4317/path",
-        "https://kirzner.example.ts.net:4317?a=1",
-        "https://kirzner.example.ts.net:4317#x",
-        "https://user@kirzner.example.ts.net:4317",
+        "https://kirzner.tailnet.example:4317/",
+        "https://kirzner.tailnet.example:4317/path",
+        "https://kirzner.tailnet.example:4317?a=1",
+        "https://kirzner.tailnet.example:4317#x",
+        "https://user@kirzner.tailnet.example:4317",
         "https://kirzner.\texample.ts.net:4317",
         "https://kirzner.\nexample.ts.net:4317",
         "https://kirzner. example.ts.net:4317",
-        "https://kirzner.example.ts.net\\:4317",
+        "https://kirzner.tailnet.example\\:4317",
         "https://host:",
         "https://host:invalid",
         "javascript:alert(1)",
@@ -290,7 +290,7 @@ fn allowed_origins_parser_rejects_non_origins() {
     assert!(parse_allowed_origins("https://a.ts.net,").is_err());
     assert_eq!(
         parse_allowed_origins("https://HP-Code-2.example.ts.net:443").unwrap()[0].serialized,
-        "https://kirzner.example.ts.net"
+        "https://kirzner.tailnet.example"
     );
     assert!(parse_allowed_origins("").unwrap().is_empty());
 }
@@ -361,7 +361,7 @@ async fn default_boundary_stays_loopback_only_for_hosts_and_origins() {
     );
     for (host, origin) in [
         ("evil.example", "http://evil.example"),
-        ("127.0.0.1:4317", "https://kirzner.example.ts.net:4317"),
+        ("127.0.0.1:4317", "https://kirzner.tailnet.example:4317"),
     ] {
         let response = app
             .clone()
