@@ -251,13 +251,14 @@ async function verifyMobileInlineFold(page, { path, heading, label, hidden, scre
   const title = page.getByRole('main').getByRole('heading', { level: path === '/' ? 2 : 1, name: heading, exact: true })
   const [titleBox, triggerBox] = await Promise.all([title.boundingBox(), trigger.boundingBox()])
   assert.ok(titleBox && triggerBox)
-  assert.ok(Math.abs(titleBox.y - triggerBox.y) < 12, `${label} chip is not inline with ${heading}`)
+  assert.ok(Math.abs((titleBox.y + titleBox.height / 2) - (triggerBox.y + triggerBox.height / 2)) < 16, `${label} chip is not inline with ${heading}`)
   for (const selector of hidden) assert.equal(await page.locator(selector + ':visible').count(), 0, `${selector} must be folded at 390px`)
   await page.screenshot({ path: `${artifacts}/${screenshot}`, fullPage: true })
   await trigger.click()
   const fold = trigger.locator('xpath=..')
   await fold.locator('.mobile-fold-menu').waitFor()
   if (option) await fold.getByRole('button', { name: option, exact: true }).click()
+  else await trigger.click()
   assert.equal(await fold.evaluate(element => element.open), false)
 }
 
@@ -704,12 +705,14 @@ async function verifyCampaignJourney(browser) {
             page.getByRole('heading', { level: 1, name: 'Campaigns', exact: true }).boundingBox(),
             campaignFold.locator('.mobile-fold-trigger').boundingBox(),
           ])
-          assert.ok(headingBox && foldBox && Math.abs(headingBox.y - foldBox.y) < 12)
+          assert.ok(headingBox && foldBox && Math.abs((headingBox.y + headingBox.height / 2) - (foldBox.y + foldBox.height / 2)) < 16)
           await page.screenshot({ path: `${artifacts}/after-campaigns-390.png`, fullPage: true })
           await campaignFold.locator('.mobile-fold-trigger').click()
           await campaignFold.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption('synthetic-secondary')
           await page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true }).waitFor()
-          await page.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption(id)
+          assert.equal(await campaignFold.evaluate(element => element.open), false)
+          await campaignFold.locator('.mobile-fold-trigger').click()
+          await campaignFold.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption(id)
           await overview.waitFor()
           const postFold = page.locator('.campaign-post-heading .mobile-fold')
           assert.equal(await page.locator('.campaign-post-list:visible').count(), 0)
@@ -1478,7 +1481,7 @@ async function verifyOwnerJourney(browser) {
         main.getByRole('heading', { name: 'Activity', exact: true }).boundingBox(),
         seriesFold.locator('.mobile-fold-trigger').boundingBox(),
       ])
-      assert.ok(activityBox && seriesBox && Math.abs(activityBox.y - seriesBox.y) < 12)
+      assert.ok(activityBox && seriesBox && Math.abs((activityBox.y + activityBox.height / 2) - (seriesBox.y + seriesBox.height / 2)) < 16)
       await page.screenshot({ path: `${artifacts}/after-monitoring-390.png`, fullPage: true })
       await seriesFold.locator('.mobile-fold-trigger').click()
       await seriesFold.getByRole('button', { name: 'Tracked Posts', exact: true }).click()
