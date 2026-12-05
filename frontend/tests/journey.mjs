@@ -342,27 +342,15 @@ async function verifySharedThemeAndSettings(page) {
   assert.equal(await page.locator('.channel-chip-status').count(), 0)
   assert.equal(await page.getByRole('main').getByRole('link', { name: 'Credentials', exact: true }).getAttribute('href'), '/credentials#owner-token')
   assert.equal(await root.getAttribute('data-theme'), null)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mobileTabs = page.locator('.mobile-nav-item span')
+  assert.equal(await mobileTabs.count(), 5)
+  for (let index = 0; index < 5; index++) assert.equal(await mobileTabs.nth(index).isVisible(), true)
   const themeToggle = page.getByRole('button', { name: /Switch to (light|dark) mode/ })
   await themeToggle.click()
   assert.equal(await root.getAttribute('data-theme'), 'dark')
   await page.getByRole('button', { name: 'Switch to light mode' }).click()
   assert.equal(await root.getAttribute('data-theme'), 'light')
-  for (const [width, theme, name] of [
-    [390, 'light', 'after-settings-390-light.png'], [390, 'dark', 'after-settings-390-dark.png'],
-    [1280, 'light', 'after-settings-1280-light.png'], [1280, 'dark', 'after-settings-1280-dark.png'],
-  ]) {
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
-    await page.emulateMedia({ colorScheme: theme })
-    await page.evaluate(value => {
-      localStorage.setItem('kirzner-theme', value)
-      document.documentElement.dataset.theme = value
-      document.documentElement.classList.toggle('dark', value === 'dark')
-      document.documentElement.classList.toggle('light', value === 'light')
-    }, theme)
-    await page.reload()
-    assert.equal(await root.getAttribute('data-theme'), theme)
-    await page.screenshot({ path: `${artifacts}/${name}`, fullPage: true })
-  }
   await page.evaluate(value => {
     if (value === null) localStorage.removeItem('kirzner-theme')
     else localStorage.setItem('kirzner-theme', value)
@@ -1248,6 +1236,25 @@ async function verifyOwnerJourney(browser) {
       await blueskyChannel.click()
       await blueskyChannel.getByText('not connected', { exact: true }).waitFor()
       assert.equal(await blueskyChannel.getAttribute('aria-pressed'), 'true')
+      const settingsViewport = page.viewportSize()
+      for (const [width, theme, name] of [
+        [390, 'light', 'after-settings-390-light.png'], [390, 'dark', 'after-settings-390-dark.png'],
+        [1280, 'light', 'after-settings-1280-light.png'], [1280, 'dark', 'after-settings-1280-dark.png'],
+      ]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+        await page.emulateMedia({ colorScheme: theme })
+        if (await page.locator('html').getAttribute('data-theme') !== theme) {
+          await page.getByRole('button', { name: /Switch to (light|dark) mode/ }).click()
+        }
+        assert.equal(await page.locator('html').getAttribute('data-theme'), theme)
+        await blueskyChannel.getByText('not connected', { exact: true }).waitFor()
+        await page.screenshot({ path: `${artifacts}/${name}`, fullPage: true })
+      }
+      if (await page.locator('html').getAttribute('data-theme') !== 'light') {
+        await page.getByRole('button', { name: 'Switch to light mode' }).click()
+      }
+      await page.emulateMedia({ colorScheme: 'light' })
+      await page.setViewportSize(settingsViewport)
       await main.getByRole('link', { name: 'Connect in Credentials', exact: true }).click()
       await status.waitFor()
 
