@@ -61,17 +61,6 @@ export function ArticlesPage({ id }: { id?: string }) {
       variant="outline" onClick={() => setFilter(label)}>{label}</Button>)}
     {filter !== 'All' && <Button type="button" variant="outline" onClick={() => setFilter('All')}>Reset</Button>}
   </>
-  const navigate = useNavigate()
-  const listed = view.articles.filter(article => matches(view.byArticle.get(article.id) ?? [], filter))
-  const selected = id ? listed.find(article => article.id === id) : listed[0]
-  const unavailable = Boolean(id && !view.articles.some(article => article.id === id))
-  const filterControls = <div className="mobile-fold-options" role="group" aria-label="Filter articles">
-    {filters.map(label => <Button type="button" key={label} aria-pressed={filter === label}
-      variant={filter === label ? 'default' : 'outline'} onClick={() => {
-        setFilter(label)
-        if (id && !matches(view.byArticle.get(id) ?? [], label)) void navigate({ to: '/articles', replace: true })
-      }}>{label}</Button>)}
-  </div>
   const nav = (currentLabel: string) => <SubpageNav
     back={<Link to="/articles" search={search} className="button back-button subpage-back"><Icon name="arrow"/> Back to Article Radar</Link>}
     breadcrumb={<><li><Link to="/articles" search={search}>Article Radar</Link></li><li><Link to="/articles/$id" params={{ id: id! }} search={search} aria-current="page">{currentLabel}</Link></li></>}
