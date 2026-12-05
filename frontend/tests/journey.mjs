@@ -1063,19 +1063,20 @@ async function verifyCampaignSelection(browser, origin, defaultId) {
 }
 
 async function campaignHeaderBoxes(page) {
-  const [heading, picker] = await Promise.all([
+  const [heading, selector, picker] = await Promise.all([
     page.getByRole('heading', { level: 1, name: 'Campaigns', exact: true }).boundingBox(),
+    page.locator('.page-heading-row .campaign-selector').boundingBox(),
     page.locator('#campaign-selector').boundingBox(),
   ])
-  assert.ok(heading && picker)
-  return { heading, picker }
+  assert.ok(heading && selector && picker)
+  return { heading, selector, picker }
 }
 
 function assertCampaignHeaderPosition(expected, actual, phase) {
-  for (const anchor of ['heading', 'picker']) {
-    for (const axis of ['x', 'y']) {
-      assert.ok(Math.abs(actual[anchor][axis] - expected[anchor][axis]) <= 1,
-        `${phase}: campaign ${anchor} ${axis} moved from ${expected[anchor][axis]} to ${actual[anchor][axis]}`)
+  for (const anchor of ['heading', 'selector', 'picker']) {
+    for (const dimension of ['x', 'y', 'width', 'height']) {
+      assert.ok(Math.abs(actual[anchor][dimension] - expected[anchor][dimension]) <= 0.1,
+        `${phase}: campaign ${anchor} ${dimension} changed from ${expected[anchor][dimension]} to ${actual[anchor][dimension]}`)
     }
   }
 }
@@ -1156,6 +1157,21 @@ async function verifyDesktopCampaignLayout(browser, origin) {
     assert.equal((await reset.boundingBox()).height, settled.picker.height)
     assert.ok(settled.picker.height >= 44)
     await assertStableLayout(page, 'Saved campaign load', { expectZero: true })
+
+    for (const width of [721, 728, 1280]) {
+      await page.setViewportSize({ width, height: 900 })
+      const boxes = await campaignHeaderBoxes(page)
+      const row = await page.locator('.page-heading-row').boundingBox()
+      const resetBox = await reset.boundingBox()
+      assert.ok(row && resetBox)
+      assert.ok(Math.abs(boxes.heading.y - boxes.picker.y) <= 0.1, `Campaign controls wrapped at ${width}px`)
+      assert.ok(Math.abs(resetBox.y - boxes.picker.y) <= 0.1, `Campaign Reset wrapped at ${width}px`)
+      assert.ok(boxes.selector.x + boxes.selector.width <= row.x + row.width + 0.1,
+        `Campaign selector overflowed the heading row at ${width}px`)
+      assert.ok(Math.abs(boxes.selector.x + boxes.selector.width - row.x - row.width) <= 0.1,
+        `Campaign picker is not flush right at ${width}px`)
+      assert.equal(resetBox.height, boxes.picker.height, `Campaign Reset height differs from the picker at ${width}px`)
+    }
 
     await reset.click()
     await primary.waitFor()

@@ -226,7 +226,7 @@ details[open]:not(.mobile-fold) > summary { margin-bottom: 6px; }
 .campaign-metrics strong { margin-inline-start: 4px; }
 .campaign-details { display: grid; gap: var(--onsager-space-6); min-width: 0; }
 .campaign-details .badge:not([data-tone]) { background: transparent; border: 1px solid var(--border); }
-.campaign-selector { flex-wrap: nowrap; justify-content: flex-end; margin-inline-start: auto; }
+.campaign-selector { flex: 1 1 auto; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; }
 .campaign-post > h2 { margin-block-end: 0; }
 .campaign-readiness { border-top: 1px solid var(--line); }
 .campaign-readiness dl { display: grid; gap: 6px; }
