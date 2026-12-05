@@ -1241,12 +1241,15 @@ async function verifyOwnerJourney(browser) {
       await unlock.getByRole('status').filter({ hasText: 'Verifying owner token…' }).waitFor()
       await unlockOwner()
       await status.waitFor()
-      await page.goto(`${origin}/settings`)
+      await page.getByText('Workspace tools', { exact: true }).click()
+      await page.getByRole('navigation', { name: 'Workspace tools', exact: true })
+        .getByRole('link', { name: 'Settings', exact: true }).click()
       const blueskyChannel = main.getByRole('button', { name: /Bluesky/ })
       await blueskyChannel.click()
       await blueskyChannel.getByText('not connected', { exact: true }).waitFor()
       assert.equal(await blueskyChannel.getAttribute('aria-pressed'), 'true')
-      await main.getByRole('link', { name: 'Connect in Credentials', exact: true }).waitFor()
+      await main.getByRole('link', { name: 'Connect in Credentials', exact: true }).click()
+      await status.waitFor()
 
       // The unlock form hides the cache until verification succeeds and replaces it.
       // Get the live QueryClient from its React provider without exposing it in the app.
