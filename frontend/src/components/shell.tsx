@@ -26,6 +26,27 @@ const themeKey = 'kirzner-theme'
 const colorScheme = '(prefers-color-scheme: dark)'
 const themeColors = { light: '#F2F2F7', dark: '#000000' }
 
+function setDocumentTheme(preference: string | null, dark: boolean) {
+  const root = document.documentElement
+  if (preference === null) delete root.dataset.theme
+  else root.dataset.theme = preference
+  root.classList.toggle('dark', dark)
+  root.classList.toggle('light', preference === 'light')
+  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+    const systemScheme = meta.media === colorScheme ? 'dark' : 'light'
+    meta.content = themeColors[preference === null ? systemScheme : dark ? 'dark' : 'light']
+  }
+}
+
+export function applyStoredTheme() {
+  try {
+    const preference = localStorage.getItem(themeKey)
+    if (preference === 'dark' || preference === 'light') {
+      setDocumentTheme(preference, preference === 'dark')
+    }
+  } catch {}
+}
+
 function ThemeToggle() {
   const [preference, setPreference] = useState(() => localStorage.getItem(themeKey))
   const [systemDark, setSystemDark] = useState(() => matchMedia(colorScheme).matches)
@@ -37,15 +58,7 @@ function ThemeToggle() {
     return () => media.removeEventListener('change', changed)
   }, [])
   useEffect(() => {
-    const root = document.documentElement
-    if (preference === null) delete root.dataset.theme
-    else root.dataset.theme = preference
-    root.classList.toggle('dark', dark)
-    root.classList.toggle('light', preference === 'light')
-    for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
-      const systemScheme = meta.media === colorScheme ? 'dark' : 'light'
-      meta.content = themeColors[preference === null ? systemScheme : dark ? 'dark' : 'light']
-    }
+    setDocumentTheme(preference, dark)
   }, [dark, preference])
 
   const label = dark ? 'Switch to light mode' : 'Switch to dark mode'

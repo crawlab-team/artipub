@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRootRoute, createRoute, createRouter, redirect, RouterProvider, useLocation } from '@tanstack/react-router'
 import { WorkspaceProvider } from './store'
 import { OwnerAuthProvider } from './lib/owner-auth'
-import { Shell } from './components/shell'
+import { applyStoredTheme, Shell } from './components/shell'
 import { ArticlesPage } from './pages/articles'
 import { ExceptionQueue, QueueSummary } from './pages/exception-queue'
 import { CredentialsPage } from './pages/credentials'
@@ -19,6 +19,8 @@ import { ResultsPage } from './pages/results'
 import { SettingsPage } from './pages/settings'
 import '../brand/tokens.css'
 import './styles.css'
+
+applyStoredTheme()
 
 function WorkspaceRoot() {
   const isQueue = useLocation({ select: location => location.pathname === '/' })
