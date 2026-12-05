@@ -2,13 +2,24 @@ import { useRef, type ReactNode } from 'react'
 
 export function MobileFold({ label, children, className = '' }: { label: string; children: ReactNode; className?: string }) {
   const fold = useRef<HTMLDetailsElement>(null)
-  return <details ref={fold} className={`mobile-fold ${className}`}>
-    <summary className="button button-outline mobile-fold-trigger">{label}</summary>
+  const trigger = useRef<HTMLSummaryElement>(null)
+  const close = () => {
+    if (!fold.current) return
+    fold.current.open = false
+    trigger.current?.focus()
+  }
+  return <details ref={fold} className={`mobile-fold ${className}`} onKeyDown={event => {
+    if (event.key === 'Escape' && fold.current?.open) {
+      event.preventDefault()
+      close()
+    }
+  }}>
+    <summary ref={trigger} className="button button-outline mobile-fold-trigger">{label}</summary>
     <div className="mobile-fold-menu"
       onClick={event => {
-        if ((event.target as HTMLElement).closest('button, a') && fold.current) fold.current.open = false
+        if ((event.target as HTMLElement).closest('button, a')) close()
       }}
-      onChange={() => { if (fold.current) fold.current.open = false }}>
+      onChange={close}>
       {children}
     </div>
   </details>

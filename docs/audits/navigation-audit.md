@@ -1,34 +1,34 @@
 # Navigation audit
 
-At widths up to 760 px, drilled-down pages show an explicit link to their parent route and top-level pages show no back button. Above 760 px, drilled-down pages show clickable breadcrumbs at every level and no back button. At 390 px and 1280 px, respectively, all 12 top-level screens were included in the requested browser assertions; redirect aliases and query states are listed below.
+At widths up to 760 px, drilled-down pages show an explicit link to their parent route and top-level pages show no back button. Above 760 px, drilled-down pages show clickable breadcrumbs at every level and no back button. The audit covers 390 px mobile and 1280 px desktop states, including redirect aliases and query states.
 
-The baseline source is frozen at `a6fb14e43f1c52cac1c0c888a596a618c9b82621`. Synthetic baseline screenshots at 390 px and 1280 px were captured against a disposable `a6fb14e4` workspace. Synthetic after screenshots are produced by the branch's CI `browser-journey`. Fixed-branch statuses describe the implementation and its CI journey assertions.
+The baseline source is frozen at `a6fb14e43f1c52cac1c0c888a596a618c9b82621`. Synthetic baseline screenshots at 390 px and 1280 px were captured against a disposable `a6fb14e4` workspace. Fixed-branch cells below describe the branch implementation and its `browser-journey` assertions; the actual CI run URL and status are tracked on the PR.
 
-Kirzner uses small local components and styles on its existing tokens; it will adopt Ostrom's shared tokens and patterns package after that package lands.
+Kirzner uses small local components and styles on its existing tokens and will adopt a shared design-tokens and UI-patterns package once available.
 
-The four failing baseline states addressed here are the found article, missing article, matching experiment, and matching handoff detail. The missing article had an always-visible back link without a desktop breadcrumb; the other three had no parent navigation.
+The four failing baseline navigation states addressed here are the found article, missing article, matching experiment, and matching handoff detail. The missing article had an always-visible back link without a desktop breadcrumb; the other three had no parent navigation.
 
-| Route / State | Level | Baseline (`a6fb14e4`) Back (390 px) | Baseline Back (1280 px) | Baseline Breadcrumb (1280 px) | Baseline Status (390 px / 1280 px) | Mobile controls inline or folded (390 px) | Fixed Branch Status (390 px / 1280 px) |
+| Route / State | Level | Baseline Back (390 px / 1280 px) | Baseline Breadcrumb (1280 px) | Baseline Pass/Fail (390 px / 1280 px) | Baseline Mobile Controls Inline/Folded (390 px) | Branch Back & Breadcrumb | Branch Mobile Controls Inline/Folded (390 px) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `/` | Top-level | None | None | None | Pass / Pass | Fail — exception filters take a separate row | Pass / Pass |
-| `/articles` | Top-level | None | None | None | Pass / Pass | Fail — article filters occupy a standalone row | Pass / Pass |
-| `/campaigns` | Top-level | None | None | None | Pass / Pass | Fail — campaign selector, post tabs, and channel picker use separate rows | Pass / Pass |
-| `/monitoring` | Top-level | None | None | None | Pass / Pass | Fail — series legend and panel switch use separate rows | Pass / Pass |
-| `/credentials` | Top-level | None | None | None | Pass / Pass | Pass — no standalone filter/action row | Pass / Pass |
-| `/brief` | Top-level | None | None | None | Pass / Pass | Pass — no standalone filter/action row | Pass / Pass |
-| `/opportunities` | Top-level | None | None | None | Pass / Pass | Pass — no standalone filter/action row | Pass / Pass |
-| `/experiments` bare | Top-level | None | None | None | Pass / Pass | Fail — experiment selector takes a separate row | Pass / Pass |
-| `/handoffs` bare | Top-level | None | None | None | Pass / Pass | Pass — no standalone filter/action row | Pass / Pass |
-| `/results` | Top-level | None | None | None | Pass / Pass | Pass — no standalone filter/action row | Pass / Pass |
-| `/platforms` | Top-level | None | None | None | Pass / Pass | Pass — no standalone filter/action row | Pass / Pass |
-| `/settings` | Top-level | None | None | None | Pass / Pass | Pass — no standalone filter/action row | Pass / Pass |
-| `/articles/new` → `/articles` | Redirect | None | None | None | Pass / Pass | Fail — article filters occupy a standalone row | Pass / Pass |
-| `/publishing` → `/` | Redirect | None | None | None | Pass / Pass | Fail — exception filters take a separate row | Pass / Pass |
-| `/articles/<id>` found | Drilled-down | None | None | None | Fail / Fail | Fail — article filters occupy a standalone row | Pass / Pass |
-| `/articles/nonexistent-id` | Drilled-down | Parent link visible | Parent link visible | None | Fail / Fail | Pass — no filter row is rendered for the missing item | Pass / Pass |
-| `/experiments` unknown `?experiment=` | Top-level fallback | None | None | None | Pass / Pass | Fail — experiment selector takes a separate row | Pass / Pass |
-| `/experiments?experiment=<id>` matching | Drilled-down | None | None | None | Fail / Fail | Fail — experiment selector takes a separate row | Pass / Pass |
-| `/handoffs` unknown `?attempt=` | Top-level fallback | None | None | None | Pass / Pass | Pass — no standalone filter/action row | Pass / Pass |
-| `/handoffs?attempt=<id>` matching | Drilled-down | None | None | None | Fail / Fail | Pass — no standalone filter/action row | Pass / Pass |
+| `/` | Top-level | None / None | None | Pass / Pass | Fail — exception filters take a separate row | None / None | Inline or folded in the heading |
+| `/articles` | Top-level | None / None | None | Pass / Pass | Fail — article filters occupy a standalone row | None / None | Filters folded in the heading |
+| `/campaigns` | Top-level | None / None | None | Pass / Pass | Fail — campaign selector, post tabs, and channel picker use separate rows | None / None | Campaign selector, post tabs, channel picker, and copy-view toggle folded inline |
+| `/monitoring` | Top-level | None / None | None | Pass / Pass | Fail — series legend and panel switch use separate rows | None / None | Series legend and panel selection folded inline |
+| `/credentials` | Top-level | None / None | None | Pass / Pass | Pass — no standalone filter/action row | None / None | No standalone filter/action row |
+| `/brief` | Top-level | None / None | None | Pass / Pass | Pass — no standalone filter/action row | None / None | No standalone filter/action row |
+| `/opportunities` | Top-level | None / None | None | Pass / Pass | Pass — no standalone filter/action row | None / None | No standalone filter/action row |
+| `/experiments` bare | Top-level | None / None | None | Pass / Pass | Fail — experiment selector takes a separate row | None / None | Experiment selector folded inline |
+| `/handoffs` bare | Top-level | None / None | None | Pass / Pass | Pass — no standalone filter/action row | None / None | No standalone filter/action row |
+| `/results` | Top-level | None / None | None | Pass / Pass | Pass — no standalone filter/action row | None / None | No standalone filter/action row |
+| `/platforms` | Top-level | None / None | None | Pass / Pass | Pass — no standalone filter/action row | None / None | No standalone filter/action row |
+| `/settings` | Top-level | None / None | None | Pass (form field: "Enabled channels" is a multi-select settings form input inside a form panel, not a page filter or action bar) | Pass — no standalone filter/action row | None / None | No standalone filter/action row |
+| `/articles/new` → `/articles` | Redirect | None / None | None | Pass / Pass | Fail — article filters occupy a standalone row | None / None | Filters folded in the heading |
+| `/publishing` → `/` | Redirect | None / None | None | Pass / Pass | Fail — exception filters take a separate row | None / None | Inline or folded in the heading |
+| `/articles/<id>` found | Drilled-down | None / None | None | Fail / Fail | Fail — article filters occupy a standalone row | Parent link (390 px) / clickable breadcrumb (1280 px) | Article filters folded in the heading |
+| `/articles/nonexistent-id` | Drilled-down | Parent link / Parent link | None | Fail / Fail | Pass — no filter row is rendered for the missing item | Parent link (390 px) / clickable breadcrumb (1280 px) | No filter row is rendered for the missing item |
+| `/experiments` unknown `?experiment=` | Top-level fallback | None / None | None | Pass / Pass | Fail — experiment selector takes a separate row | None / None | Experiment selector folded inline |
+| `/experiments?experiment=<id>` matching | Drilled-down | None / None | None | Fail / Fail | Fail — experiment selector takes a separate row | Parent link (390 px) / clickable breadcrumb (1280 px) | Experiment selector folded inline |
+| `/handoffs` unknown `?attempt=` | Top-level fallback | None / None | None | Pass / Pass | Pass — no standalone filter/action row | None / None | No standalone filter/action row |
+| `/handoffs?attempt=<id>` matching | Drilled-down | None / None | None | Fail / Fail | Pass — no standalone filter/action row | Parent link (390 px) / clickable breadcrumb (1280 px) | No standalone filter/action row |
 
-The baseline status for a drilled-down state is failing when it lacks the required mobile parent link or desktop clickable breadcrumbs. The fixed-branch entries describe expected behavior from the implementation; CI browser results have not yet been observed.
+A drilled-down baseline state fails when it lacks the required mobile parent link or desktop clickable breadcrumbs. Baseline pass/fail values describe the frozen source; fixed-branch cells describe implementation behavior and CI assertions, not a claim that CI has passed.

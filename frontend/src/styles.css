@@ -283,6 +283,10 @@ details[open] > summary { margin-bottom: 6px; }
 .campaign-review-panel { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); }
 form.campaign-review-panel { display: grid; justify-items: start; gap: 8px; }
 .campaign-review-panel .field { width: 100%; }
+.campaign-review-title-row { display: flex; align-items: center; gap: 8px; }
+.campaign-review-title-row h2 { min-width: 0; }
+.campaign-copy-view-mobile { display: none; }
+.campaign-copy-view-desktop { display: flex; }
 .campaign-delivery { padding-top: 12px; border-top: 1px solid var(--line); }
 .campaign-delivery > * + * { margin-top: 8px; }
 .campaign-delivery a:not(.button), .campaign-pack a:not(.button) { display: inline-flex; align-items: center; min-height: var(--control-h-touch); }
@@ -328,7 +332,6 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 .chart-swatch.chart-dot { border-radius: 50%; background: var(--warning); }
 .chart-legend [aria-pressed="true"] :is(.chart-line, .chart-dot) { background: currentColor; }
 .chart-tooltip { position: absolute; top: 8px; width: min(244px, 100%); padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--raised); box-shadow: 0 4px 14px var(--glass-shadow); pointer-events: none; }
-.monitoring-switch { display: none; }
 .mobile-fold { position: relative; display: none; flex: none; }
 .mobile-fold > summary { list-style: none; cursor: pointer; }
 .mobile-fold > summary::-webkit-details-marker { display: none; }
@@ -395,12 +398,12 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   .campaign-post-heading h2 { min-width: 0; }
   .campaign-post-list { display: none; }
   .mobile-channel-fold { display: block; }
-  .campaign-channel-picker.field { display: none; }
   .chart-card > .row { flex-wrap: nowrap; }
   .chart-legend { display: none; }
   .mobile-series-fold { display: block; margin-inline-start: auto; }
-  .monitoring-switch { display: none !important; }
   .mobile-monitoring-fold { display: block; }
+  .campaign-copy-view-mobile { display: block; }
+  .campaign-copy-view-desktop { display: none; }
   .experiment-selector { display: none; }
   .subpage-breadcrumb { display: none; }
   .subpage-back { display: inline-flex; }
@@ -408,9 +411,7 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   .list-heading > .filters,
   .field.experiment-selector,
   .field.campaign-selector,
-  .campaign-channel-picker.field,
   .inline.chart-legend,
-  .inline.monitoring-switch,
   .subpage-breadcrumb,
   .campaign-post > .inline[aria-label="Campaign post"] { display: none; }
   .subpage-nav { margin-block: 0 12px; }

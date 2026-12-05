@@ -670,6 +670,16 @@ async function selectCampaignPost(page, width, post) {
   }
 }
 
+async function selectCampaignCopyView(review, width, view) {
+  if (width <= 760) {
+    const fold = review.locator('.campaign-copy-view-mobile')
+    await fold.locator('.mobile-fold-trigger').click()
+    await fold.getByRole('button', { name: view, exact: true }).click()
+  } else {
+    await review.getByRole('button', { name: view, exact: true }).click()
+  }
+}
+
 async function verifyCampaignJourney(browser) {
   await withOwnerFixture(async ({ origin, seedCampaign }) => {
     const id = 'synthetic-campaign-id'
@@ -818,7 +828,7 @@ async function verifyCampaignJourney(browser) {
         await bluesky.getByText('Approved', { exact: true }).waitFor()
         await bluesky.getByText('Already approved — switch to another channel tab or click Ask for revision to change it.', { exact: true }).waitFor()
         assert.equal(await approve.isDisabled(), true)
-        await bluesky.getByRole('button', { name: 'Diff vs saved', exact: true }).click()
+        await selectCampaignCopyView(bluesky, width, 'Diff vs saved')
         await bluesky.getByText('No changes since the saved copy.', { exact: true }).waitFor()
 
         const overLimit = await selectCampaignChannel(page, width, 'x', 'X')
@@ -828,12 +838,14 @@ async function verifyCampaignJourney(browser) {
         await selectCampaignPost(page, width, 'post-2')
         await post.getByRole('heading', { name: 'SYNTHETIC · Campaign post 2', exact: true }).waitFor()
         const x = await selectCampaignChannel(page, width, 'x', 'X')
-        assert.equal(await x.getByRole('button', { name: 'Diff vs saved', exact: true }).getAttribute('aria-pressed'), 'true')
+        await selectCampaignCopyView(x, width, 'Diff vs saved')
+        const copyView = x.locator(width <= 760 ? '.campaign-copy-view-mobile' : '.campaign-copy-view-desktop')
+        assert.equal(await copyView.getByRole('button', { name: 'Diff vs saved', exact: true }).getAttribute('aria-pressed'), 'true')
         assert.equal(await x.locator('del').textContent(), 'prepared')
         assert.equal(await x.locator('ins').textContent(), 'revised')
-        await x.getByRole('button', { name: 'View copy', exact: true }).click()
+        await selectCampaignCopyView(x, width, 'View copy')
         await x.getByText('SYNTHETIC · Copy revised for this channel.', { exact: true }).waitFor()
-        await x.getByRole('button', { name: 'Diff vs saved', exact: true }).click()
+        await selectCampaignCopyView(x, width, 'Diff vs saved')
         await x.locator('ins').waitFor()
         if (width === 390) {
           assert.equal(await page.getByRole('region', { name: 'Post channels', exact: true }).count(), 0)

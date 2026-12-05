@@ -88,10 +88,6 @@ function MonitoringDashboard() {
       { label: 'Attention Items', value: data.collected_at || data.attention.length ? data.attention.length : null },
     ]}/>
     <ActivityChart history={history}/>
-    <div className="inline monitoring-switch" role="group" aria-label="Monitoring detail">
-      {(Object.keys(panels) as (keyof typeof panels)[]).map(key => <Button key={key} type="button" variant="outline"
-        aria-pressed={panel === key} onClick={() => setPanel(key)}>{panels[key]}</Button>)}
-    </div>
     <div className="card-grid monitoring-panels" data-panel={panel}>
       <section className="card" aria-labelledby="paths-title" data-monitoring-pane="paths">
         <div className="row"><h2 id="paths-title">{panels.paths}</h2><MonitoringPanelFold panel={panel} setPanel={setPanel}/>{top.length > 0 && <span className="muted">7d views</span>}</div>

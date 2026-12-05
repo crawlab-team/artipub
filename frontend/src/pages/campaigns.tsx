@@ -335,12 +335,19 @@ function ChannelReview({ campaign, item, review, pending, error, delivery, chann
 
   return <section className="card campaign-review" aria-labelledby="campaign-review-title">
     <header className="row">
-      <div><h2 id="campaign-review-title">{channels[item.channel].name} review</h2>
+      <div><div className="campaign-review-title-row"><h2 id="campaign-review-title">{channels[item.channel].name} review</h2>
+        <MobileFold className="campaign-copy-view-mobile" label="Copy view">
+          <div className="mobile-fold-options" role="group" aria-label="Copy view">
+            <Button variant="outline" aria-pressed={!diff} onClick={() => setDiff(false)}>View copy</Button>
+            <Button variant="outline" aria-pressed={diff} onClick={() => setDiff(true)}>Diff vs saved</Button>
+          </div>
+        </MobileFold>
+      </div>
         <p className="muted">{modes[item.mode]}</p></div>
       {channelPicker}
       <div aria-live="polite"><ReviewBadge item={item}/></div>
     </header>
-    <div className="inline" role="group" aria-label="Copy view">
+    <div className="inline campaign-copy-view-desktop" role="group" aria-label="Copy view">
       <Button variant="outline" aria-pressed={!diff} onClick={() => setDiff(false)}>View copy</Button>
       <Button variant="outline" aria-pressed={diff} onClick={() => setDiff(true)}>Diff vs saved</Button>
     </div>
