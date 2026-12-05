@@ -323,9 +323,10 @@ async function verifyNavigation(page, width, fixtures) {
 
 async function verifySharedThemeAndSettings(page) {
   const root = page.locator('html')
+  await page.goto(base + '/settings')
   const previous = await page.evaluate(() => localStorage.getItem('kirzner-theme'))
   await page.evaluate(() => { localStorage.removeItem('kirzner-theme'); delete document.documentElement.dataset.theme })
-  await page.goto(base + '/settings')
+  await page.reload()
   await page.getByText('Sign in as owner in', { exact: false }).waitFor()
   const roles = await root.evaluate(element => {
     const style = getComputedStyle(element)
