@@ -8,7 +8,7 @@ import { ArticlesPage, validateRadarSearch } from './pages/articles'
 import { ExceptionQueue, validateQueueSearch } from './pages/exception-queue'
 import { CredentialsPage } from './pages/credentials'
 import { CampaignsPage, validateCampaignSearch } from './pages/campaigns'
-import { MonitoringPage } from './pages/monitoring'
+import { MonitoringPage, validateMonitoringSearch } from './pages/monitoring'
 import { PlatformsPage } from './pages/platforms'
 import { BriefPage } from './pages/brief'
 import { OpportunitiesPage } from './pages/opportunities'
@@ -20,6 +20,17 @@ import '../brand/tokens.css'
 import './styles.css'
 
 applyStoredTheme()
+
+function markPointerInput() {
+  document.documentElement.dataset.inputModality = 'pointer'
+}
+window.addEventListener('pointerdown', markPointerInput, true)
+window.addEventListener('touchstart', markPointerInput, true)
+window.addEventListener('keydown', event => {
+  if (/^(Tab|Arrow(Up|Down|Left|Right)|Enter| |Escape|Home|End|PageUp|PageDown)$/.test(event.key)) {
+    delete document.documentElement.dataset.inputModality
+  }
+}, true)
 
 const rootRoute = createRootRoute({ component: Shell })
 const getParentRoute = () => rootRoute
@@ -40,7 +51,7 @@ const routes = [
   createRoute({ getParentRoute, path: '/publishing', beforeLoad: () => { throw redirect({ to: '/' }) } }),
   createRoute({ getParentRoute, path: '/platforms', component: PlatformsPage }),
   createRoute({ getParentRoute, path: '/campaigns', validateSearch: validateCampaignSearch, component: CampaignsPage }),
-  createRoute({ getParentRoute, path: '/monitoring', component: MonitoringPage }),
+  createRoute({ getParentRoute, path: '/monitoring', validateSearch: validateMonitoringSearch, component: MonitoringPage }),
   createRoute({ getParentRoute, path: '/credentials', component: CredentialsPage }),
   createRoute({ getParentRoute, path: '/brief', component: BriefPage }),
   createRoute({ getParentRoute, path: '/opportunities', component: OpportunitiesPage }),

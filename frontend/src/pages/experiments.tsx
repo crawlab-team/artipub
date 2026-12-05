@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { Empty, OwnerChoices, PageHeading, Status, type OwnerChoice } from '../components/forms'
 import { ProposalFacts } from '../components/proposal'
-import { MobileFold, SubpageNav, useDrillTarget } from '../components/subpage-nav'
+import { MobileFold, SubpageNav, useDrillTarget, useParentScroll } from '../components/subpage-nav'
 import { readSelection, storeSelection } from '../lib/selection'
 import { Button } from '../components/ui/button'
 import { Icon } from '../components/icons'
@@ -68,6 +68,7 @@ export function ExperimentsPage() {
     experiments[0]
   const selectedId = selected?.id
   const target = requested !== undefined && selectedId === requested
+  const parentScroll = useParentScroll('/experiments', requested === undefined)
   useDrillTarget(target ? selectedId : undefined)
   useEffect(() => {
     if (target && selectedId) {
@@ -80,22 +81,31 @@ export function ExperimentsPage() {
     setSaved(null)
     void navigate({ search: {}, replace: true, resetScroll: false })
   }}>Reset</Button>
+  const experimentLabel = (experiment: Experiment) => (experiment.proposals.at(-1)?.content.action ?? experiment.id) + ' · ' + experiment.id
+  function selectExperiment(experiment: string) {
+    if (requested === undefined) parentScroll.save()
+    void navigate({ search: { experiment }, state: requested === undefined ? parentScroll.detailState : undefined })
+  }
   const selector = <label className="field">Select experiment
-    <select value={selectedId} onChange={event => void navigate({ search: { experiment: event.target.value } })}>
+    <select value={selectedId} onChange={event => selectExperiment(event.target.value)}>
       {experiments.map(experiment => <option key={experiment.id} value={experiment.id}>
-        {experiment.proposals.at(-1)?.content.action} · {experiment.id}
+        {experimentLabel(experiment)}
       </option>)}
     </select>
   </label>
 
   return <>
     {requested && selected?.id === requested && <SubpageNav
-      back={<Link to="/experiments" search={{}} className="button back-button subpage-back"><Icon name="arrow"/> Back to Experiments</Link>}
-      breadcrumb={<><li><Link to="/experiments" search={{}}>Experiments</Link></li>
+      back={<Link to="/experiments" search={{}} onClick={parentScroll.restoreFromLink} className="button back-button subpage-back"><Icon name="arrow"/> Back to Experiments</Link>}
+      breadcrumb={<><li><Link to="/experiments" search={{}} onClick={parentScroll.restoreFromLink}>Experiments</Link></li>
         <li><Link to="/experiments" search={{ experiment: selected.id }} aria-current="page">{selected.proposals.at(-1)?.content.action ?? selected.id}</Link></li></>}
     />}
     <PageHeading title="Experiments" actions={selected && <MobileFold className="mobile-filter-fold" label="Switch">
-      {selector}{reset}
+      <div className="mobile-fold-options" role="group" aria-label="Select experiment">
+        {experiments.map(experiment => <Button key={experiment.id} variant="outline" aria-pressed={selectedId === experiment.id}
+          onClick={() => selectExperiment(experiment.id)}>{experimentLabel(experiment)}</Button>)}
+        {reset}
+      </div>
     </MobileFold>}>Review agent proposals and decisions for each version.</PageHeading>
     {requested && !target && <p role="status">This item was resolved</p>}
     {!selected ? <Empty title="No experiments yet">Agents can submit a proposal, or you can use a draft from Opportunities.</Empty> : <>

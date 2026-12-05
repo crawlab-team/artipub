@@ -15,6 +15,12 @@ export function parseFilter<F extends string>(filters: readonly F[], value: unkn
   return filters.find(filter => filter === value)
 }
 
+export function parseSelectionList<F extends string>(options: readonly F[], value: unknown) {
+  if (typeof value !== 'string') return undefined
+  const values = value.split(',')
+  return options.filter(option => values.includes(option)).join(',') || undefined
+}
+
 export function useSavedFilter<F extends string>(key: string, filters: readonly F[], url: F | undefined, defaultFilter: F) {
   const [saved, setSaved] = useState(() => parseFilter(filters, readSelection(key)) ?? defaultFilter)
   useEffect(() => {

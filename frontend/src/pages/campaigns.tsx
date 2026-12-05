@@ -14,6 +14,7 @@ import { OwnerApiError, useOwnerAuth } from '../lib/owner-auth'
 import { readSelection, storeSelection } from '../lib/selection'
 import { inFlight, live, usePublishingView } from '../lib/publishing-view'
 import { externalHttpUrl, externalHttpsUrl } from '../lib/utils'
+import { WorkspaceProvider } from '../store'
 
 const campaignKey = ['campaigns'] as const
 const selectionKey = 'kirzner-campaigns-selection'
@@ -135,25 +136,29 @@ export function CampaignsPage() {
 
   return <>
     <PageHeading title="Campaigns" actions={<>
-      {(campaigns.length > 1 || nonDefault) && <MobileFold className="mobile-filter-fold" label={campaigns.length > 1 ? 'Campaign' : 'Selection'}>
+      {list.isPending ? <Button disabled variant="outline" className="mobile-fold mobile-filter-fold mobile-fold-trigger">Campaign</Button> :
+      (campaigns.length > 1 || nonDefault) && <MobileFold className="mobile-filter-fold" label={campaigns.length > 1 ? 'Campaign' : 'Selection'}>
         {campaigns.length > 1 && <label className="field">Campaign<select value={id} onChange={event => changeCampaign(event.target.value)}>
           {options}
         </select></label>}
         {reset}
       </MobileFold>}
-      {(campaigns.length > 1 || nonDefault) && <div className="inline campaign-selector">
-        {campaigns.length > 1 && <select id="campaign-selector" className="campaign-select" aria-label="Campaign" value={id}
-          onChange={event => changeCampaign(event.target.value)}>{options}</select>}
+      {(list.isPending || campaigns.length > 1 || nonDefault) && <div className="inline campaign-selector">
+        {(list.isPending || campaigns.length > 1) && <select id="campaign-selector" className="campaign-select" aria-label="Campaign"
+          disabled={list.isPending} value={id ?? ''} onChange={event => changeCampaign(event.target.value)}>
+          {list.isPending ? <option value="">Campaign</option> : options}
+        </select>}
         {reset}
       </div>}
     </>}/>
-    {list.isPending && <p role="status">Loading campaigns…</p>}
+    {(list.isPending || (id && detail.isPending)) && <section className="card campaign-overview loading-placeholder">
+      <p role="status">{list.isPending ? 'Loading campaigns…' : 'Loading campaign…'}</p>
+    </section>}
     {list.isError && <p role="alert" className="error">{list.error.message}</p>}
     {list.isSuccess && !id && <section className="card empty">
       <h2>No campaigns imported yet</h2>
       <p className="muted">Import an approved manifest with <code>kirzner campaign-track import</code>.</p>
     </section>}
-    {id && detail.isPending && <p role="status">Loading campaign…</p>}
     {detail.isError && <p role="alert" className="error">{detail.error.message}</p>}
     {detail.isPlaceholderData && <p role="status" className="sr-only">Loading campaign…</p>}
     {campaign && post && item && view && <div className="campaign-details" inert={detail.isPlaceholderData}>
@@ -166,7 +171,7 @@ export function CampaignsPage() {
           setSelectedChannel={channel => select({ campaign: campaign.id, post: post.id, channel })}
           setView={view => select({ campaign: campaign.id, post: post.id, channel: item.channel, view })}/>
     </div>}
-    {list.isSuccess && (!id || campaign || detail.isError) && <ArticlePublishingStatus/>}
+    {list.isSuccess && (!id || campaign || detail.isError) && <WorkspaceProvider pending={<></>}><ArticlePublishingStatus/></WorkspaceProvider>}
   </>
 }
 
@@ -413,18 +418,20 @@ function ChannelReview({ campaign, item, review, pending, error, delivery, chann
     : 'Approve the draft before delivery.'
 
   return <section className="card campaign-review" aria-labelledby="campaign-review-title">
-    <header className="row">
-      <div><div className="campaign-review-title-row"><h2 id="campaign-review-title">{channels[item.channel].name} review</h2>
-        <MobileFold className="campaign-copy-view-mobile" label="Copy view">
-          <div className="mobile-fold-options" role="group" aria-label="Copy view">
-            <Button variant="outline" aria-pressed={!diff} onClick={() => setView('copy')}>View copy</Button>
-            <Button variant="outline" aria-pressed={diff} onClick={() => setView('diff')}>Diff vs saved</Button>
-          </div>
-        </MobileFold>
+    <header className="campaign-review-heading">
+      <div className="campaign-review-title-row"><h2 id="campaign-review-title">{channels[item.channel].name} review</h2>
+        <div className="campaign-review-controls">{channelPicker}
+          <MobileFold className="campaign-copy-view-mobile" label="Copy view">
+            <div className="mobile-fold-options" role="group" aria-label="Copy view">
+              <Button variant="outline" aria-pressed={!diff} onClick={() => setView('copy')}>View copy</Button>
+              <Button variant="outline" aria-pressed={diff} onClick={() => setView('diff')}>Diff vs saved</Button>
+            </div>
+          </MobileFold>
+        </div>
       </div>
-        <p className="muted">{modes[item.mode]}</p></div>
-      {channelPicker}
-      <div aria-live="polite"><ReviewBadge item={item}/></div>
+      <div className="row"><p className="muted">{modes[item.mode]}</p>
+        <div aria-live="polite"><ReviewBadge item={item}/></div>
+      </div>
     </header>
     <div className="inline campaign-copy-view-desktop" role="group" aria-label="Copy view">
       <Button variant="outline" aria-pressed={!diff} onClick={() => setView('copy')}>View copy</Button>

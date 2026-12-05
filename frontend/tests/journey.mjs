@@ -247,23 +247,29 @@ async function verifyLoadingShell(browser) {
       for (const [path, heading] of [['/', 'Publishing queue'], ['/campaigns', 'Campaigns']]) {
         let release
         const delayed = new Promise(resolve => { release = resolve })
-        await page.route('**/api/workspace', async route => {
+        const endpoint = path === '/' ? '**/api/workspace' : '**/api/campaigns'
+        await page.route(endpoint, async route => {
           await delayed
           await route.continue()
         }, { times: 1 })
+        const title = page.getByRole('heading', { level: 1, name: heading, exact: true })
+        const footer = page.locator('footer.workspace-links')
+        let titleY
         try {
           await page.goto(base + path, { waitUntil: 'domcontentloaded' })
-          await page.getByRole('status').filter({ hasText: 'Opening your workspace…' }).waitFor()
+          await page.getByRole('status').filter({ hasText: path === '/' ? 'Opening your workspace…' : 'Loading campaigns…' }).waitFor()
+          titleY = (await title.boundingBox()).y
           await page.locator('.mast').waitFor()
-          await page.locator('footer.workspace-links').waitFor()
+          assert.ok(await footer.evaluate(element => element.getBoundingClientRect().top >= innerHeight))
           assert.equal(await page.locator('.mobile-nav:visible').count(), width === 390 ? 1 : 0)
           await page.evaluate(() => { window.syntheticMast = document.querySelector('.mast') })
         } finally {
           release()
         }
-        await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
         if (path === '/') await page.getByRole('region', { name: 'Exceptions', exact: true }).waitFor()
         else await page.getByRole('heading', { name: 'No campaigns imported yet', exact: true }).waitFor()
+        assert.equal((await title.boundingBox()).y, titleY)
+        assert.ok(await footer.evaluate(element => element.getBoundingClientRect().top >= innerHeight))
         assert.ok(await page.evaluate(() => document.querySelector('.mast') === window.syntheticMast))
         await assertStableLayout(page, `${heading} load`)
       }
@@ -435,6 +441,17 @@ async function verifyDrillIns(page, fixtures) {
     await page.goBack()
     await page.waitForURL(base + path)
     await page.waitForFunction(y => Math.abs(window.scrollY - y) <= 2, previousY)
+    if (path === '/articles') {
+      await link.click()
+      await page.waitForURL(base + href)
+      const back = page.viewportSize().width <= 720
+        ? page.getByRole('link', { name: 'Back to Article Radar', exact: true })
+        : page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Article Radar', exact: true })
+      await target.waitFor()
+      await back.click()
+      await page.waitForURL(base + path)
+      await page.waitForFunction(y => Math.abs(window.scrollY - y) <= 2, previousY)
+    }
   }
 }
 
@@ -486,7 +503,45 @@ async function verifySelectionAndFocus(browser, fixtures) {
     await campaigns.tap()
     assert.equal(await campaigns.evaluate(link => document.activeElement !== link || getComputedStyle(link).outlineStyle === 'none'), true)
 
+    await visit(page, '/', 'Publishing queue')
+    for (const control of [page.locator('.theme-button'), page.locator('.list-heading .mobile-filter-fold summary')]) {
+      await control.waitFor()
+      for (let i = 0; i < 18 && !await control.evaluate(element => document.activeElement === element); i++) {
+        await page.keyboard.press('Tab')
+      }
+      assert.ok(await control.evaluate(element => document.activeElement === element &&
+        getComputedStyle(element).outlineStyle === 'solid' && getComputedStyle(element).outlineWidth === '2px'))
+      await control.tap()
+      assert.equal(await control.evaluate(element => getComputedStyle(element).outlineStyle), 'none')
+      if (await control.evaluate(element => element.matches('summary'))) await page.keyboard.press('Escape')
+    }
+
     await verifyDrillIns(page, fixtures)
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyLongExperimentOption(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  try {
+    const longTitle = 'SYNTHETIC · ' + 'W'.repeat(2000)
+    await page.route('**/api/workspace', async route => {
+      const response = await route.fetch()
+      const workspace = await response.json()
+      const experiment = workspace.experiments.find(item => !item.id.startsWith('exp-article-'))
+      experiment.proposals.at(-1).content.action = longTitle
+      await route.fulfill({ response, json: workspace })
+    })
+    await visit(page, '/experiments', 'Experiments')
+    const fold = page.locator('.mobile-filter-fold')
+    await fold.locator('summary').tap()
+    const option = fold.getByRole('button').filter({ hasText: longTitle })
+    await option.waitFor()
+    assert.ok(await option.evaluate(element => {
+      const bounds = element.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.right <= 390 && document.documentElement.scrollWidth <= 390
+    }))
   } finally {
     await page.close()
   }
@@ -917,8 +972,35 @@ async function verifyCampaignSelection(browser, origin, defaultId) {
   page.setDefaultTimeout(12_000)
   const key = 'kirzner-campaigns-selection'
   try {
-    await visit(page, '/campaigns', 'Campaigns', origin)
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    await page.route('**/api/campaigns', async route => {
+      await pending
+      await route.continue()
+    }, { times: 1 })
+    let pendingTrigger
+    try {
+      await visit(page, '/campaigns', 'Campaigns', origin)
+      await page.getByText('Loading campaigns…', { exact: true }).waitFor()
+      pendingTrigger = await page.locator('.page-heading-row .mobile-fold-trigger').boundingBox()
+    } finally {
+      release()
+    }
+    const review = page.getByRole('region', { name: 'Bluesky review', exact: true })
+    const heading = review.getByRole('heading', { name: 'Bluesky review', exact: true })
+    await heading.waitFor()
+    const headingBox = await heading.boundingBox()
+    for (const label of ['Channel', 'Copy view']) {
+      const trigger = review.locator('summary').filter({ hasText: new RegExp('^' + label + '$') })
+      const box = await trigger.boundingBox()
+      assert.ok(box && box.width >= 44 && box.height >= 44)
+      assert.ok(Math.abs((headingBox.y + headingBox.height / 2) - (box.y + box.height / 2)) < 16)
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     const fold = page.locator('.page-heading-row .mobile-filter-fold')
+    const readyTrigger = await fold.locator('summary').boundingBox()
+    assert.ok(Math.abs(readyTrigger.y - pendingTrigger.y) <= 1)
+    assert.ok(Math.abs(readyTrigger.x - pendingTrigger.x) <= 1)
     await fold.locator('summary').tap()
     await fold.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption('synthetic-secondary')
     const secondary = page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true })
@@ -1964,6 +2046,60 @@ async function verifyOwnerJourney(browser) {
   })
 }
 
+async function verifyMonitoringSelection(browsers) {
+  await withOwnerFixture(async ({ origin, token, seedMonitoring }) => {
+    seedMonitoring()
+    for (const browser of browsers) {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+      const keys = ['kirzner-monitoring-panel', 'kirzner-monitoring-series']
+      try {
+        let age = 0
+        await page.route('**/api/monitoring/summary', async route => {
+          const response = await route.fetch()
+          const data = await response.json()
+          await route.fulfill({ response, json: { ...data, collected_at: new Date(Date.now() - age).toISOString() } })
+        })
+        const unlock = async () => {
+          await page.getByLabel('Owner token', { exact: true }).fill(token)
+          await page.getByRole('button', { name: 'Unlock session', exact: true }).tap()
+          await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor()
+        }
+        const series = page.locator('.mobile-series-fold')
+        const panel = name => page.locator(`[data-monitoring-pane="${name}"] .mobile-monitoring-fold`)
+        await visit(page, '/monitoring', 'Monitoring', origin)
+        await unlock()
+        assert.equal(await page.getByText('Stale', { exact: true }).count(), 0)
+        await selectMobileFoldOption(panel('paths'), 'button', 'Attention & Replies')
+        await panel('replies').waitFor()
+        await selectMobileFoldOption(series, 'button', 'Tracked Posts')
+        await page.waitForURL(url => url.searchParams.get('panel') === 'replies' && url.searchParams.get('series') === 'tracked_posts')
+        await page.evaluate(([panelKey, seriesKey]) => {
+          localStorage.setItem(panelKey, 'paths')
+          localStorage.setItem(seriesKey, 'blog_views')
+        }, keys)
+
+        age = 25 * 60 * 60 * 1000
+        await page.reload()
+        await unlock()
+        await page.getByText('Stale', { exact: true }).waitFor()
+        await page.getByText('kirzner monitoring collect', { exact: true }).waitFor()
+        await panel('replies').waitFor()
+        await series.locator('summary').tap()
+        assert.equal(await series.getByRole('button', { name: 'Tracked Posts', exact: true }).getAttribute('aria-pressed'), 'false')
+        assert.deepEqual(await page.evaluate(keys => keys.map(key => localStorage.getItem(key)), keys), ['replies', 'tracked_posts'])
+        await series.getByRole('button', { name: 'Reset', exact: true }).tap()
+        await page.waitForURL(origin + '/monitoring')
+        await panel('paths').waitFor()
+        assert.deepEqual(await page.evaluate(keys => keys.map(key => localStorage.getItem(key)), keys), [null, null])
+        await series.locator('summary').tap()
+        assert.equal(await series.getByRole('button', { name: 'Tracked Posts', exact: true }).getAttribute('aria-pressed'), 'true')
+      } finally {
+        await page.close()
+      }
+    }
+  })
+}
+
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', args: ['--no-sandbox'] })
 const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] })
 await context.tracing.start({ screenshots: true, snapshots: true, sources: true })
@@ -2061,8 +2197,10 @@ try {
   const safari = await webkit.launch()
   try {
     await verifySelectionAndFocus(safari, fixtures)
+    await verifyLongExperimentOption(safari)
     await verifyLoadingShell(browser)
     await verifyOwnerJourney(browser)
+    await verifyMonitoringSelection([browser, safari])
     await verifyCampaignJourney(browser, safari)
   } finally {
     await safari.close()

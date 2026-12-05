@@ -7,7 +7,7 @@ async function read() {
   return response.json() as Promise<Workspace>
 }
 const WorkspaceContext = createContext<{ workspace: Workspace; latestWorkspace: () => Workspace; save: (command: Record<string, unknown>) => Promise<boolean>; busy: boolean } | null>(null)
-export function WorkspaceProvider({ children, unavailable }: { children: ReactNode; unavailable?: ReactNode }) {
+export function WorkspaceProvider({ children, pending, unavailable }: { children: ReactNode; pending?: ReactNode; unavailable?: ReactNode }) {
   const query = useQuery({ queryKey: ['workspace'], queryFn: read, retry: 1 })
   const client = useQueryClient()
   const [notice, setNotice] = useState('')
@@ -31,7 +31,7 @@ export function WorkspaceProvider({ children, unavailable }: { children: ReactNo
     setError(''); setNotice('')
     try { setNotice(await mutation.mutateAsync(command)); return true } catch (e) { setError(e instanceof Error ? e.message : 'Could not save'); return false }
   }
-  if (query.isPending) return <div role="status" className="loading">Opening your workspace…</div>
+  if (query.isPending) return pending ?? <div role="status" className="loading workspace-loading">Opening your workspace…</div>
   if (query.error) return <>
     <div role="alert" className="error"><p>{query.error.message}</p><button onClick={() => query.refetch()}>Try again</button></div>
     {unavailable}

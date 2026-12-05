@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, Outlet, useLocation } from '@tanstack/react-router'
 import { WorkspaceProvider } from '../store'
-import { QueueSummary } from '../pages/exception-queue'
+import { QueueHeading, QueueLoading, QueueSummary } from '../pages/exception-queue'
 import { useOwnerAuth } from '../lib/owner-auth'
 import { Icon } from './icons'
 import { Button } from './ui/button'
@@ -81,7 +81,7 @@ export function Shell() {
     return items.map(item => {
       const active = pathname === item.to || (item.to === '/articles' && pathname.startsWith('/articles/'))
       return <Link key={item.to} to={item.to} activeOptions={{ exact: true }}
-        search={pathname === item.to && (item.to === '/' || item.to === '/campaigns' || item.to === '/articles') ? true : undefined}
+        search={pathname === item.to && (item.to === '/' || item.to === '/campaigns' || item.to === '/articles' || item.to === '/monitoring') ? true : undefined}
         onClick={event => { if (event.detail > 0) event.currentTarget.blur() }}
         className={`nav-item${mobile ? ' mobile-nav-item' : ''}`} aria-label={mobile ? item.label : undefined}
         aria-current={active ? 'page' : undefined}>{mobile && 'icon' in item ? <><Icon name={item.icon} width="18" height="18" strokeWidth="1.5"/><span>{item.label}</span></> : item.label}</Link>
@@ -104,7 +104,10 @@ export function Shell() {
     </header>
     <nav aria-label="Publishing" className="primary-nav mobile-nav">{links(publishing, true)}</nav>
     <main className="wrap page">
-      <WorkspaceProvider unavailable={pathname === '/' ? <QueueSummary/> : undefined}><Outlet/></WorkspaceProvider>
+      {pathname === '/' && <QueueHeading/>}
+      {pathname === '/campaigns' ? <Outlet/> :
+        <WorkspaceProvider pending={pathname === '/' ? <><QueueSummary/><QueueLoading workspace/></> : undefined}
+          unavailable={pathname === '/' ? <QueueSummary/> : undefined}><Outlet/></WorkspaceProvider>}
     </main>
     <footer className="wrap workspace-links">
       <details><summary>Workspace tools</summary>

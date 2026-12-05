@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { PageHeading } from '../components/forms'
 import { Icon } from '../components/icons'
-import { MobileFold, SubpageNav, useDrillTarget } from '../components/subpage-nav'
+import { MobileFold, SubpageNav, useDrillTarget, useParentScroll } from '../components/subpage-nav'
 import { MarkdownPreview } from '../components/markdown-preview'
 import { Button } from '../components/ui/button'
 import {
@@ -44,6 +44,7 @@ export function ArticlesPage({ id }: { id?: string }) {
   const selected = id ? view.articles.find(article => article.id === id) : listed[0]
   const unavailable = Boolean(id && !selected)
   useDrillTarget(!view.loading && !view.error && id ? 'article-detail' + id : undefined)
+  const parentScroll = useParentScroll('/articles', !id && !view.loading && !view.error)
 
   function setFilter(next: RadarFilter) {
     rememberFilter(next)
@@ -62,8 +63,8 @@ export function ArticlesPage({ id }: { id?: string }) {
     {filter !== 'All' && <Button type="button" variant="outline" onClick={() => setFilter('All')}>Reset</Button>}
   </>
   const nav = (currentLabel: string) => <SubpageNav
-    back={<Link to="/articles" search={search} className="button back-button subpage-back"><Icon name="arrow"/> Back to Article Radar</Link>}
-    breadcrumb={<><li><Link to="/articles" search={search}>Article Radar</Link></li><li><Link to="/articles/$id" params={{ id: id! }} search={search} aria-current="page">{currentLabel}</Link></li></>}
+    back={<Link to="/articles" search={search} onClick={parentScroll.restoreFromLink} className="button back-button subpage-back"><Icon name="arrow"/> Back to Article Radar</Link>}
+    breadcrumb={<><li><Link to="/articles" search={search} onClick={parentScroll.restoreFromLink}>Article Radar</Link></li><li><Link to="/articles/$id" params={{ id: id! }} search={search} aria-current="page">{currentLabel}</Link></li></>}
   />
 
   return <>
@@ -86,6 +87,8 @@ export function ArticlesPage({ id }: { id?: string }) {
             const destinations = (view.byArticle.get(article.id) ?? []).filter(destination =>
               destination.current || live(destination) || failed(destination))
             return <Link key={article.id} className="card radar-item" to="/articles/$id" params={{ id: article.id }} search={search}
+              state={id ? undefined : parentScroll.detailState}
+              onClick={id ? undefined : parentScroll.saveFromLink}
               aria-current={selected?.id === article.id ? 'true' : undefined}>
               <strong>{article.title}</strong>
               {article.summary && <p className="muted">{article.summary}</p>}

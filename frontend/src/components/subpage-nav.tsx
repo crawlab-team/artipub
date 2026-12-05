@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react'
+import { useLocation } from '@tanstack/react-router'
 
 export function MobileFold({ label, children, className = '' }: { label: string; children: ReactNode; className?: string }) {
   const fold = useRef<HTMLDetailsElement>(null)
@@ -30,6 +31,45 @@ export function SubpageNav({ back, breadcrumb }: { back: ReactNode; breadcrumb: 
     {back}
     <nav aria-label="Breadcrumb" className="subpage-breadcrumb"><ol>{breadcrumb}</ol></nav>
   </div>
+}
+
+export function useParentScroll(path: string, ready: boolean) {
+  const scrollKey = 'kirzner-parent-scroll:' + path
+  const restoreKey = 'kirzner-restore-scroll:' + path
+  const fromList = useLocation({ select: location =>
+    'parentScroll' in location.state && location.state.parentScroll === path,
+  })
+
+  useEffect(() => {
+    if (!ready || sessionStorage.getItem(restoreKey) !== '1') return
+    const frame = requestAnimationFrame(() => {
+      const saved = sessionStorage.getItem(scrollKey)
+      sessionStorage.removeItem(restoreKey)
+      sessionStorage.removeItem(scrollKey)
+      if (saved !== null) window.scrollTo({ top: Number(saved), behavior: 'instant' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [ready, restoreKey, scrollKey])
+
+  function save() {
+    sessionStorage.setItem(scrollKey, String(window.scrollY))
+  }
+  function onLinkClick(event: MouseEvent) {
+    return !event.defaultPrevented && event.button === 0 && !event.ctrlKey &&
+      !event.metaKey && !event.shiftKey && !event.altKey
+  }
+  return {
+    save,
+    detailState: <T extends object>(previous: T) => ({ ...previous, parentScroll: path }),
+    saveFromLink(event: MouseEvent) {
+      if (onLinkClick(event)) save()
+    },
+    restoreFromLink(event: MouseEvent) {
+      if (fromList && onLinkClick(event) && sessionStorage.getItem(scrollKey) !== null) {
+        sessionStorage.setItem(restoreKey, '1')
+      }
+    },
+  }
 }
 
 export function useDrillTarget(id: string | undefined) {

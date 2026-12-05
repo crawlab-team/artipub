@@ -22,6 +22,21 @@ export function QueueSummary({ counts }: { counts?: number[] }) {
   return <KpiStrip label="Decision summary" metrics={summaryLabels.map((label, i) => ({ label, value: counts?.[i] }))}/>
 }
 
+export function QueueHeading() {
+  return <PageHeading title="Publishing queue">Review drafts and check live outcomes.</PageHeading>
+}
+
+export function QueueLoading({ workspace = false }: { workspace?: boolean }) {
+  return <div className="card queue-list">
+    <header className="list-heading">
+      <h2>Exceptions</h2>
+      <Button variant="outline" disabled className="mobile-fold mobile-fold-trigger">Filter</Button>
+      <div aria-hidden="true" className="filters queue-filter-placeholder"/>
+    </header>
+    <p className="queue-item muted" role="status">{workspace ? 'Opening your workspace…' : 'Loading the publishing queue…'}</p>
+  </div>
+}
+
 function draftFilter(destination: Destination): Exclude<Filter, 'All'> | null {
   if (failed(destination)) return 'Blocked'
   if (!canReviewDraft(destination)) return null
@@ -71,8 +86,6 @@ export function ExceptionQueue() {
     .filter(action => action.publish_attempt_id && (action.completed_at ?? action.recorded_at) >= cutoff)
 
   return <>
-    <PageHeading title="Publishing queue">Review drafts and check live outcomes.</PageHeading>
-    {(!workspace.settings || Object.values(workspace.settings).every(value => Array.isArray(value) ? value.length === 0 : value === '')) && <p className="card muted">Configure your brand name, site URL, and publishing channels in <Link to="/settings">Settings</Link>.</p>}
     <QueueSummary counts={view.loading || view.error ? undefined : [
       drafts.filter(row => row.category === 'Pending Approval').length + proposals.length,
       drafts.filter(row => row.category === 'Verify Live').length,
@@ -80,8 +93,7 @@ export function ExceptionQueue() {
       new Set(published.map(action => action.publish_attempt_id)).size,
     ]}/>
     {view.error ? <p className="error" role="alert">Could not load the publishing queue. {view.error.message}</p> :
-      view.loading ? <p role="status">Loading the publishing queue…</p> : <>
-      {view.articles.length === 0 && view.destinations.length === 0 && <AgentArticleEmpty/>}
+      view.loading ? <QueueLoading/> : <>
       <section className="card queue-list" aria-labelledby="exceptions-heading">
         <header className="list-heading">
           <h2 id="exceptions-heading">Exceptions</h2>
@@ -139,6 +151,8 @@ export function ExceptionQueue() {
           </article>
         })}
       </section>
+      {view.articles.length === 0 && view.destinations.length === 0 && <AgentArticleEmpty/>}
     </>}
+    {(!workspace.settings || Object.values(workspace.settings).every(value => Array.isArray(value) ? value.length === 0 : value === '')) && <p className="card muted">Configure your brand name, site URL, and publishing channels in <Link to="/settings">Settings</Link>.</p>}
   </>
 }

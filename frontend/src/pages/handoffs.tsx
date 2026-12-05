@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link, useSearch } from '@tanstack/react-router'
 import { Empty, JsonDetails, OwnerChoices, PageHeading, Status } from '../components/forms'
 import { ProposalFacts } from '../components/proposal'
-import { SubpageNav, useDrillTarget } from '../components/subpage-nav'
+import { SubpageNav, useDrillTarget, useParentScroll } from '../components/subpage-nav'
 import { Icon } from '../components/icons'
 import { Button } from '../components/ui/button'
 import { externalHttpUrl } from '../lib/utils'
@@ -119,7 +119,9 @@ function ReturnCard({ attempt, receipt }: { attempt: Attempt; receipt: Receipt }
   </article>
 }
 
-export function AttemptCard({ attempt, target = false }: { attempt: Attempt; target?: boolean }) {
+export function AttemptCard({ attempt, target = false, linkTitle }: {
+  attempt: Attempt; target?: boolean; linkTitle?: (title: string) => ReactNode
+}) {
   const { workspace } = useWorkspace()
   const snapshot = attempt.snapshot as { proposal?: { content?: ProposalInput } } | null
   const articleId = attempt.publish_package?.article_id
@@ -128,7 +130,7 @@ export function AttemptCard({ attempt, target = false }: { attempt: Attempt; tar
   const conflicts = workspace.return_conflicts.filter(conflict => conflict.attempt_id === attempt.id)
   return <article className={target ? "card drill-target" : "card"} id={attempt.id}>
     <div className="row">
-      <h3>{title}</h3>
+      <h3>{linkTitle ? linkTitle(title) : title}</h3>
       {attempt.proposal_version !== null && <Status>Proposal v{attempt.proposal_version}</Status>}
     </div>
     <p className="muted">{attempt.id}{attempt.experiment_id && ` · ${attempt.experiment_id}`}</p>
@@ -159,18 +161,21 @@ export function HandoffsPage() {
   const requested = useSearch({ from: '/handoffs', select: search => search.attempt })
   const attempts = [...workspace.attempts].reverse()
   const selected = attempts.find(attempt => attempt.id === requested)
+  const parentScroll = useParentScroll('/handoffs', requested === undefined)
   useDrillTarget(selected?.id)
   const attemptLabel = selected ? selected.kind === 'publish_package' ? 'Publication package' :
     selected.kind === 'research' ? 'Opportunity research task' : 'Experiment preparation task' : ''
   return <>
     {requested && selected && <SubpageNav
-      back={<Link to="/handoffs" search={{}} className="button back-button subpage-back"><Icon name="arrow"/> Back to Handoffs</Link>}
-      breadcrumb={<><li><Link to="/handoffs" search={{}}>Handoffs</Link></li>
+      back={<Link to="/handoffs" search={{}} onClick={parentScroll.restoreFromLink} className="button back-button subpage-back"><Icon name="arrow"/> Back to Handoffs</Link>}
+      breadcrumb={<><li><Link to="/handoffs" search={{}} onClick={parentScroll.restoreFromLink}>Handoffs</Link></li>
         <li><Link to="/handoffs" search={{ attempt: selected.id }} aria-current="page">{attemptLabel}</Link></li></>}
     />}
     <PageHeading title="Handoffs">Review original task briefs, agent returns, and external effects.</PageHeading>
     {requested && !selected && <p role="status">This item was resolved</p>}
     {attempts.length === 0 ? <Empty title="No handoffs yet">Agent research and preparation tasks appear here as they are created.</Empty> :
-      <div className="card-grid">{attempts.map(attempt => <AttemptCard key={attempt.id} attempt={attempt} target={attempt === selected}/>)}</div>}
+      <div className="card-grid">{attempts.map(attempt => <AttemptCard key={attempt.id} attempt={attempt} target={attempt === selected}
+        linkTitle={requested === undefined ? title => <Link to="/handoffs" search={{ attempt: attempt.id }}
+          state={parentScroll.detailState} onClick={parentScroll.saveFromLink}>{title}</Link> : undefined}/>)}</div>}
   </>
 }
