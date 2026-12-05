@@ -242,6 +242,11 @@ async function visit(page, path, heading, origin = base) {
   await page.getByRole('main').getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
 }
 
+async function selectMobileFoldOption(fold, role, name) {
+  await fold.locator('.mobile-fold-trigger').click()
+  await fold.getByRole(role, { name, exact: true }).click()
+}
+
 async function verifyMobileInlineFold(page, { path, heading, label, hidden, screenshot, option }) {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ colorScheme: 'light' })
@@ -440,7 +445,11 @@ async function verifyRadar(page, variant, fixture) {
   const filters = rail.getByRole('group', { name: 'Filter articles', exact: true })
   for (const filter of ['Needs you', 'In flight', 'Published', 'All']) {
     const chip = filters.getByRole('button', { name: filter, exact: true })
-    await chip.click()
+    if (variant.width <= 760) {
+      await selectMobileFoldOption(main.locator('.page-heading-row .mobile-filter-fold'), 'button', filter)
+    } else {
+      await chip.click()
+    }
     assert.equal(await chip.getAttribute('aria-pressed'), 'true')
     await radarArticle.waitFor()
   }
@@ -482,7 +491,9 @@ async function verifyQueue(page, variant, fixture, index) {
   const target = fixture.byPlatform[variant.manual]
   const summary = main.locator('dl[aria-label="Decision summary"]')
   const filters = queue.getByRole('group', { name: 'Filter exceptions', exact: true })
-  const selectFilter = name => filters.getByRole('button', { name, exact: true }).click()
+  const selectFilter = name => variant.width <= 760
+    ? selectMobileFoldOption(queue.locator('.mobile-filter-fold'), 'button', name)
+    : filters.getByRole('button', { name, exact: true }).click()
   const alreadyApproved = index === undefined
   await decision.getByText(alreadyApproved ? 'Draft approved' : 'Needs approval', { exact: true }).waitFor()
   await unknown.getByText('Conflict', { exact: true }).waitFor()
@@ -628,13 +639,22 @@ async function verifyCampaignPrefillMode(browser) {
 }
 
 async function selectCampaignChannel(page, width, channel, name) {
-  if (width < 652) {
+  if (width <= 760) {
+    await page.locator('.campaign-review header .mobile-channel-fold .mobile-fold-trigger').click()
     await page.getByRole('combobox', { name: 'Post channel', exact: true }).selectOption(channel)
   } else {
     const list = page.getByRole('region', { name: 'Post channels', exact: true })
     await list.getByRole('button', { name: new RegExp(`^${name} `, 'u') }).click()
   }
   return page.getByRole('region', { name: `${name} review`, exact: true })
+}
+
+async function selectCampaignPost(page, width, post) {
+  if (width <= 760) {
+    await selectMobileFoldOption(page.locator('.campaign-post-heading .mobile-fold'), 'button', post)
+  } else {
+    await page.getByRole('button', { name: post, exact: true }).click()
+  }
 }
 
 async function verifyCampaignJourney(browser) {
@@ -791,7 +811,7 @@ async function verifyCampaignJourney(browser) {
         await overLimit.getByText('Shorten copy to the channel limit (280 chars for X, 300 for Bluesky) to enable Approve.', { exact: true }).waitFor()
         assert.equal(await overLimit.getByRole('button', { name: 'Approve', exact: true }).isDisabled(), true)
 
-        await post.getByRole('button', { name: 'post-2', exact: true }).click()
+        await selectCampaignPost(page, width, 'post-2')
         await post.getByRole('heading', { name: 'SYNTHETIC · Campaign post 2', exact: true }).waitFor()
         const x = await selectCampaignChannel(page, width, 'x', 'X')
         assert.equal(await x.getByRole('button', { name: 'Diff vs saved', exact: true }).getAttribute('aria-pressed'), 'true')
@@ -818,7 +838,7 @@ async function verifyCampaignJourney(browser) {
           await page.waitForFunction(() => !document.documentElement.classList.contains('dark'))
         }
 
-        await post.getByRole('button', { name: 'post-1', exact: true }).click()
+        await selectCampaignPost(page, width, 'post-1')
         await selectCampaignChannel(page, width, 'v2ex', 'V2EX')
         await v2ex.getByText('Manual only', { exact: true }).waitFor()
         const urlInput = liveUrl(v2ex)
@@ -839,9 +859,9 @@ async function verifyCampaignJourney(browser) {
         await selectCampaignChannel(page, width, 'xiaohongshu', '小红书')
         assert.equal(await liveUrl(xhs).inputValue(), '')
         await selectCampaignChannel(page, width, 'v2ex', 'V2EX')
-        await post.getByRole('button', { name: 'post-2', exact: true }).click()
+        await selectCampaignPost(page, width, 'post-2')
         assert.equal(await urlInput.inputValue(), '')
-        await post.getByRole('button', { name: 'post-1', exact: true }).click()
+        await selectCampaignPost(page, width, 'post-1')
         assert.equal(await urlInput.inputValue(), invalidUrl)
         const rejected = await markV2ex()
         assert.equal(rejected.status(), 422)
@@ -1640,7 +1660,11 @@ try {
   await visit(page, '/articles/missing-synthetic-article', 'Article Radar')
   await main.getByRole('heading', { name: 'Article not found', exact: true }).waitFor()
   assert.equal(await main.getByRole('article', { name: 'Decision canvas', exact: true }).count(), 0)
-  await main.getByRole('link', { name: 'Back to Article Radar', exact: true }).click()
+  if (await page.evaluate(() => window.innerWidth <= 760)) {
+    await main.locator('.subpage-back').click()
+  } else {
+    await page.locator('nav[aria-label="Breadcrumb"] a[href="/articles"]').click()
+  }
   await page.waitForURL(`${base}/articles`)
 
   const attempt = publishing.byPlatform.juejin
