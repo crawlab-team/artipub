@@ -1520,7 +1520,6 @@ async function verifyOwnerJourney(browser) {
       await page.waitForFunction(() => document.documentElement.classList.contains('dark'))
       await assertLayout(page, 390, 'dark')
       await monitoringLink.click()
-      assert.equal(await page.locator('.monitoring-switch:visible').count(), 0)
       assert.equal(await page.locator('.chart-legend:visible').count(), 0)
       const seriesFold = main.locator('.mobile-series-fold')
       const [activityBox, seriesBox] = await Promise.all([

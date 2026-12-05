@@ -4,7 +4,7 @@ At widths up to 760 px, drilled-down pages show an explicit link to their parent
 
 The baseline source is frozen at `a6fb14e43f1c52cac1c0c888a596a618c9b82621`. Synthetic baseline screenshots at 390 px and 1280 px were captured against a disposable `a6fb14e4` workspace. Fixed-branch cells below describe the branch implementation and its `browser-journey` assertions; the actual CI run URL and status are tracked on the PR.
 
-Kirzner uses small local components and styles on its existing tokens and will adopt a shared design-tokens and UI-patterns package once available.
+Kirzner uses small local components and styles on its existing tokens.
 
 The four failing baseline navigation states addressed here are the found article, missing article, matching experiment, and matching handoff detail. The missing article had an always-visible back link without a desktop breadcrumb; the other three had no parent navigation.
 
@@ -25,7 +25,7 @@ The four failing baseline navigation states addressed here are the found article
 | `/articles/new` → `/articles` | Redirect | None / None | None | Pass / Pass | Fail — article filters occupy a standalone row | None / None | Filters folded in the heading |
 | `/publishing` → `/` | Redirect | None / None | None | Pass / Pass | Fail — exception filters take a separate row | None / None | Inline or folded in the heading |
 | `/articles/<id>` found | Drilled-down | None / None | None | Fail / Fail | Fail — article filters occupy a standalone row | Parent link (390 px) / clickable breadcrumb (1280 px) | Article filters folded in the heading |
-| `/articles/nonexistent-id` | Drilled-down | Parent link / Parent link | None | Fail / Fail | Pass — no filter row is rendered for the missing item | Parent link (390 px) / clickable breadcrumb (1280 px) | No filter row is rendered for the missing item |
+| `/articles/nonexistent-id` | Drilled-down | Parent link / Parent link | None | Pass / Fail | Pass — no filter row is rendered for the missing item | Parent link (390 px) / clickable breadcrumb (1280 px) | No filter row is rendered for the missing item |
 | `/experiments` unknown `?experiment=` | Top-level fallback | None / None | None | Pass / Pass | Fail — experiment selector takes a separate row | None / None | Experiment selector folded inline |
 | `/experiments?experiment=<id>` matching | Drilled-down | None / None | None | Fail / Fail | Fail — experiment selector takes a separate row | Parent link (390 px) / clickable breadcrumb (1280 px) | Experiment selector folded inline |
 | `/handoffs` unknown `?attempt=` | Top-level fallback | None / None | None | Pass / Pass | Pass — no standalone filter/action row | None / None | No standalone filter/action row |

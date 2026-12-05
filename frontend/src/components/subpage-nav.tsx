@@ -2,7 +2,7 @@ import { useRef, type ReactNode } from 'react'
 
 export function MobileFold({ label, children, className = '' }: { label: string; children: ReactNode; className?: string }) {
   const fold = useRef<HTMLDetailsElement>(null)
-  const trigger = useRef<HTMLSummaryElement>(null)
+  const trigger = useRef<HTMLElement>(null)
   const close = () => {
     if (!fold.current) return
     fold.current.open = false
