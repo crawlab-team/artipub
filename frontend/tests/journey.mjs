@@ -1239,30 +1239,18 @@ async function verifyOwnerJourney(browser) {
       const settingsViewport = page.viewportSize()
       const settingsTheme = await page.locator('html').evaluate(element =>
         element.classList.contains('dark') || element.dataset.theme === 'dark' ? 'dark' : 'light')
-      const setTheme = async (expected) => {
-        const switchLabel = expected === 'dark' ? 'Switch to dark mode' : 'Switch to light mode'
-        const expectedLabelAfter = expected === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'
-        const themeButton = page.locator('.theme-button')
-        if (await themeButton.getAttribute('aria-label') === switchLabel) {
-          await themeButton.click()
-        }
-        await page.locator(`.theme-button[aria-label="${expectedLabelAfter}"]`).waitFor()
-        await page.waitForFunction(want => {
-          const root = document.documentElement
-          return root.classList.contains('dark') === (want === 'dark') &&
-            (!root.dataset.theme || root.dataset.theme === want)
-        }, expected)
-      }
       for (const [width, theme, name] of [
         [390, 'light', 'after-settings-390-light.png'], [390, 'dark', 'after-settings-390-dark.png'],
         [1280, 'light', 'after-settings-1280-light.png'], [1280, 'dark', 'after-settings-1280-dark.png'],
       ]) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
-        await setTheme(theme)
+        await page.emulateMedia({ colorScheme: theme })
+        await page.waitForFunction(want => document.documentElement.classList.contains('dark') === (want === 'dark'), theme)
         await blueskyChannel.getByText('not connected', { exact: true }).waitFor()
         await page.screenshot({ path: `${artifacts}/${name}`, fullPage: true })
       }
-      await setTheme(settingsTheme)
+      await page.emulateMedia({ colorScheme: settingsTheme })
+      await page.waitForFunction(want => document.documentElement.classList.contains('dark') === (want === 'dark'), settingsTheme)
       await page.setViewportSize(settingsViewport)
       await main.getByRole('link', { name: 'Connect in Credentials', exact: true }).click()
       await status.waitFor()
