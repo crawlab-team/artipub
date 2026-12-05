@@ -376,6 +376,10 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 .subpage-breadcrumb a:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .subpage-breadcrumb a[aria-current="page"] { color: var(--muted); }
 
+@media (min-width: 761px) {
+  .mobile-fold, .subpage-back { display: none; }
+}
+
 @media (max-width: 760px) {
   .page-heading-row { flex-wrap: nowrap; }
   .page-heading-row h1 { min-width: 0; flex: 1 1 auto; }
@@ -400,6 +404,15 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   .experiment-selector { display: none; }
   .subpage-breadcrumb { display: none; }
   .subpage-back { display: inline-flex; }
+  .radar-layout aside .filters,
+  .list-heading > .filters,
+  .field.experiment-selector,
+  .field.campaign-selector,
+  .campaign-channel-picker.field,
+  .inline.chart-legend,
+  .inline.monitoring-switch,
+  .subpage-breadcrumb,
+  .campaign-post > .inline[aria-label="Campaign post"] { display: none; }
   .subpage-nav { margin-block: 0 12px; }
   :root {
     --nav-clearance: calc(96px + env(safe-area-inset-bottom, 0px));
