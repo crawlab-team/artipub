@@ -759,6 +759,7 @@ async function verifyCampaignJourney(browser) {
           await page.getByRole('region', { name: '掘金 review', exact: true }).waitFor()
           await postFold.locator('.mobile-fold-trigger').click()
           await postFold.getByRole('button', { name: 'post-1', exact: true }).click()
+          await selectCampaignChannel(page, width, 'bluesky', 'Bluesky')
         }
         if (width === 1280) {
           const selector = page.getByRole('combobox', { name: 'Campaign', exact: true })
