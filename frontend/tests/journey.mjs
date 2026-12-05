@@ -1508,6 +1508,13 @@ async function verifyOwnerJourney(browser) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
         await page.emulateMedia({ colorScheme: theme })
         await page.waitForFunction(want => document.documentElement.classList.contains('dark') === (want === 'dark'), theme)
+        if (width === 390) {
+          const brand = page.locator('.brand')
+          await page.getByText('Signed in as owner', { exact: true }).waitFor()
+          const box = await brand.boundingBox()
+          assert.ok(box && box.height <= 48, `Brand wrapped at 390px: ${box?.height}px`)
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'Horizontal overflow at 390px on unlocked settings')
+        }
         await blueskyChannel.getByText('not connected', { exact: true }).waitFor()
         await page.screenshot({ path: `${artifacts}/${name}`, fullPage: true, animations: 'disabled' })
       }

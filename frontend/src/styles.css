@@ -123,7 +123,7 @@ details[open] > summary { margin-bottom: 6px; }
   backdrop-filter: var(--onsager-chrome-filter);
 }
 .mast-inner { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding-block: 6px; }
-.brand { display: inline-flex; align-items: center; gap: 8px; min-height: var(--control-h-touch); color: inherit; font-size: 18px; font-weight: 600; letter-spacing: -.025em; }
+.brand { display: inline-flex; align-items: center; gap: 8px; min-height: var(--control-h-touch); color: inherit; font-size: 18px; font-weight: 600; letter-spacing: -.025em; white-space: nowrap; flex: none; }
 .brand-mark { width: 28px; height: 28px; flex: none; background: currentColor; mask: url("/favicon.svg") center / contain no-repeat; }
 .primary-nav { display: grid; grid-template-columns: repeat(5, auto); gap: 8px; padding: 4px; background: var(--soft); border-radius: calc(var(--radius-control) + 4px); }
 .mobile-nav { display: none; }
@@ -357,14 +357,6 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 .subpage-breadcrumb li + li::before { content: '/'; margin-inline-end: 8px; color: var(--muted); }
 .subpage-breadcrumb a { color: var(--ink); text-decoration: none; }
 .subpage-breadcrumb a:hover { text-decoration: underline; }
-a[href]:not(:where(.button, .brand, .nav-item, .radar-item)) {
-  display: inline-flex;
-  align-items: center;
-  min-width: var(--control-h-touch);
-  min-height: var(--control-h-touch);
-  max-width: 100%;
-  padding-block: 6px;
-}
 .subpage-breadcrumb a:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .subpage-breadcrumb a[aria-current="page"] { color: var(--muted); }
 
@@ -414,9 +406,10 @@ a[href]:not(:where(.button, .brand, .nav-item, .radar-item)) {
   }
   .mast-inner {
     grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-    padding-inline: max(14px, env(safe-area-inset-left, 0px)) max(14px, env(safe-area-inset-right, 0px));
+    gap: 6px;
+    padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
   }
+  .button.owner-pill { padding-inline: 10px; gap: 6px; }
   .mast .primary-nav { display: none; }
   .mobile-nav {
     display: grid;
