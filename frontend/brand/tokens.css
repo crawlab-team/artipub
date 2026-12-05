@@ -1,0 +1,123 @@
+/* Vendored from onsager-ai/onsager@01cdf01ad8d23539bb5f52524b4973e7d19d3979 (brand/tokens.css) */
+/* Onsager UI roles. The default theme follows the system unless the root explicitly names a theme. */
+:root {
+  color-scheme: light;
+  --onsager-font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --onsager-font-size-body: 1rem;
+  --onsager-font-size-control: 0.9375rem;
+  --onsager-line-height-body: 1.5;
+  --onsager-font-size-card-title: 1.125rem;
+  --onsager-font-size-section-title: 1.375rem;
+  --onsager-font-size-page-title: 1.75rem;
+  --onsager-space-1: 4px;
+  --onsager-space-2: 8px;
+  --onsager-space-3: 12px;
+  --onsager-space-4: 16px;
+  --onsager-space-5: 20px;
+  --onsager-space-6: 24px;
+  --onsager-space-8: 32px;
+  --onsager-radius-card: 12px;
+  --onsager-radius-control: 8px;
+  --onsager-radius-badge: 6px;
+  --onsager-radius-pill: 999px;
+  --onsager-radius-sheet: 16px;
+  --onsager-size-target: 44px;
+  --onsager-size-compact-pill: 28px;
+  --onsager-size-tabbar: 49px;
+  --onsager-z-tabbar: 6;
+  --onsager-z-menu: 7;
+  --onsager-z-popover: 9;
+  --onsager-z-topbar: 10;
+  --onsager-z-toast: 11;
+  --onsager-focus-width: 2px;
+  --onsager-focus-offset: 2px;
+  --onsager-chrome-filter: blur(20px) saturate(180%);
+  --onsager-mark: #111111;
+  --onsager-canvas: #f2f2f7;
+  --onsager-surface: #ffffff;
+  --onsager-raised: #e5e5ea;
+  --onsager-ink: #000000;
+  --onsager-muted: #5a5a5f;
+  --onsager-border: #c6c6c8;
+  --onsager-hairline: rgb(0 0 0 / 8%);
+  --onsager-link: #174f9e;
+  --onsager-focus: #174f9e;
+  --onsager-chrome: rgb(242 242 247 / 74%);
+  --onsager-control-glass: rgb(120 120 128 / 16%);
+  --onsager-glass-line: rgb(0 0 0 / 8%);
+  --onsager-shadow-overlay: 0 8px 24px rgb(0 0 0 / 14%);
+  --onsager-status-good: #24663f;
+  --onsager-status-good-fill: rgb(36 102 63 / 11%);
+  --onsager-status-watch: #845012;
+  --onsager-status-watch-fill: rgb(229 160 60 / 14%);
+  --onsager-status-bad: #aa2020;
+  --onsager-status-bad-fill: rgb(183 36 36 / 11%);
+  --onsager-status-not-measured: #5a5a5f;
+  --onsager-status-not-measured-fill: rgb(90 90 95 / 10%);
+  --onsager-chart-1: #174f9e;
+  --onsager-chart-2: #24663f;
+  --onsager-chart-3: #904a17;
+  --onsager-chart-4: #773f94;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --onsager-mark: #f2f2f2;
+    --onsager-canvas: #000000;
+    --onsager-surface: #1c1c1e;
+    --onsager-raised: #2c2c2e;
+    --onsager-ink: #f2f2f7;
+    --onsager-muted: #96969b;
+    --onsager-border: #38383a;
+    --onsager-hairline: rgb(255 255 255 / 10%);
+    --onsager-link: #9bc1ff;
+    --onsager-focus: #9bc1ff;
+    --onsager-chrome: rgb(0 0 0 / 72%);
+    --onsager-control-glass: rgb(120 120 128 / 24%);
+    --onsager-glass-line: rgb(255 255 255 / 14%);
+    --onsager-shadow-overlay: 0 8px 24px rgb(0 0 0 / 45%);
+    --onsager-status-good: #7cbe94;
+    --onsager-status-good-fill: rgb(114 179 138 / 14%);
+    --onsager-status-watch: #f3bd73;
+    --onsager-status-watch-fill: rgb(229 160 60 / 15%);
+    --onsager-status-bad: #ff8585;
+    --onsager-status-bad-fill: rgb(248 113 113 / 14%);
+    --onsager-status-not-measured: #aaaab1;
+    --onsager-status-not-measured-fill: rgb(170 170 177 / 12%);
+    --onsager-chart-1: #87b6ff;
+    --onsager-chart-2: #80d3aa;
+    --onsager-chart-3: #f2b777;
+    --onsager-chart-4: #dcb6ff;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --onsager-mark: #f2f2f2;
+  --onsager-canvas: #000000;
+  --onsager-surface: #1c1c1e;
+  --onsager-raised: #2c2c2e;
+  --onsager-ink: #f2f2f7;
+  --onsager-muted: #96969b;
+  --onsager-border: #38383a;
+  --onsager-hairline: rgb(255 255 255 / 10%);
+  --onsager-link: #9bc1ff;
+  --onsager-focus: #9bc1ff;
+  --onsager-chrome: rgb(0 0 0 / 72%);
+  --onsager-control-glass: rgb(120 120 128 / 24%);
+  --onsager-glass-line: rgb(255 255 255 / 14%);
+  --onsager-shadow-overlay: 0 8px 24px rgb(0 0 0 / 45%);
+  --onsager-status-good: #7cbe94;
+  --onsager-status-good-fill: rgb(114 179 138 / 14%);
+  --onsager-status-watch: #f3bd73;
+  --onsager-status-watch-fill: rgb(229 160 60 / 15%);
+  --onsager-status-bad: #ff8585;
+  --onsager-status-bad-fill: rgb(248 113 113 / 14%);
+  --onsager-status-not-measured: #aaaab1;
+  --onsager-status-not-measured-fill: rgb(170 170 177 / 12%);
+  --onsager-chart-1: #87b6ff;
+  --onsager-chart-2: #80d3aa;
+  --onsager-chart-3: #f2b777;
+  --onsager-chart-4: #dcb6ff;
+}

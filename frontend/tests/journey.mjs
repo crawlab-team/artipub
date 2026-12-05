@@ -229,7 +229,7 @@ async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = 
   })
   assert.equal(layout.outer, width)
   assert.ok(layout.inner <= width, `Horizontal overflow at ${width} in ${theme} on ${page.url()}: ${layout.inner}px`)
-  assert.equal(layout.body, 15, `Body font at ${width}: ${layout.body}px`)
+  assert.ok(layout.body >= 16, `Body font at ${width}: ${layout.body}px`)
   assert.deepEqual(layout.small, [])
   assert.equal(layout.dark, theme === 'dark')
   assert.ok(layout.grids.every(count => count <= (width <= 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
@@ -280,6 +280,9 @@ async function verifyNavigation(page, width, fixtures) {
     await page.goto(base + path)
     await page.locator('main').waitFor()
     assert.equal(await page.locator('.back-button:visible').count(), 0, `Top-level back button at ${path}, ${width}px`)
+    if (width > 720) {
+      assert.equal(await page.locator('.mobile-fold:visible, .subpage-back:visible').count(), 0, `Mobile navigation at ${path}, ${width}px`)
+    }
   }
   for (const path of ['/experiments?experiment=nonexistent-id', '/handoffs?attempt=nonexistent-id']) {
     await page.goto(base + path)
@@ -306,6 +309,7 @@ async function verifyNavigation(page, width, fixtures) {
       assert.equal(await page.locator('.back-button:visible').count(), 0)
       const breadcrumb = page.locator('nav[aria-label="Breadcrumb"]:visible')
       await breadcrumb.waitFor()
+      await assertLayout(page, width, 'light')
       const links = breadcrumb.locator('a')
       assert.equal(await links.count(), 2)
       assert.equal(await links.first().getAttribute('href'), detail.parent)
@@ -315,6 +319,58 @@ async function verifyNavigation(page, width, fixtures) {
       await page.waitForURL(base + detail.parent)
     }
   }
+}
+
+async function verifySharedThemeAndSettings(page) {
+  const root = page.locator('html')
+  const previous = await page.evaluate(() => localStorage.getItem('kirzner-theme'))
+  await page.evaluate(() => { localStorage.removeItem('kirzner-theme'); delete document.documentElement.dataset.theme })
+  await page.goto(base + '/settings')
+  await page.getByText('Sign in as owner in', { exact: false }).waitFor()
+  const roles = await root.evaluate(element => {
+    const style = getComputedStyle(element)
+    const bodyStyle = getComputedStyle(document.body)
+    return {
+      z: ['--onsager-z-tabbar', '--onsager-z-menu', '--onsager-z-popover', '--onsager-z-topbar', '--onsager-z-toast']
+        .map(name => Number.parseInt(style.getPropertyValue(name), 10)),
+      body: Number.parseFloat(bodyStyle.fontSize),
+    }
+  })
+  assert.ok(roles.z.every((value, index) => index === 0 || roles.z[index - 1] < value))
+  assert.ok(roles.body >= 16)
+  assert.equal(await page.locator('.channel-chip-status').count(), 0)
+  assert.equal(await page.getByRole('main').getByRole('link', { name: 'Credentials', exact: true }).getAttribute('href'), '/credentials#owner-token')
+  assert.equal(await root.getAttribute('data-theme'), null)
+  const themeToggle = page.getByRole('button', { name: /Switch to (light|dark) mode/ })
+  await themeToggle.click()
+  assert.equal(await root.getAttribute('data-theme'), 'dark')
+  await page.getByRole('button', { name: 'Switch to light mode' }).click()
+  assert.equal(await root.getAttribute('data-theme'), 'light')
+  for (const [width, theme, name] of [
+    [390, 'light', 'after-settings-390-light.png'], [390, 'dark', 'after-settings-390-dark.png'],
+    [1280, 'light', 'after-settings-1280-light.png'], [1280, 'dark', 'after-settings-1280-dark.png'],
+  ]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await page.emulateMedia({ colorScheme: theme })
+    await page.evaluate(value => {
+      localStorage.setItem('kirzner-theme', value)
+      document.documentElement.dataset.theme = value
+      document.documentElement.classList.toggle('dark', value === 'dark')
+      document.documentElement.classList.toggle('light', value === 'light')
+    }, theme)
+    await page.reload()
+    assert.equal(await root.getAttribute('data-theme'), theme)
+    await page.screenshot({ path: `${artifacts}/${name}`, fullPage: true })
+  }
+  await page.evaluate(value => {
+    if (value === null) localStorage.removeItem('kirzner-theme')
+    else localStorage.setItem('kirzner-theme', value)
+    delete document.documentElement.dataset.theme
+    document.documentElement.classList.remove('dark', 'light')
+  }, previous)
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.reload()
+  await page.setViewportSize({ width: 1280, height: 900 })
 }
 
 async function capture(page, stage, { width, theme }) {
@@ -450,7 +506,7 @@ async function verifyRadar(page, variant, fixture) {
   const filters = rail.getByRole('group', { name: 'Filter articles', exact: true })
   for (const filter of ['Needs you', 'In flight', 'Published', 'All']) {
     let chip
-    if (variant.width <= 760) {
+    if (variant.width <= 720) {
       chip = await selectMobileFoldOption(main.locator('.page-heading-row .mobile-filter-fold'), 'button', filter)
     } else {
       chip = filters.getByRole('button', { name: filter, exact: true })
@@ -499,7 +555,7 @@ async function verifyQueue(page, variant, fixture, index) {
   const filters = queue.getByRole('group', { name: 'Filter exceptions', exact: true })
   const selectFilter = async name => {
     let chip
-    if (variant.width <= 760) {
+    if (variant.width <= 720) {
       chip = await selectMobileFoldOption(queue.locator('.mobile-filter-fold'), 'button', name)
     } else {
       chip = filters.getByRole('button', { name, exact: true })
@@ -652,7 +708,7 @@ async function verifyCampaignPrefillMode(browser) {
 }
 
 async function selectCampaignChannel(page, width, channel, name) {
-  if (width <= 760) {
+  if (width <= 720) {
     await page.locator('.campaign-review header .mobile-channel-fold .mobile-fold-trigger').click()
     await page.getByRole('combobox', { name: 'Post channel', exact: true }).selectOption(channel)
   } else {
@@ -663,7 +719,7 @@ async function selectCampaignChannel(page, width, channel, name) {
 }
 
 async function selectCampaignPost(page, width, post) {
-  if (width <= 760) {
+  if (width <= 720) {
     await selectMobileFoldOption(page.locator('.campaign-post-heading .mobile-fold'), 'button', post)
   } else {
     await page.getByRole('button', { name: post, exact: true }).click()
@@ -671,7 +727,7 @@ async function selectCampaignPost(page, width, post) {
 }
 
 async function selectCampaignCopyView(review, width, view) {
-  if (width <= 760) {
+  if (width <= 720) {
     const fold = review.locator('.campaign-copy-view-mobile')
     await fold.locator('.mobile-fold-trigger').click()
     await fold.getByRole('button', { name: view, exact: true }).click()
@@ -839,7 +895,7 @@ async function verifyCampaignJourney(browser) {
         await post.getByRole('heading', { name: 'SYNTHETIC · Campaign post 2', exact: true }).waitFor()
         const x = await selectCampaignChannel(page, width, 'x', 'X')
         await selectCampaignCopyView(x, width, 'Diff vs saved')
-        const copyView = x.locator(width <= 760 ? '.campaign-copy-view-mobile' : '.campaign-copy-view-desktop')
+        const copyView = x.locator(width <= 720 ? '.campaign-copy-view-mobile' : '.campaign-copy-view-desktop')
         assert.equal(await copyView.locator('button', { hasText: 'Diff vs saved' }).getAttribute('aria-pressed'), 'true')
         assert.equal(await x.locator('del').textContent(), 'prepared')
         assert.equal(await x.locator('ins').textContent(), 'revised')
@@ -1184,6 +1240,12 @@ async function verifyOwnerJourney(browser) {
       await unlock.getByRole('status').filter({ hasText: 'Verifying owner token…' }).waitFor()
       await unlockOwner()
       await status.waitFor()
+      await page.goto(`${origin}/settings`)
+      const blueskyChannel = main.getByRole('button', { name: /Bluesky/ })
+      await blueskyChannel.click()
+      await blueskyChannel.getByText('not connected', { exact: true }).waitFor()
+      assert.equal(await blueskyChannel.getAttribute('aria-pressed'), 'true')
+      await main.getByRole('link', { name: 'Connect in Credentials', exact: true }).waitFor()
 
       // The unlock form hides the cache until verification succeeds and replaces it.
       // Get the live QueryClient from its React provider without exposing it in the app.
@@ -1635,6 +1697,7 @@ page.on('console', recordConsoleError)
 
 try {
   await verifyInstallAssets()
+  await verifySharedThemeAndSettings(page)
   const main = page.getByRole('main')
   const empty = main.locator('.empty')
   await visit(page, '/', 'Publishing queue')
@@ -1655,6 +1718,7 @@ try {
   await verifyMobileInlineFold(page, { path: '/articles', heading: 'Article Radar', label: 'Filter', hidden: ['.radar-layout aside .filters'], screenshot: 'after-articles-390.png', option: 'Needs you' })
   await verifyMobileInlineFold(page, { path: '/experiments', heading: 'Experiments', label: 'Switch', hidden: ['.experiment-selector'], screenshot: 'after-experiments-390.png' })
   await verifyNavigation(page, 390, { article: publishing.article, experiment: business.result, handoff: business.handoff })
+  await verifyNavigation(page, 728, { article: publishing.article, experiment: business.result, handoff: business.handoff })
   await verifyNavigation(page, 1280, { article: publishing.article, experiment: business.result, handoff: business.handoff })
 
   for (const [i, variant] of variants.entries()) {
@@ -1685,7 +1749,7 @@ try {
   await visit(page, '/articles/missing-synthetic-article', 'Article Radar')
   await main.getByRole('heading', { name: 'Article not found', exact: true }).waitFor()
   assert.equal(await main.getByRole('article', { name: 'Decision canvas', exact: true }).count(), 0)
-  if (await page.evaluate(() => window.innerWidth <= 760)) {
+  if (await page.evaluate(() => window.innerWidth <= 720)) {
     await main.locator('.subpage-back').click()
   } else {
     await page.locator('nav[aria-label="Breadcrumb"] a[href="/articles"]').click()

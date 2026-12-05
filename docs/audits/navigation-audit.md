@@ -1,10 +1,10 @@
 # Navigation audit
 
-At widths up to 760 px, drilled-down pages show an explicit link to their parent route and top-level pages show no back button. Above 760 px, drilled-down pages show clickable breadcrumbs at every level and no back button. The audit covers 390 px mobile and 1280 px desktop states, including redirect aliases and query states.
+At widths up to 720 px, drilled-down pages show an explicit link to their parent route and top-level pages show no back button. Above 720 px, drilled-down pages show clickable breadcrumbs at every level and no back button. The audit covers 390 px mobile, 728 px desktop boundary, and 1280 px desktop states, including redirect aliases and query states. Shared tokens and the z-index ladder are vendored from `onsager-ai/onsager@01cdf01ad8d23539bb5f52524b4973e7d19d3979`.
 
 The baseline source is frozen at `a6fb14e43f1c52cac1c0c888a596a618c9b82621`. Synthetic baseline screenshots at 390 px and 1280 px were captured against a disposable `a6fb14e4` workspace. Fixed-branch cells below describe the branch implementation and its `browser-journey` assertions; the actual CI run URL and status are tracked on the PR.
 
-Kirzner uses small local components and styles on its existing tokens.
+Kirzner uses small local components and styles mapped to the pinned shared tokens, including the shared tabbar, menu, popover, topbar, and toast z-index ladder.
 
 The four failing baseline navigation states addressed here are the found article, missing article, matching experiment, and matching handoff detail. The missing article had an always-visible back link without a desktop breadcrumb; the other three had no parent navigation.
 

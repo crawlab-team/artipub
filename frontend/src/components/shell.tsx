@@ -38,6 +38,8 @@ function ThemeToggle() {
   }, [])
   useEffect(() => {
     const root = document.documentElement
+    if (preference === null) delete root.dataset.theme
+    else root.dataset.theme = preference
     root.classList.toggle('dark', dark)
     root.classList.toggle('light', preference === 'light')
     for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
@@ -51,6 +53,7 @@ function ThemeToggle() {
     onClick={() => {
       const next = dark ? 'light' : 'dark'
       localStorage.setItem(themeKey, next)
+      document.documentElement.dataset.theme = next
       setPreference(next)
     }}><Icon name={dark ? 'sun' : 'moon'}/></Button>
 }
