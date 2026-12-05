@@ -7,7 +7,7 @@ async function read() {
   return response.json() as Promise<Workspace>
 }
 const WorkspaceContext = createContext<{ workspace: Workspace; latestWorkspace: () => Workspace; save: (command: Record<string, unknown>) => Promise<boolean>; busy: boolean } | null>(null)
-export function WorkspaceProvider({ children, unavailable }: { children: ReactNode; unavailable?: ReactNode }) {
+export function WorkspaceProvider({ children, pending, unavailable }: { children: ReactNode; pending?: ReactNode; unavailable?: ReactNode }) {
   const query = useQuery({ queryKey: ['workspace'], queryFn: read, retry: 1 })
   const client = useQueryClient()
   const [notice, setNotice] = useState('')
@@ -31,11 +31,11 @@ export function WorkspaceProvider({ children, unavailable }: { children: ReactNo
     setError(''); setNotice('')
     try { setNotice(await mutation.mutateAsync(command)); return true } catch (e) { setError(e instanceof Error ? e.message : 'Could not save'); return false }
   }
-  if (query.isPending) return <div className="loading">Opening your workspace…</div>
-  if (query.error) return <main className="wrap page">
+  if (query.isPending) return pending ?? <div role="status" className="loading workspace-loading">Opening your workspace…</div>
+  if (query.error) return <>
     <div role="alert" className="error"><p>{query.error.message}</p><button onClick={() => query.refetch()}>Try again</button></div>
     {unavailable}
-  </main>
+  </>
   return <WorkspaceContext value={{ workspace: query.data!, latestWorkspace: () => client.getQueryData<Workspace>(['workspace']) ?? query.data!, save, busy: mutation.isPending }}>
     {error && <div role="alert" className="toast error">{error}<button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
     {notice && <div role="status" className="toast success">{notice}<button aria-label="Dismiss notice" onClick={() => setNotice('')}>×</button></div>}

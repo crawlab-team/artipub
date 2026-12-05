@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Link, Outlet, useLocation } from '@tanstack/react-router'
+import { Link, Outlet, useChildMatches, useLocation } from '@tanstack/react-router'
+import { WorkspaceProvider } from '../store'
+import { BrandSetupNotice, QueueHeading, QueueLoading, QueueSummary } from '../pages/exception-queue'
 import { useOwnerAuth } from '../lib/owner-auth'
 import { Icon } from './icons'
 import { Button } from './ui/button'
@@ -26,6 +28,27 @@ const themeKey = 'kirzner-theme'
 const colorScheme = '(prefers-color-scheme: dark)'
 const themeColors = { light: '#F2F2F7', dark: '#000000' }
 
+function setDocumentTheme(preference: string | null, dark: boolean) {
+  const root = document.documentElement
+  if (preference === null) delete root.dataset.theme
+  else root.dataset.theme = preference
+  root.classList.toggle('dark', dark)
+  root.classList.toggle('light', preference === 'light')
+  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+    const systemScheme = meta.media === colorScheme ? 'dark' : 'light'
+    meta.content = themeColors[preference === null ? systemScheme : dark ? 'dark' : 'light']
+  }
+}
+
+export function applyStoredTheme() {
+  try {
+    const preference = localStorage.getItem(themeKey)
+    if (preference === 'dark' || preference === 'light') {
+      setDocumentTheme(preference, preference === 'dark')
+    }
+  } catch {}
+}
+
 function ThemeToggle() {
   const [preference, setPreference] = useState(() => localStorage.getItem(themeKey))
   const [systemDark, setSystemDark] = useState(() => matchMedia(colorScheme).matches)
@@ -37,13 +60,7 @@ function ThemeToggle() {
     return () => media.removeEventListener('change', changed)
   }, [])
   useEffect(() => {
-    const root = document.documentElement
-    root.classList.toggle('dark', dark)
-    root.classList.toggle('light', preference === 'light')
-    for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
-      const systemScheme = meta.media === colorScheme ? 'dark' : 'light'
-      meta.content = themeColors[preference === null ? systemScheme : dark ? 'dark' : 'light']
-    }
+    setDocumentTheme(preference, dark)
   }, [dark, preference])
 
   const label = dark ? 'Switch to light mode' : 'Switch to dark mode'
@@ -51,6 +68,7 @@ function ThemeToggle() {
     onClick={() => {
       const next = dark ? 'light' : 'dark'
       localStorage.setItem(themeKey, next)
+      document.documentElement.dataset.theme = next
       setPreference(next)
     }}><Icon name={dark ? 'sun' : 'moon'}/></Button>
 }
@@ -58,11 +76,16 @@ function ThemeToggle() {
 export function Shell() {
   const { session, lock } = useOwnerAuth()
   const pathname = useLocation({ select: location => location.pathname })
+  // The URL can change before Outlet switches to the next route.
+  const childRouteId = useChildMatches({ select: matches => matches[0]?.routeId })
+  const isQueue = childRouteId === '/'
 
   function links(items: typeof publishing | typeof businessLoop, mobile = false) {
     return items.map(item => {
       const active = pathname === item.to || (item.to === '/articles' && pathname.startsWith('/articles/'))
       return <Link key={item.to} to={item.to} activeOptions={{ exact: true }}
+        search={pathname === item.to && (item.to === '/' || item.to === '/campaigns' || item.to === '/articles' || item.to === '/monitoring') ? true : undefined}
+        onClick={event => { if (event.detail > 0) event.currentTarget.blur() }}
         className={`nav-item${mobile ? ' mobile-nav-item' : ''}`} aria-label={mobile ? item.label : undefined}
         aria-current={active ? 'page' : undefined}>{mobile && 'icon' in item ? <><Icon name={item.icon} width="18" height="18" strokeWidth="1.5"/><span>{item.label}</span></> : item.label}</Link>
     })
@@ -83,7 +106,12 @@ export function Shell() {
       </div>
     </header>
     <nav aria-label="Publishing" className="primary-nav mobile-nav">{links(publishing, true)}</nav>
-    <main className="wrap page"><Outlet/></main>
+    <main className="wrap page">
+      {isQueue && <QueueHeading/>}
+      {childRouteId === '/campaigns' ? <Outlet/> :
+        <WorkspaceProvider pending={isQueue ? <><QueueSummary/><BrandSetupNotice/><QueueLoading workspace/></> : undefined}
+          unavailable={isQueue ? <QueueSummary/> : undefined}><Outlet/></WorkspaceProvider>}
+    </main>
     <footer className="wrap workspace-links">
       <details><summary>Workspace tools</summary>
         <nav className="inline" aria-label="Workspace tools">{links(businessLoop)}</nav>

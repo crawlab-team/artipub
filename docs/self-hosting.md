@@ -39,9 +39,11 @@ openssl rand -hex 32
 Put the generated value in that file as `KIRZNER_MASTER_KEY=...` and load it
 through the service's `EnvironmentFile=` directive.
 
-Bluesky publishing and manual handoffs work right away. GitHub Releases are
-available through `kirzner campaign` with a GitHub token. X and WeChat OA are
-optional and can be connected later in **Credentials**.
+Manual handoffs work right away. Bluesky publishing works after you connect a
+Bluesky app password in **Credentials**, or supply `BLUESKY_HANDLE` and
+`BLUESKY_APP_PASSWORD` to `kirzner campaign`. GitHub Releases use a GitHub
+token through `kirzner campaign`. X and WeChat OA are optional and can be
+connected later in **Credentials**.
 
 ## First workspace setup
 

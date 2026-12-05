@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { Button } from './ui/button'
+import { MobileFold } from './subpage-nav'
 import { showNumber } from './kpis'
 import type { DailyActivity } from './monitoring'
 
@@ -8,6 +9,9 @@ const series = [
   { key: 'bluesky_interactions', label: 'Bluesky Interactions', mark: 'line' },
   { key: 'tracked_posts', label: 'Tracked Posts', mark: 'dot' },
 ] as const
+export const seriesKeys = series.map(item => item.key)
+export const activityRanges = ['7d', '14d'] as const
+export type ActivityRange = typeof activityRanges[number]
 
 const dateLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const dayLabel = new Intl.DateTimeFormat('en', { day: 'numeric', timeZone: 'UTC' })
@@ -111,19 +115,34 @@ function ActivityPlot({ days, enabled }: { days: DailyActivity[]; enabled: boole
   </div>
 }
 
-export function ActivityChart({ history }: { history: DailyActivity[] }) {
-  const [range, setRange] = useState<7 | 14>(14)
-  const [enabled, setEnabled] = useState([true, true, true])
-  const days = calendarDays(history, range)
+export function ActivityChart({ history, range, setRange, hiddenSeries, setHiddenSeries, reset }: {
+  history: DailyActivity[]; range: ActivityRange; setRange: (range: ActivityRange) => void
+  hiddenSeries: string[]; setHiddenSeries: (keys: string[]) => void; reset?: () => void
+}) {
+  const enabled = seriesKeys.map(key => !hiddenSeries.includes(key))
+  const days = calendarDays(history, range === '7d' ? 7 : 14)
   const observed = days.filter(row => series.some(item => row[item.key] !== null))
+  const toggles = series.map(({ key, label, mark }, i) =>
+    <Button key={key} type="button" variant="outline" aria-pressed={enabled[i]}
+      onClick={() => setHiddenSeries(seriesKeys.filter(candidate =>
+        candidate === key ? enabled[i] : hiddenSeries.includes(candidate)))}>
+      <span className={'chart-swatch chart-' + mark} aria-hidden="true"/>{label}
+    </Button>)
 
   return <figure className="card chart-card">
     <div className="row">
       <h2>Activity</h2>
       <div className="inline" role="group" aria-label="Chart date range">
-        {([7, 14] as const).map(days => <Button key={days} type="button" variant="outline"
-          aria-pressed={range === days} onClick={() => setRange(days)}>{days}d</Button>)}
+        {activityRanges.map(value => <Button key={value} type="button" variant="outline"
+          aria-pressed={range === value} onClick={() => setRange(value)}>{value}</Button>)}
       </div>
+      <MobileFold className="mobile-series-fold" label="Series">
+        <div className="mobile-fold-options" role="group" aria-label="Chart series">
+          {toggles}
+          {reset && <Button variant="outline" onClick={reset}>Reset</Button>}
+        </div>
+      </MobileFold>
+      {reset && <Button className="chart-legend" variant="outline" onClick={reset}>Reset</Button>}
     </div>
     {observed.length < 2 ? <div className="chart-empty">
       <p className="muted">{observed.length === 0 ? 'No daily snapshots in this range.' :
@@ -133,10 +152,7 @@ export function ActivityChart({ history }: { history: DailyActivity[] }) {
       </dl>}
     </div> : <>
       <div className="inline chart-legend" role="group" aria-label="Chart series">
-        {series.map(({ key, label, mark }, i) => <Button key={key} type="button" variant="outline" aria-pressed={enabled[i]}
-          onClick={() => setEnabled(current => current.map((value, j) => i === j ? !value : value))}>
-          <span className={'chart-swatch chart-' + mark} aria-hidden="true"/>{label}
-        </Button>)}
+        {toggles}
       </div>
       {enabled.some(Boolean) ? <ActivityPlot key={range} days={days} enabled={enabled}/> :
         <p className="chart-empty muted">Select a series to show activity.</p>}

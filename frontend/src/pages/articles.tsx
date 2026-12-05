@@ -1,7 +1,8 @@
-import { useState } from 'react'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { PageHeading } from '../components/forms'
 import { Icon } from '../components/icons'
+import { MobileFold, SubpageNav, useDrillTarget, useParentScroll } from '../components/subpage-nav'
 import { MarkdownPreview } from '../components/markdown-preview'
 import { Button } from '../components/ui/button'
 import {
@@ -9,9 +10,15 @@ import {
 } from '../components/publishing'
 import { MonitoringNote, monitoringPostMatches, PostActivity, ReplyAttention, unrepliedComments, useMonitoring } from '../components/monitoring'
 import { canReviewDraft, failed, inFlight, live, usePublishingView, waiting, type Destination } from '../lib/publishing-view'
+import { parseFilter, useSavedFilter } from '../lib/selection'
 
 const filters = ['Needs you', 'In flight', 'Published', 'All'] as const
 type RadarFilter = typeof filters[number]
+
+const filterKey = 'kirzner-articles-filter'
+export function validateRadarSearch(search: Record<string, unknown>): { filter?: RadarFilter } {
+  return { filter: parseFilter(filters, search.filter) }
+}
 
 function matches(destinations: Destination[], filter: RadarFilter) {
   if (filter === 'Needs you') return destinations.some(destination => waiting(destination) || failed(destination))
@@ -22,33 +29,66 @@ function matches(destinations: Destination[], filter: RadarFilter) {
 
 export function ArticlesPage({ id }: { id?: string }) {
   const view = usePublishingView()
-  const [filter, setFilter] = useState<RadarFilter>('All')
+  const requested = useSearch({
+    from: id ? '/articles/$id' : '/articles',
+    select: search => search.filter,
+  })
+  const [filter, rememberFilter] = useSavedFilter(filterKey, filters, requested, 'All')
   const navigate = useNavigate()
+  useEffect(() => {
+    if (!id && requested === undefined && filter !== 'All') {
+      void navigate({ to: '/articles', search: { filter }, replace: true, resetScroll: false })
+    }
+  }, [id, requested, filter, navigate])
   const listed = view.articles.filter(article => matches(view.byArticle.get(article.id) ?? [], filter))
-  const selected = id ? listed.find(article => article.id === id) : listed[0]
-  const unavailable = Boolean(id && !view.articles.some(article => article.id === id))
+  const selected = id ? view.articles.find(article => article.id === id) : listed[0]
+  const unavailable = Boolean(id && !selected)
+  useDrillTarget(!view.loading && !view.error && id ? 'article-detail' + id : undefined)
+  const parentScroll = useParentScroll('/articles', !id && !view.loading && !view.error)
+
+  function setFilter(next: RadarFilter) {
+    rememberFilter(next)
+    const search = next === 'All' ? {} : { filter: next }
+    const options = { search, replace: true, resetScroll: false }
+    if (id && matches(view.byArticle.get(id) ?? [], next)) {
+      void navigate({ ...options, to: '/articles/$id', params: { id } })
+    } else {
+      void navigate({ ...options, to: '/articles' })
+    }
+  }
+  const search = requested === undefined ? {} : { filter: requested }
+  const filterButtons = <>
+    {filters.map(label => <Button type="button" key={label} aria-pressed={filter === label}
+      variant="outline" onClick={() => setFilter(label)}>{label}</Button>)}
+    {filter !== 'All' && <Button type="button" variant="outline" onClick={() => setFilter('All')}>Reset</Button>}
+  </>
+  const nav = (currentLabel: string) => <SubpageNav
+    back={<Link to="/articles" search={search} onClick={parentScroll.restoreFromLink} className="button back-button subpage-back"><Icon name="arrow"/> Back to Article Radar</Link>}
+    breadcrumb={<><li><Link to="/articles" search={search} onClick={parentScroll.restoreFromLink}>Article Radar</Link></li><li><Link to="/articles/$id" params={{ id: id! }} search={search} aria-current="page">{currentLabel}</Link></li></>}
+  />
 
   return <>
-    <PageHeading title="Article Radar">Review drafts, decisions, and live posts by article.</PageHeading>
+    {!view.loading && !view.error && id && nav(selected?.title ?? 'Article not found')}
+    <PageHeading title="Article Radar" actions={<MobileFold className="mobile-filter-fold" label={filter === 'All' ? 'Filter' : `Filter · ${filter}`}>
+      <div className="mobile-fold-options" role="group" aria-label="Filter articles">{filterButtons}</div>
+    </MobileFold>}>Review drafts, decisions, and live posts by article.</PageHeading>
     {view.loading && <p role="status">Loading articles…</p>}
     {view.error && <p className="error" role="alert">{view.error.message}</p>}
     {!view.loading && !view.error && (unavailable ? <section className="card">
       <h2>Article not found</h2>
-      <Link to="/articles" className="button back-button"><Icon name="arrow"/> Back to Article radar</Link>
+      <p>This item was resolved</p>
     </section> : view.articles.length === 0 ? <AgentArticleEmpty/> : <div className="radar-layout">
       <aside aria-label="Article radar">
         <div className="inline filters" role="group" aria-label="Filter articles">
-          {filters.map(label => <Button type="button" key={label} aria-pressed={filter === label}
-            variant={filter === label ? 'default' : 'outline'} onClick={() => {
-              setFilter(label)
-              if (id && !matches(view.byArticle.get(id) ?? [], label)) void navigate({ to: '/articles', replace: true })
-            }}>{label}</Button>)}
+          {filterButtons}
         </div>
         <div className="radar-list">
           {listed.map(article => {
             const destinations = (view.byArticle.get(article.id) ?? []).filter(destination =>
               destination.current || live(destination) || failed(destination))
-            return <Link key={article.id} className="card radar-item" to="/articles/$id" params={{ id: article.id }}
+            return <Link key={article.id} className="card radar-item" to="/articles/$id" params={{ id: article.id }} search={search}
+              state={id ? undefined : parentScroll.detailState}
+              onClick={id ? undefined : parentScroll.saveFromLink}
               aria-current={selected?.id === article.id ? 'true' : undefined}>
               <strong>{article.title}</strong>
               {article.summary && <p className="muted">{article.summary}</p>}
@@ -60,14 +100,14 @@ export function ArticlesPage({ id }: { id?: string }) {
           {listed.length === 0 && <p className="card muted">No articles match this filter.</p>}
         </div>
       </aside>
-      {selected && <DecisionCanvas key={selected.id} article={selected} destinations={view.byArticle.get(selected.id) ?? []}/>}
+      {selected && <DecisionCanvas key={selected.id} article={selected} target={Boolean(id)} destinations={view.byArticle.get(selected.id) ?? []}/>}
     </div>)}
   </>
 }
 
 type SelectedArticle = ReturnType<typeof usePublishingView>['articles'][number]
 
-function DecisionCanvas({ article, destinations }: { article: SelectedArticle; destinations: Destination[] }) {
+function DecisionCanvas({ article, destinations, target }: { article: SelectedArticle; destinations: Destination[]; target: boolean }) {
   const [selectedDraft, setSelectedDraft] = useState<string>()
   const reviews = destinations.filter(destination => canReviewDraft(destination) || failed(destination))
   const active = reviews.find(destination => destination.item.attempt_id === selectedDraft) ??
@@ -77,7 +117,7 @@ function DecisionCanvas({ article, destinations }: { article: SelectedArticle; d
   const replies = unrepliedComments(monitoring.data).filter(item =>
     posts.some(destination => monitoringPostMatches(destination, item.post_url)))
 
-  return <article className="card inspector" aria-label="Decision canvas">
+  return <article className={target ? "card inspector drill-target" : "card inspector"} id={target ? `article-detail${article.id}` : undefined} aria-label="Decision canvas">
     <div className="decision-header" role="region" aria-label="Draft decisions" tabIndex={0} onKeyDown={draftShortcuts}>
       <h2>{article.title}</h2>
       {article.summary && <p className="muted">{article.summary}</p>}

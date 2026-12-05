@@ -4,8 +4,11 @@ import { useWorkspace } from '../store'
 import { externalHttpUrl } from '../lib/utils'
 import { Button } from './ui/button'
 
-export function PageHeading({ title, children }: { title: string; children?: ReactNode }) {
-  return <header className="page-heading"><h1>{title}</h1>{children && <p className="muted">{children}</p>}</header>
+export function PageHeading({ title, children, actions }: { title: string; children?: ReactNode; actions?: ReactNode }) {
+  return <header className="page-heading">
+    <div className="page-heading-row"><h1>{title}</h1>{actions}</div>
+    {children && <p className="muted">{children}</p>}
+  </header>
 }
 
 export function Panel({ title, children }: { title: string; children: ReactNode }) {

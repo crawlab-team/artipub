@@ -1,15 +1,14 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createRootRoute, createRoute, createRouter, redirect, RouterProvider, useLocation } from '@tanstack/react-router'
-import { WorkspaceProvider } from './store'
+import { createRootRoute, createRoute, createRouter, redirect, RouterProvider } from '@tanstack/react-router'
 import { OwnerAuthProvider } from './lib/owner-auth'
-import { Shell } from './components/shell'
-import { ArticlesPage } from './pages/articles'
-import { ExceptionQueue, QueueSummary } from './pages/exception-queue'
+import { applyStoredTheme, Shell } from './components/shell'
+import { ArticlesPage, validateRadarSearch } from './pages/articles'
+import { ExceptionQueue, validateQueueSearch } from './pages/exception-queue'
 import { CredentialsPage } from './pages/credentials'
-import { CampaignsPage } from './pages/campaigns'
-import { MonitoringPage } from './pages/monitoring'
+import { CampaignsPage, validateCampaignSearch } from './pages/campaigns'
+import { MonitoringPage, validateMonitoringSearch } from './pages/monitoring'
 import { PlatformsPage } from './pages/platforms'
 import { BriefPage } from './pages/brief'
 import { OpportunitiesPage } from './pages/opportunities'
@@ -17,21 +16,31 @@ import { ExperimentsPage } from './pages/experiments'
 import { HandoffsPage } from './pages/handoffs'
 import { ResultsPage } from './pages/results'
 import { SettingsPage } from './pages/settings'
+import '../brand/tokens.css'
 import './styles.css'
 
-function WorkspaceRoot() {
-  const isQueue = useLocation({ select: location => location.pathname === '/' })
-  return <WorkspaceProvider unavailable={isQueue ? <QueueSummary/> : undefined}><Shell/></WorkspaceProvider>
-}
+applyStoredTheme()
 
-const rootRoute = createRootRoute({ component: WorkspaceRoot })
+function markPointerInput() {
+  document.documentElement.dataset.inputModality = 'pointer'
+}
+window.addEventListener('pointerdown', markPointerInput, true)
+window.addEventListener('touchstart', markPointerInput, true)
+window.addEventListener('keydown', event => {
+  if (/^(Tab|Arrow(Up|Down|Left|Right)|Enter| |Escape|Home|End|PageUp|PageDown)$/.test(event.key)) {
+    delete document.documentElement.dataset.inputModality
+  }
+}, true)
+
+const rootRoute = createRootRoute({ component: Shell })
 const getParentRoute = () => rootRoute
-const home = createRoute({ getParentRoute, path: '/', component: ExceptionQueue })
-const articles = createRoute({ getParentRoute, path: '/articles', component: () => <ArticlesPage/> })
+const home = createRoute({ getParentRoute, path: '/', validateSearch: validateQueueSearch, component: ExceptionQueue })
+const articles = createRoute({ getParentRoute, path: '/articles', validateSearch: validateRadarSearch, component: () => <ArticlesPage/> })
 const newArticle = createRoute({ getParentRoute, path: '/articles/new', beforeLoad: () => { throw redirect({ to: '/articles' }) } })
 const article = createRoute({
   getParentRoute,
   path: '/articles/$id',
+  validateSearch: validateRadarSearch,
   component: function ArticleDetail(): React.JSX.Element {
     const { id } = article.useParams()
     return <ArticlesPage id={id}/>
@@ -41,8 +50,8 @@ const routes = [
   home, articles, newArticle, article,
   createRoute({ getParentRoute, path: '/publishing', beforeLoad: () => { throw redirect({ to: '/' }) } }),
   createRoute({ getParentRoute, path: '/platforms', component: PlatformsPage }),
-  createRoute({ getParentRoute, path: '/campaigns', component: CampaignsPage }),
-  createRoute({ getParentRoute, path: '/monitoring', component: MonitoringPage }),
+  createRoute({ getParentRoute, path: '/campaigns', validateSearch: validateCampaignSearch, component: CampaignsPage }),
+  createRoute({ getParentRoute, path: '/monitoring', validateSearch: validateMonitoringSearch, component: MonitoringPage }),
   createRoute({ getParentRoute, path: '/credentials', component: CredentialsPage }),
   createRoute({ getParentRoute, path: '/brief', component: BriefPage }),
   createRoute({ getParentRoute, path: '/opportunities', component: OpportunitiesPage }),

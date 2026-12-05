@@ -50,8 +50,8 @@ export function SettingsPage() {
     .map(credential => credential.provider))
   const selectedChannels = channels.filter(channel => settings.enabled_channels.includes(channel))
   const connectedChannels = selectedChannels.filter(channel => connectedProviders.has(channel))
-  const notConnectedCredentialChannels = selectedChannels.filter(channel =>
-    credentialsUiChannels.has(channel) && !connectedProviders.has(channel))
+  const notConnectedCredentialChannels = credentialQuery.isSuccess ? selectedChannels.filter(channel =>
+    credentialsUiChannels.has(channel) && !connectedProviders.has(channel)) : []
   const handoffChannels = selectedChannels.filter(channel => !credentialsUiChannels.has(channel) && !connectedProviders.has(channel))
   return <>
     <PageHeading title="Workspace settings">Set the brand and publishing context used in your workspace.</PageHeading>
@@ -67,16 +67,16 @@ export function SettingsPage() {
             const selected = settings.enabled_channels.includes(channel)
             return <Button type="button" key={channel} variant={selected ? 'default' : 'outline'} aria-pressed={selected}
               onClick={() => update('enabled_channels', channels.filter(value =>
-                value === channel ? !selected : settings.enabled_channels.includes(value)))}>{selected && <span aria-hidden="true">✓</span>}{channelLabels[channel]}</Button>
+                value === channel ? !selected : settings.enabled_channels.includes(value)))}>{selected && <span aria-hidden="true">✓</span>}{channelLabels[channel]}
+              {selected && notConnectedCredentialChannels.includes(channel) && <span className="channel-chip-status">not connected</span>}</Button>
           })}
         </div>
-        {!session ? <p className="muted">Bluesky is not connected until configured in <Link to="/credentials">Credentials</Link>; X and WeChat OA can be connected later. The remaining channels use manual or CLI handoffs.</p> :
+        {!session ? <p className="muted">Sign in as owner in <Link to="/credentials" hash="owner-token">Credentials</Link> to view live channel connections and connect Bluesky, X, or WeChat OA. The remaining channels use manual or CLI handoffs.</p> :
           credentialQuery.isPending ? <p className="muted" role="status">Checking channel connections…</p> :
           credentialQuery.isError ? <p className="muted">Could not load channel connections. <Link to="/credentials">Check Credentials</Link>.</p> :
           settings.enabled_channels.length === 0 ? <p className="muted">Bluesky, X, and WeChat OA can be connected in <Link to="/credentials">Credentials</Link>.</p> :
           <p className="muted">{connectedChannels.length > 0 && <>Connected: {connectedChannels.map(channel => channelLabels[channel]).join(', ')}. </>}
-            {notConnectedCredentialChannels.map(channel => <span key={channel}>{channelLabels[channel]} (not connected). </span>)}
-            {notConnectedCredentialChannels.length > 0 && <Link to="/credentials">Connect in Credentials</Link>}
+            {notConnectedCredentialChannels.length > 0 && <>Some selected channels are not connected. <Link to="/credentials">Connect in Credentials</Link>. </>}
             {handoffChannels.length > 0 && <> {handoffChannels.map(channel => channelLabels[channel]).join(', ')}: Manual / CLI handoff.</>}
           </p>}
       </Panel>

@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Link } from '@tanstack/react-router'
+import { useEffect } from 'react'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { OwnerChoices, PageHeading, Status } from '../components/forms'
 import { KpiStrip } from '../components/kpis'
 import { AgentArticleEmpty, DestinationBadge, DraftDecision, draftShortcuts, ManualOverride } from '../components/publishing'
@@ -7,13 +7,38 @@ import { Button } from '../components/ui/button'
 import { proposalChoices } from './experiments'
 import { canReviewDraft, draftReview, failed, isArticlePackageExperiment, pendingProposal, usePublishingView, type Destination } from '../lib/publishing-view'
 import { useWorkspace } from '../store'
+import { MobileFold } from '../components/subpage-nav'
+import { parseFilter, useSavedFilter } from '../lib/selection'
 
 const filters = ['All', 'Pending Approval', 'Verify Live', 'Blocked'] as const
 type Filter = typeof filters[number]
+const filterKey = 'kirzner-queue-filter'
+export function validateQueueSearch(search: Record<string, unknown>): { filter?: Filter } {
+  return { filter: parseFilter(filters, search.filter) }
+}
 const summaryLabels = [...filters.slice(1), 'Published 7d']
 
 export function QueueSummary({ counts }: { counts?: number[] }) {
   return <KpiStrip label="Decision summary" metrics={summaryLabels.map((label, i) => ({ label, value: counts?.[i] }))}/>
+}
+
+export function QueueHeading() {
+  return <PageHeading title="Publishing queue">Review drafts and check live outcomes.</PageHeading>
+}
+
+export function BrandSetupNotice() {
+  return <p className="card muted">Configure your brand name, site URL, and publishing channels in <Link to="/settings">Settings</Link>.</p>
+}
+
+export function QueueLoading({ workspace = false }: { workspace?: boolean }) {
+  return <div className="card queue-list">
+    <header className="list-heading">
+      <h2>Exceptions</h2>
+      <Button variant="outline" disabled className="mobile-fold mobile-fold-trigger">Filter</Button>
+      <div aria-hidden="true" className="filters queue-filter-placeholder"/>
+    </header>
+    <p className="queue-item muted" role="status">{workspace ? 'Opening your workspace…' : 'Loading the publishing queue…'}</p>
+  </div>
 }
 
 function draftFilter(destination: Destination): Exclude<Filter, 'All'> | null {
@@ -27,7 +52,23 @@ function draftFilter(destination: Destination): Exclude<Filter, 'All'> | null {
 export function ExceptionQueue() {
   const { workspace } = useWorkspace()
   const view = usePublishingView()
-  const [filter, setFilter] = useState<Filter>('All')
+  const { filter: requested } = useSearch({ from: '/' })
+  const navigate = useNavigate({ from: '/' })
+  const [filter, rememberFilter] = useSavedFilter(filterKey, filters, requested, 'All')
+  useEffect(() => {
+    if (requested === undefined && filter !== 'All') {
+      void navigate({ search: { filter }, replace: true, resetScroll: false })
+    }
+  }, [requested, filter, navigate])
+  function setFilter(next: Filter) {
+    rememberFilter(next)
+    void navigate({ search: next === 'All' ? {} : { filter: next }, replace: true, resetScroll: false })
+  }
+  const filterButtons = <>
+    {filters.map(label => <Button type="button" key={label} variant="outline" aria-pressed={filter === label}
+      onClick={() => setFilter(label)}>{label}</Button>)}
+    {filter !== 'All' && <Button type="button" variant="outline" onClick={() => setFilter('All')}>Reset</Button>}
+  </>
   const drafts = view.destinations.flatMap(destination => {
     const category = draftFilter(destination)
     return category ? [{ destination, category }] : []
@@ -49,25 +90,25 @@ export function ExceptionQueue() {
     .filter(action => action.publish_attempt_id && (action.completed_at ?? action.recorded_at) >= cutoff)
 
   return <>
-    <PageHeading title="Publishing queue">Review drafts and check live outcomes.</PageHeading>
-    {(!workspace.settings || Object.values(workspace.settings).every(value => Array.isArray(value) ? value.length === 0 : value === '')) && <p className="card muted">Configure your brand name, site URL, and publishing channels in <Link to="/settings">Settings</Link>.</p>}
-    {view.error ? <>
-      <p className="error" role="alert">Could not load the publishing queue. {view.error.message}</p>
-      <QueueSummary/>
-    </> : view.loading ? <p role="status">Loading the publishing queue…</p> : <>
-      <QueueSummary counts={[
-        drafts.filter(row => row.category === 'Pending Approval').length + proposals.length,
-        drafts.filter(row => row.category === 'Verify Live').length,
-        drafts.filter(row => row.category === 'Blocked').length,
-        new Set(published.map(action => action.publish_attempt_id)).size,
-      ]}/>
-      {view.articles.length === 0 && view.destinations.length === 0 && <AgentArticleEmpty/>}
+    <QueueSummary counts={view.loading || view.error ? undefined : [
+      drafts.filter(row => row.category === 'Pending Approval').length + proposals.length,
+      drafts.filter(row => row.category === 'Verify Live').length,
+      drafts.filter(row => row.category === 'Blocked').length,
+      new Set(published.map(action => action.publish_attempt_id)).size,
+    ]}/>
+    {(!workspace.settings || Object.values(workspace.settings).every(value => Array.isArray(value) ? value.length === 0 : value === '')) && <BrandSetupNotice/>}
+    {view.error ? <p className="error" role="alert">Could not load the publishing queue. {view.error.message}</p> :
+      view.loading ? <QueueLoading/> : <>
       <section className="card queue-list" aria-labelledby="exceptions-heading">
         <header className="list-heading">
           <h2 id="exceptions-heading">Exceptions</h2>
+          <MobileFold className="mobile-filter-fold" label={filter === 'All' ? 'Filter' : `Filter · ${filter}`}>
+            <div className="mobile-fold-options" role="group" aria-label="Filter exceptions">
+              {filterButtons}
+            </div>
+          </MobileFold>
           <div className="inline filters" role="group" aria-label="Filter exceptions">
-            {filters.map(label => <Button type="button" key={label} variant="outline" aria-pressed={filter === label}
-              onClick={() => setFilter(label)}>{label}</Button>)}
+            {filterButtons}
           </div>
         </header>
         {shownDrafts.length + shownProposals.length === 0 && <p className="queue-item muted">No matching exceptions.</p>}
@@ -115,6 +156,7 @@ export function ExceptionQueue() {
           </article>
         })}
       </section>
+      {view.articles.length === 0 && view.destinations.length === 0 && <AgentArticleEmpty/>}
     </>}
   </>
 }

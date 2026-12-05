@@ -1,19 +1,50 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { diffArrays } from 'diff'
 import { PageHeading } from '../components/forms'
 import { DestinationBadge } from '../components/publishing'
+import { MobileFold } from '../components/subpage-nav'
 import { Button } from '../components/ui/button'
 import {
   campaignAssetPath, campaignPath, campaignRequest, campaignsPath, channels,
   type Campaign, type CampaignChannel, type CampaignItem, type CampaignOverview,
 } from '../lib/campaigns-api'
 import { OwnerApiError, useOwnerAuth } from '../lib/owner-auth'
+import { readSelection, storeSelection } from '../lib/selection'
 import { inFlight, live, usePublishingView } from '../lib/publishing-view'
 import { externalHttpUrl, externalHttpsUrl } from '../lib/utils'
+import { WorkspaceProvider } from '../store'
 
 const campaignKey = ['campaigns'] as const
+const selectionKey = 'kirzner-campaigns-selection'
+type CampaignSearch = { campaign?: string; post?: string; channel?: string; view?: 'copy' | 'diff' }
+
+export function validateCampaignSearch(search: Record<string, unknown>): CampaignSearch {
+  return {
+    campaign: typeof search.campaign === 'string' ? search.campaign : undefined,
+    post: typeof search.post === 'string' ? search.post : undefined,
+    channel: typeof search.channel === 'string' ? search.channel : undefined,
+    view: search.view === 'copy' || search.view === 'diff' ? search.view : undefined,
+  }
+}
+
+function hasSelection(selection: CampaignSearch) {
+  return Object.values(selection).some(value => value !== undefined)
+}
+
+function savedSelection(): CampaignSearch {
+  try {
+    const saved: unknown = JSON.parse(readSelection(selectionKey) ?? 'null')
+    return saved && typeof saved === 'object' ? validateCampaignSearch(saved as Record<string, unknown>) : {}
+  } catch { return {} }
+}
+
+function defaultView(item: CampaignItem) {
+  return item.draft_version > 1 && item.status === 'draft' &&
+    (item.approved_copy_text ?? item.previous_copy_text) !== null ? 'diff' : 'copy'
+}
+
 const modes = { auto: 'Automated', prefill: 'Browser prefill', pack: 'Pack', manual_only: 'Manual only' }
 const statuses = { approved: 'Approved', draft: 'Needs review', failed: 'Failed', posted: 'Posted · Tracking' }
 const tones = { approved: 'good', draft: undefined, failed: 'error', posted: 'good' }
@@ -50,45 +81,111 @@ function quoteShellValue(value: string) {
 }
 
 export function CampaignsPage() {
-  const [selected, setSelected] = useState<string>()
+  const requested = useSearch({ from: '/campaigns' })
+  const navigate = useNavigate({ from: '/campaigns' })
+  const [saved, setSaved] = useState(savedSelection)
+  const fromUrl = hasSelection(requested)
+  const selection = fromUrl ? requested : saved
+  useEffect(() => {
+    if (fromUrl) {
+      storeSelection(selectionKey, JSON.stringify(requested))
+      setSaved(requested)
+    }
+  }, [fromUrl, requested])
+  useEffect(() => {
+    if (!fromUrl && hasSelection(saved)) {
+      void navigate({ search: saved, replace: true, resetScroll: false })
+    }
+  }, [fromUrl, saved, navigate])
+
   const list = useQuery({
     queryKey: campaignKey,
     queryFn: () => campaignRequest<{ campaigns: CampaignOverview[] }>(campaignsPath),
   })
   const campaigns = list.data?.campaigns ?? []
-  const id = campaigns.find(campaign => campaign.id === selected)?.id ?? campaigns[0]?.id
+  const id = campaigns.find(campaign => campaign.id === selection.campaign)?.id ?? campaigns[0]?.id
+  const detail = useQuery({
+    queryKey: [...campaignKey, id],
+    queryFn: () => campaignRequest<Campaign>(campaignPath(id!)),
+    enabled: id !== undefined,
+    placeholderData: keepPreviousData,
+  })
+  const campaign = detail.data
+  const lastSelection = useRef(selection)
+  useEffect(() => {
+    if (!detail.isPlaceholderData) lastSelection.current = selection
+  }, [detail.isPlaceholderData, selection])
+  const shown = detail.isPlaceholderData ? lastSelection.current : selection
+  const validCampaign = shown.campaign === undefined || shown.campaign === campaign?.id
+  const post = campaign?.posts.find(post => validCampaign && post.id === shown.post) ?? campaign?.posts[0]
+  const validPost = validCampaign && (shown.post === undefined || shown.post === post?.id)
+  const item = post?.channels.find(item => validPost && item.channel === shown.channel) ?? post?.channels[0]
+  const validChannel = validPost && (shown.channel === undefined || shown.channel === item?.channel)
+  const view = item && ((validChannel && shown.view) || defaultView(item))
+  const nonDefault = Boolean(campaign && (campaign.id !== campaigns[0]?.id || post !== campaign.posts[0] ||
+    item !== post?.channels[0] || (item && view !== defaultView(item))))
+
+  function select(next: CampaignSearch) {
+    storeSelection(selectionKey, hasSelection(next) ? JSON.stringify(next) : null)
+    setSaved(next)
+    void navigate({ search: next, replace: true, resetScroll: false })
+  }
+  const reset = nonDefault && <Button variant="outline" onClick={() => select({})}>Reset</Button>
+  const options = campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.title}</option>)
+  const changeCampaign = (campaign: string) => select(campaign === campaigns[0]?.id ? {} : { campaign })
+
   return <>
-    <PageHeading title="Campaigns"/>
-    {list.isPending && <p role="status">Loading campaigns…</p>}
+    <PageHeading title="Campaigns" actions={<>
+      {list.isPending ? <Button disabled variant="outline" className="mobile-fold mobile-filter-fold mobile-fold-trigger">Campaign</Button> :
+      (campaigns.length > 1 || nonDefault) && <MobileFold className="mobile-filter-fold" label={campaigns.length > 1 ? 'Campaign' : 'Selection'}>
+        {campaigns.length > 1 && <label className="field">Campaign<select value={id} onChange={event => changeCampaign(event.target.value)}>
+          {options}
+        </select></label>}
+        {reset}
+      </MobileFold>}
+      {(list.isPending || campaigns.length > 1 || nonDefault) && <div className="inline campaign-selector">
+        {reset}
+        {(list.isPending || campaigns.length > 1) && <select id="campaign-selector" className="campaign-select" aria-label="Campaign"
+          disabled={list.isPending} value={id ?? ''} onChange={event => changeCampaign(event.target.value)}>
+          {list.isPending ? <option value="">Campaign</option> : options}
+        </select>}
+      </div>}
+    </>}/>
+    {(list.isPending || (id && detail.isPending)) && <section className="card campaign-overview loading-placeholder">
+      <p role="status">{list.isPending ? 'Loading campaigns…' : 'Loading campaign…'}</p>
+    </section>}
     {list.isError && <p role="alert" className="error">{list.error.message}</p>}
-    {list.isSuccess && !id && <section className="card empty">
+    {list.isSuccess && !id && <section className="card empty loading-placeholder">
       <h2>No campaigns imported yet</h2>
       <p className="muted">Import an approved manifest with <code>kirzner campaign-track import</code>.</p>
     </section>}
-    {campaigns.length > 1 && <div className="field campaign-selector">
-      <label htmlFor="campaign-selector">Campaign</label>
-      <select id="campaign-selector" value={id} onChange={event => setSelected(event.target.value)}>
-        {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.title}</option>)}
-      </select>
+    {detail.isError && <p role="alert" className="error">{detail.error.message}</p>}
+    {detail.isPlaceholderData && <p role="status" className="sr-only">Loading campaign…</p>}
+    {campaign && post && item && view && <div className="campaign-details" inert={detail.isPlaceholderData}>
+        <CampaignView key={campaign.id} campaign={campaign} post={post} item={item} view={view}
+          setPostId={postId => {
+            const nextPost = campaign.posts.find(candidate => candidate.id === postId)
+            const channel = nextPost?.channels.find(candidate => candidate.channel === item.channel)?.channel
+            select({ campaign: campaign.id, post: postId, channel })
+          }}
+          setSelectedChannel={channel => select({ campaign: campaign.id, post: post.id, channel })}
+          setView={view => select({ campaign: campaign.id, post: post.id, channel: item.channel, view })}/>
     </div>}
-    {id && <CampaignView key={id} id={id}/>}
-    <ArticlePublishingStatus/>
+    {list.isSuccess && (!id || campaign || detail.isError) && <WorkspaceProvider pending={<></>}><ArticlePublishingStatus/></WorkspaceProvider>}
   </>
 }
 
-function CampaignView({ id }: { id: string }) {
+function CampaignView({ campaign, post, item, view, setPostId, setSelectedChannel, setView }: {
+  campaign: Campaign; post: Campaign['posts'][number]; item: CampaignItem; view: 'copy' | 'diff'
+  setPostId: (id: string) => void; setSelectedChannel: (channel: CampaignChannel) => void; setView: (view: 'copy' | 'diff') => void
+}) {
+  const id = campaign.id
   const publicationStatusId = useId()
-  const [postId, setPostId] = useState<string>()
-  const [selectedChannel, setSelectedChannel] = useState<CampaignChannel>()
   const [packChannel, setPackChannel] = useState<CampaignChannel>()
   const [liveUrls, setLiveUrls] = useState(() => new Map<string, string>())
   const client = useQueryClient()
   const { session } = useOwnerAuth()
   const detailKey = [...campaignKey, id] as const
-  const detail = useQuery({
-    queryKey: detailKey,
-    queryFn: () => campaignRequest<Campaign>(campaignPath(id)),
-  })
   const change = useMutation({
     mutationFn: async (change: Change) => {
       const { post, channel, action } = change
@@ -129,13 +226,6 @@ function CampaignView({ id }: { id: string }) {
       return client.invalidateQueries({ queryKey: campaignKey })
     },
   })
-  const campaign = detail.data
-  if (!campaign) return detail.isError
-    ? <p role="alert" className="error">{detail.error.message}</p>
-    : <p role="status">Loading campaign…</p>
-
-  const post = campaign.posts.find(post => post.id === postId) ?? campaign.posts[0]
-  const item = post.channels.find(item => item.channel === selectedChannel) ?? post.channels[0]
   const readiness = Object.entries(modes).map(([mode, label]) => ({
     label,
     names: post.channels.filter(item => item.mode === mode).map(item => channels[item.channel].name),
@@ -194,7 +284,7 @@ function CampaignView({ id }: { id: string }) {
       {campaign.description && <p className="muted">{campaign.description}</p>}
       <div className="row">
         <span>Published / Tracked</span>
-        <strong>{campaign.posts_published} / {campaign.posts_tracked}</strong>
+        <strong className="campaign-total">{campaign.posts_published} / {campaign.posts_tracked}</strong>
       </div>
       <progress aria-label="Published and tracked posts" value={campaign.posts_published} max={campaign.posts_tracked}/>
       <div className="inline campaign-metrics">
@@ -204,11 +294,19 @@ function CampaignView({ id }: { id: string }) {
       </div>
     </section>
     <section className="card campaign-post" aria-labelledby="campaign-post-title">
-      <div className="inline" role="group" aria-label="Campaign post">
+      <div className="row campaign-post-heading">
+        <h2 id="campaign-post-title">{post.title}</h2>
+        <MobileFold className="mobile-post-fold" label="Post">
+          <div className="mobile-fold-options" role="group" aria-label="Campaign post">
+            {campaign.posts.map(candidate => <Button key={candidate.id} variant="outline"
+              aria-pressed={candidate.id === post.id} onClick={() => setPostId(candidate.id)}>{candidate.slug}</Button>)}
+          </div>
+        </MobileFold>
+      </div>
+      <div className="inline campaign-post-list" role="group" aria-label="Campaign post">
         {campaign.posts.map(candidate => <Button key={candidate.id} variant="outline"
           aria-pressed={candidate.id === post.id} onClick={() => setPostId(candidate.id)}>{candidate.slug}</Button>)}
       </div>
-      <h2 id="campaign-post-title">{post.title}</h2>
       <p className="muted"><time dateTime={post.target_date}>{post.target_date}</time> · {post.owner_steps} owner steps</p>
       <p className="muted">{Array.from(statusCounts, ([label, count]) => `${count} ${label}`).join(' · ')}</p>
       <details className="campaign-readiness">
@@ -241,7 +339,15 @@ function CampaignView({ id }: { id: string }) {
         </select>
       </div>
       <ChannelReview key={JSON.stringify([post.id, item.channel, item.draft_version])} campaign={id}
-        item={item} pending={change.isPending} review={(action, onSuccess) =>
+        item={item} pending={change.isPending} diff={view === 'diff'} setView={setView} channelPicker={<MobileFold className="mobile-channel-fold" label="Channel">
+          <div className="field"><label htmlFor="campaign-channel-picker-mobile">Post channel</label>
+            <select id="campaign-channel-picker-mobile" value={item.channel} onChange={event => setSelectedChannel(event.target.value as CampaignChannel)}>
+              {post.channels.map(candidate => <option key={candidate.channel} value={candidate.channel}>
+                {channels[candidate.channel].name} · {reviewLabel(candidate)}
+              </option>)}
+            </select>
+          </div>
+        </MobileFold>} review={(action, onSuccess) =>
           change.mutate({ ...action, post: post.id, channel: item.channel }, { onSuccess })}
         error={change.isError && change.variables?.post === post.id && change.variables.channel === item.channel &&
           change.variables.action !== 'mark-posted' && change.variables.action !== 'reopen' ? change.error.message : undefined}
@@ -275,8 +381,9 @@ function CopyDiff({ saved, copy }: { saved: string | null; copy: string }) {
   })
 }
 
-function ChannelReview({ campaign, item, review, pending, error, delivery }: {
+function ChannelReview({ campaign, item, review, pending, error, delivery, channelPicker, diff, setView }: {
   campaign: string; item: CampaignItem; pending: boolean; error?: string; delivery: ReactNode
+  channelPicker?: ReactNode; diff: boolean; setView: (view: 'copy' | 'diff') => void
   review: (action: ReviewAction, onSuccess?: () => void) => void
 }) {
   const statusId = useId()
@@ -284,7 +391,6 @@ function ChannelReview({ campaign, item, review, pending, error, delivery }: {
   const savingStatusId = `${statusId}-saving`
   const revisionStatusId = `${statusId}-revision`
   const saved = item.approved_copy_text ?? item.previous_copy_text
-  const [diff, setDiff] = useState(item.draft_version > 1 && item.status === 'draft' && saved !== null)
   const [panel, setPanel] = useState<'hold' | 'revision'>()
   const [chips, setChips] = useState<string[]>([])
   const [note, setNote] = useState('')
@@ -312,14 +418,24 @@ function ChannelReview({ campaign, item, review, pending, error, delivery }: {
     : 'Approve the draft before delivery.'
 
   return <section className="card campaign-review" aria-labelledby="campaign-review-title">
-    <header className="row">
-      <div><h2 id="campaign-review-title">{channels[item.channel].name} review</h2>
-        <p className="muted">{modes[item.mode]}</p></div>
-      <div aria-live="polite"><ReviewBadge item={item}/></div>
+    <header className="campaign-review-heading">
+      <div className="campaign-review-title-row"><h2 id="campaign-review-title">{channels[item.channel].name} review</h2>
+        <div className="campaign-review-controls">{channelPicker}
+          <MobileFold className="campaign-copy-view-mobile" label="Copy view">
+            <div className="mobile-fold-options" role="group" aria-label="Copy view">
+              <Button variant="outline" aria-pressed={!diff} onClick={() => setView('copy')}>View copy</Button>
+              <Button variant="outline" aria-pressed={diff} onClick={() => setView('diff')}>Diff vs saved</Button>
+            </div>
+          </MobileFold>
+        </div>
+      </div>
+      <div className="row"><p className="muted">{modes[item.mode]}</p>
+        <div aria-live="polite"><ReviewBadge item={item}/></div>
+      </div>
     </header>
-    <div className="inline" role="group" aria-label="Copy view">
-      <Button variant="outline" aria-pressed={!diff} onClick={() => setDiff(false)}>View copy</Button>
-      <Button variant="outline" aria-pressed={diff} onClick={() => setDiff(true)}>Diff vs saved</Button>
+    <div className="inline campaign-copy-view-desktop" role="group" aria-label="Copy view">
+      <Button variant="outline" aria-pressed={!diff} onClick={() => setView('copy')}>View copy</Button>
+      <Button variant="outline" aria-pressed={diff} onClick={() => setView('diff')}>Diff vs saved</Button>
     </div>
     <div className="row">
       <h3 id="campaign-draft">Agent draft{item.draft_version > 1 ? ` · v${item.draft_version}` : ''}</h3>
@@ -441,7 +557,10 @@ function HandoffPack({ campaign, item, close, action, prefillCommand }: {
   return <dialog ref={dialog} className="campaign-pack card" aria-labelledby="campaign-pack-title" onClose={close}>
     <div className="row">
       <h2 id="campaign-pack-title">{platform.name} Handoff Pack</h2>
-      <Button variant="outline" onClick={() => dialog.current?.close()}>Close</Button>
+      <Button variant="outline" onClick={event => {
+        if (event.detail > 0) event.currentTarget.blur()
+        dialog.current?.close()
+      }}>Close</Button>
     </div>
     {item.notes && <p className="muted">{item.notes}</p>}
     {item.copy_text && <pre>{item.copy_text}</pre>}

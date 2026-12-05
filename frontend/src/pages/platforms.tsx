@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { PageHeading, Status } from '../components/forms'
+import { PageHeading } from '../components/forms'
 import { platformsQuery } from '../lib/publishing-queries'
 import { externalHttpsUrl } from '../lib/utils'
 import type { Platform } from '../lib/articles-api'
@@ -23,7 +23,7 @@ export function PlatformsPage() {
         <div className="card-grid">{platforms.map(platform => {
           const editor = externalHttpsUrl(platform.editor_url)
           return <article className="card" key={platform.id}>
-            <div className="row"><h3>{platform.name}</h3><Status>{platform.supervised_draft ? 'Draft-first' : 'Manual only'}</Status></div>
+            <div className="row"><h3>{platform.name}</h3><span className="passive-tag">{platform.supervised_draft ? 'Draft-first' : 'Manual only'}</span></div>
             <p>{platform.notes}</p>
             {editor && <a href={editor} target="_blank" rel="noopener noreferrer">Open editor</a>}
           </article>
