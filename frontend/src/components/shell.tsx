@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, Outlet, useLocation } from '@tanstack/react-router'
 import { WorkspaceProvider } from '../store'
-import { QueueHeading, QueueLoading, QueueSummary } from '../pages/exception-queue'
+import { BrandSetupNotice, QueueHeading, QueueLoading, QueueSummary } from '../pages/exception-queue'
 import { useOwnerAuth } from '../lib/owner-auth'
 import { Icon } from './icons'
 import { Button } from './ui/button'
@@ -106,7 +106,7 @@ export function Shell() {
     <main className="wrap page">
       {pathname === '/' && <QueueHeading/>}
       {pathname === '/campaigns' ? <Outlet/> :
-        <WorkspaceProvider pending={pathname === '/' ? <><QueueSummary/><QueueLoading workspace/></> : undefined}
+        <WorkspaceProvider pending={pathname === '/' ? <><QueueSummary/><BrandSetupNotice/><QueueLoading workspace/></> : undefined}
           unavailable={pathname === '/' ? <QueueSummary/> : undefined}><Outlet/></WorkspaceProvider>}
     </main>
     <footer className="wrap workspace-links">

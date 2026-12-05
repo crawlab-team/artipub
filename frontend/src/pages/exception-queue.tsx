@@ -26,6 +26,10 @@ export function QueueHeading() {
   return <PageHeading title="Publishing queue">Review drafts and check live outcomes.</PageHeading>
 }
 
+export function BrandSetupNotice() {
+  return <p className="card muted">Configure your brand name, site URL, and publishing channels in <Link to="/settings">Settings</Link>.</p>
+}
+
 export function QueueLoading({ workspace = false }: { workspace?: boolean }) {
   return <div className="card queue-list">
     <header className="list-heading">
@@ -92,6 +96,7 @@ export function ExceptionQueue() {
       drafts.filter(row => row.category === 'Blocked').length,
       new Set(published.map(action => action.publish_attempt_id)).size,
     ]}/>
+    {(!workspace.settings || Object.values(workspace.settings).every(value => Array.isArray(value) ? value.length === 0 : value === '')) && <BrandSetupNotice/>}
     {view.error ? <p className="error" role="alert">Could not load the publishing queue. {view.error.message}</p> :
       view.loading ? <QueueLoading/> : <>
       <section className="card queue-list" aria-labelledby="exceptions-heading">
@@ -153,6 +158,5 @@ export function ExceptionQueue() {
       </section>
       {view.articles.length === 0 && view.destinations.length === 0 && <AgentArticleEmpty/>}
     </>}
-    {(!workspace.settings || Object.values(workspace.settings).every(value => Array.isArray(value) ? value.length === 0 : value === '')) && <p className="card muted">Configure your brand name, site URL, and publishing channels in <Link to="/settings">Settings</Link>.</p>}
   </>
 }

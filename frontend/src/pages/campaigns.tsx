@@ -155,7 +155,7 @@ export function CampaignsPage() {
       <p role="status">{list.isPending ? 'Loading campaigns…' : 'Loading campaign…'}</p>
     </section>}
     {list.isError && <p role="alert" className="error">{list.error.message}</p>}
-    {list.isSuccess && !id && <section className="card empty">
+    {list.isSuccess && !id && <section className="card empty loading-placeholder">
       <h2>No campaigns imported yet</h2>
       <p className="muted">Import an approved manifest with <code>kirzner campaign-track import</code>.</p>
     </section>}
