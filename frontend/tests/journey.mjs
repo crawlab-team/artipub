@@ -840,7 +840,7 @@ async function verifyCampaignJourney(browser) {
         const x = await selectCampaignChannel(page, width, 'x', 'X')
         await selectCampaignCopyView(x, width, 'Diff vs saved')
         const copyView = x.locator(width <= 760 ? '.campaign-copy-view-mobile' : '.campaign-copy-view-desktop')
-        assert.equal(await copyView.getByRole('button', { name: 'Diff vs saved', exact: true }).getAttribute('aria-pressed'), 'true')
+        assert.equal(await copyView.locator('button', { hasText: 'Diff vs saved' }).getAttribute('aria-pressed'), 'true')
         assert.equal(await x.locator('del').textContent(), 'prepared')
         assert.equal(await x.locator('ins').textContent(), 'revised')
         await selectCampaignCopyView(x, width, 'View copy')
