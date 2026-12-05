@@ -182,6 +182,7 @@ details[open] > summary { margin-bottom: 6px; }
 .page { display: grid; gap: 12px; padding-block: 20px 24px; }
 .page > *, .card-grid > *, .radar-layout > *, .row > *, .inline > * { min-width: 0; }
 .page-heading { display: grid; gap: 8px; }
+.page-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .page section > h2, .page section > h3 { margin-bottom: 10px; }
 .page section > p + .card-grid { margin-top: 10px; }
 .card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px; }
@@ -328,6 +329,12 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 .chart-legend [aria-pressed="true"] :is(.chart-line, .chart-dot) { background: currentColor; }
 .chart-tooltip { position: absolute; top: 8px; width: min(244px, 100%); padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--raised); box-shadow: 0 4px 14px var(--glass-shadow); pointer-events: none; }
 .monitoring-switch { display: none; }
+.mobile-fold { position: relative; display: none; flex: none; }
+.mobile-fold > summary { list-style: none; cursor: pointer; }
+.mobile-fold > summary::-webkit-details-marker { display: none; }
+.mobile-fold-menu { position: absolute; z-index: 8; inset-inline-end: 0; top: calc(100% + 6px); width: max-content; max-width: min(320px, calc(100vw - 28px)); padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--card); box-shadow: 0 8px 24px var(--glass-shadow); }
+.mobile-fold-options { display: grid; gap: 4px; }
+.mobile-fold-options > .button { justify-content: flex-start; width: 100%; }
 .monitoring-paths { display: grid; gap: 12px; }
 .monitoring-path { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: start; }
 .monitoring-publication { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 9rem) minmax(0, 15rem) minmax(0, 5rem); align-items: center; gap: 6px 12px; }
@@ -370,6 +377,27 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 .subpage-breadcrumb a[aria-current="page"] { color: var(--muted); }
 
 @media (max-width: 760px) {
+  .page-heading-row { flex-wrap: nowrap; }
+  .page-heading-row h1 { min-width: 0; flex: 1 1 auto; }
+  .mobile-fold { display: block; }
+  .mobile-fold-trigger { min-height: var(--control-h-touch); padding-inline: 10px; white-space: nowrap; }
+  .mobile-fold-menu .field { min-width: min(260px, calc(100vw - 60px)); }
+  .list-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .list-heading h2 { min-width: 0; }
+  .list-heading .filters { display: none; }
+  .page-heading-row > .mobile-filter-fold { margin-inline-start: auto; }
+  .campaign-selector { display: none; }
+  .campaign-post-heading { flex-wrap: nowrap; }
+  .campaign-post-heading h2 { min-width: 0; }
+  .campaign-post-list { display: none; }
+  .mobile-channel-fold { display: block; }
+  .campaign-channel-picker.field { display: none; }
+  .chart-card > .row { flex-wrap: nowrap; }
+  .chart-legend { display: none; }
+  .mobile-series-fold { display: block; margin-inline-start: auto; }
+  .monitoring-switch { display: none !important; }
+  .mobile-monitoring-fold { display: block; }
+  .experiment-selector { display: none; }
   .subpage-breadcrumb { display: none; }
   .subpage-back { display: inline-flex; }
   .subpage-nav { margin-block: 0 12px; }
@@ -413,7 +441,6 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi:nth-child(3) { border-inline-start: 0; }
   .kpi:nth-child(n+3) { border-top: 1px solid var(--border); }
-  .monitoring-switch { display: flex; }
   .monitoring-panels[data-panel="paths"] [data-monitoring-pane="replies"],
   .monitoring-panels[data-panel="replies"] [data-monitoring-pane="paths"] { display: none; }
   .matrix-line .badge::before { display: none; }
@@ -421,5 +448,4 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 @media (width < 652px) {
   .campaign-workspace { grid-template-columns: minmax(0, 1fr); }
   .campaign-channel-list { display: none; }
-  .campaign-channel-picker.field { display: grid; }
 }

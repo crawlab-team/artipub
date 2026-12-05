@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { diffArrays } from 'diff'
 import { PageHeading } from '../components/forms'
 import { DestinationBadge } from '../components/publishing'
+import { MobileFold } from '../components/subpage-nav'
 import { Button } from '../components/ui/button'
 import {
   campaignAssetPath, campaignPath, campaignRequest, campaignsPath, channels,
@@ -58,7 +59,11 @@ export function CampaignsPage() {
   const campaigns = list.data?.campaigns ?? []
   const id = campaigns.find(campaign => campaign.id === selected)?.id ?? campaigns[0]?.id
   return <>
-    <PageHeading title="Campaigns"/>
+    <PageHeading title="Campaigns" actions={campaigns.length > 1 && <MobileFold className="mobile-filter-fold" label="Campaign">
+      <label className="field">Campaign<select value={id} onChange={event => setSelected(event.target.value)}>
+        {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.title}</option>)}
+      </select></label>
+    </MobileFold>}/>
     {list.isPending && <p role="status">Loading campaigns…</p>}
     {list.isError && <p role="alert" className="error">{list.error.message}</p>}
     {list.isSuccess && !id && <section className="card empty">
@@ -204,11 +209,19 @@ function CampaignView({ id }: { id: string }) {
       </div>
     </section>
     <section className="card campaign-post" aria-labelledby="campaign-post-title">
-      <div className="inline" role="group" aria-label="Campaign post">
+      <div className="row campaign-post-heading">
+        <h2 id="campaign-post-title">{post.title}</h2>
+        <MobileFold className="mobile-post-fold" label="Post">
+          <div className="mobile-fold-options" role="group" aria-label="Campaign post">
+            {campaign.posts.map(candidate => <Button key={candidate.id} variant="outline"
+              aria-pressed={candidate.id === post.id} onClick={() => setPostId(candidate.id)}>{candidate.slug}</Button>)}
+          </div>
+        </MobileFold>
+      </div>
+      <div className="inline campaign-post-list" role="group" aria-label="Campaign post">
         {campaign.posts.map(candidate => <Button key={candidate.id} variant="outline"
           aria-pressed={candidate.id === post.id} onClick={() => setPostId(candidate.id)}>{candidate.slug}</Button>)}
       </div>
-      <h2 id="campaign-post-title">{post.title}</h2>
       <p className="muted"><time dateTime={post.target_date}>{post.target_date}</time> · {post.owner_steps} owner steps</p>
       <p className="muted">{Array.from(statusCounts, ([label, count]) => `${count} ${label}`).join(' · ')}</p>
       <details className="campaign-readiness">
@@ -241,7 +254,15 @@ function CampaignView({ id }: { id: string }) {
         </select>
       </div>
       <ChannelReview key={JSON.stringify([post.id, item.channel, item.draft_version])} campaign={id}
-        item={item} pending={change.isPending} review={(action, onSuccess) =>
+        item={item} pending={change.isPending} channelPicker={<MobileFold className="mobile-channel-fold" label="Channel">
+          <div className="field"><label htmlFor="campaign-channel-picker-mobile">Post channel</label>
+            <select id="campaign-channel-picker-mobile" value={item.channel} onChange={event => setSelectedChannel(event.target.value as CampaignChannel)}>
+              {post.channels.map(candidate => <option key={candidate.channel} value={candidate.channel}>
+                {channels[candidate.channel].name} · {reviewLabel(candidate)}
+              </option>)}
+            </select>
+          </div>
+        </MobileFold>} review={(action, onSuccess) =>
           change.mutate({ ...action, post: post.id, channel: item.channel }, { onSuccess })}
         error={change.isError && change.variables?.post === post.id && change.variables.channel === item.channel &&
           change.variables.action !== 'mark-posted' && change.variables.action !== 'reopen' ? change.error.message : undefined}
@@ -275,8 +296,9 @@ function CopyDiff({ saved, copy }: { saved: string | null; copy: string }) {
   })
 }
 
-function ChannelReview({ campaign, item, review, pending, error, delivery }: {
+function ChannelReview({ campaign, item, review, pending, error, delivery, channelPicker }: {
   campaign: string; item: CampaignItem; pending: boolean; error?: string; delivery: ReactNode
+  channelPicker?: ReactNode
   review: (action: ReviewAction, onSuccess?: () => void) => void
 }) {
   const statusId = useId()
@@ -315,6 +337,7 @@ function ChannelReview({ campaign, item, review, pending, error, delivery }: {
     <header className="row">
       <div><h2 id="campaign-review-title">{channels[item.channel].name} review</h2>
         <p className="muted">{modes[item.mode]}</p></div>
+      {channelPicker}
       <div aria-live="polite"><ReviewBadge item={item}/></div>
     </header>
     <div className="inline" role="group" aria-label="Copy view">

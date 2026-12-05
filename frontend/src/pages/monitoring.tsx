@@ -5,6 +5,7 @@ import { KpiStrip, showNumber } from '../components/kpis'
 import { MonitoringLink, MonitoringNote, useMonitoring, type Attention, type PublicationEvent } from '../components/monitoring'
 import { OwnerUnlock } from '../components/owner-unlock'
 import { Button } from '../components/ui/button'
+import { MobileFold } from '../components/subpage-nav'
 import { channels, type CampaignChannel } from '../lib/campaigns-api'
 import { useOwnerAuth } from '../lib/owner-auth'
 import { formatUtcTimestamp } from '../lib/utils'
@@ -16,14 +17,25 @@ const attentionLabels: Record<string, string> = {
 }
 const panels = { paths: 'Top Blog Paths', replies: 'Attention & Replies' } as const
 
+function MonitoringPanelFold({ panel, setPanel }: { panel: keyof typeof panels; setPanel: (panel: keyof typeof panels) => void }) {
+  return <MobileFold className="mobile-monitoring-fold" label={panel === 'paths' ? 'View · Paths' : 'View · Replies'}>
+    <div className="mobile-fold-options" role="group" aria-label="Monitoring detail">
+      {(Object.keys(panels) as (keyof typeof panels)[]).map(key => <Button key={key} type="button" variant="outline"
+        aria-pressed={panel === key} onClick={() => setPanel(key)}>{panels[key]}</Button>)}
+    </div>
+  </MobileFold>
+}
+
 function sumKnown(values: (number | null)[]) {
   const known = values.filter(value => value !== null)
   return known.length ? known.reduce((total, value) => total + value, 0) : null
 }
 
-function AttentionPanel({ attention, unreplied }: { attention: Attention[]; unreplied: number }) {
+function AttentionPanel({ attention, unreplied, panel, setPanel }: {
+  attention: Attention[]; unreplied: number; panel: keyof typeof panels; setPanel: (panel: keyof typeof panels) => void
+}) {
   return <section className="card" aria-labelledby="attention-title" data-monitoring-pane="replies">
-    <div className="row"><h2 id="attention-title">{panels.replies}</h2>
+    <div className="row"><h2 id="attention-title">{panels.replies}</h2><MonitoringPanelFold panel={panel} setPanel={setPanel}/>
       <Status tone={unreplied > 0 ? 'warning' : 'neutral'}>{showNumber(unreplied)} unreplied</Status></div>
     {attention.length === 0 ? <p className="muted">No open attention items.</p> :
       <ul className="compact-list">{attention.map(item => <li className="row" key={item.id}>
@@ -82,7 +94,7 @@ function MonitoringDashboard() {
     </div>
     <div className="card-grid monitoring-panels" data-panel={panel}>
       <section className="card" aria-labelledby="paths-title" data-monitoring-pane="paths">
-        <div className="row"><h2 id="paths-title">{panels.paths}</h2>{top.length > 0 && <span className="muted">7d views</span>}</div>
+        <div className="row"><h2 id="paths-title">{panels.paths}</h2><MonitoringPanelFold panel={panel} setPanel={setPanel}/>{top.length > 0 && <span className="muted">7d views</span>}</div>
         {top.length === 0 ? <p className="muted">No blog path counts available.</p> : <ul className="monitoring-paths">
           {top.map(page => <li className="monitoring-path" key={page.project_slug + ':' + page.request_path}>
             <span><code>{page.request_path}</code><br/><span className="muted">{page.project_name}</span></span>
@@ -91,7 +103,7 @@ function MonitoringDashboard() {
           </li>)}
         </ul>}
       </section>
-      <AttentionPanel attention={data.attention} unreplied={unreplied}/>
+      <AttentionPanel attention={data.attention} unreplied={unreplied} panel={panel} setPanel={setPanel}/>
     </div>
     <CampaignPublications publications={data.publications}/>
   </>

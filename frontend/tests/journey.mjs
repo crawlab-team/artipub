@@ -242,6 +242,25 @@ async function visit(page, path, heading, origin = base) {
   await page.getByRole('main').getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
 }
 
+async function verifyMobileInlineFold(page, { path, heading, label, hidden, screenshot, option }) {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await visit(page, path, path === '/' ? 'Publishing queue' : heading)
+  const trigger = page.locator('.mobile-fold-trigger').filter({ hasText: label }).first()
+  await trigger.waitFor()
+  const title = page.getByRole('main').getByRole('heading', { level: path === '/' ? 2 : 1, name: heading, exact: true })
+  const [titleBox, triggerBox] = await Promise.all([title.boundingBox(), trigger.boundingBox()])
+  assert.ok(titleBox && triggerBox)
+  assert.ok(Math.abs(titleBox.y - triggerBox.y) < 12, `${label} chip is not inline with ${heading}`)
+  for (const selector of hidden) assert.equal(await page.locator(selector + ':visible').count(), 0, `${selector} must be folded at 390px`)
+  await page.screenshot({ path: `${artifacts}/${screenshot}`, fullPage: true })
+  await trigger.click()
+  const fold = trigger.locator('xpath=..')
+  await fold.locator('.mobile-fold-menu').waitFor()
+  if (option) await fold.getByRole('button', { name: option, exact: true }).click()
+  assert.equal(await fold.evaluate(element => element.open), false)
+}
+
 async function verifyNavigation(page, width, fixtures) {
   await mkdir(artifacts, { recursive: true })
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
@@ -678,6 +697,33 @@ async function verifyCampaignJourney(browser) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
         await visit(page, '/campaigns', 'Campaigns', origin)
         await overview.getByText('Published / Tracked', { exact: true }).waitFor()
+        if (width === 390) {
+          const campaignFold = page.locator('.page-heading-row .mobile-filter-fold')
+          assert.equal(await page.locator('.campaign-selector:visible').count(), 0)
+          const [headingBox, foldBox] = await Promise.all([
+            page.getByRole('heading', { level: 1, name: 'Campaigns', exact: true }).boundingBox(),
+            campaignFold.locator('.mobile-fold-trigger').boundingBox(),
+          ])
+          assert.ok(headingBox && foldBox && Math.abs(headingBox.y - foldBox.y) < 12)
+          await page.screenshot({ path: `${artifacts}/after-campaigns-390.png`, fullPage: true })
+          await campaignFold.locator('.mobile-fold-trigger').click()
+          await campaignFold.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption('synthetic-secondary')
+          await page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true }).waitFor()
+          await page.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption(id)
+          await overview.waitFor()
+          const postFold = page.locator('.campaign-post-heading .mobile-fold')
+          assert.equal(await page.locator('.campaign-post-list:visible').count(), 0)
+          await postFold.locator('.mobile-fold-trigger').click()
+          await postFold.getByRole('button', { name: 'post-2', exact: true }).click()
+          await post.getByRole('heading', { name: 'SYNTHETIC · Campaign post 2', exact: true }).waitFor()
+          const channelFold = page.locator('.campaign-review header .mobile-channel-fold')
+          assert.equal(await page.locator('.campaign-channel-picker:visible').count(), 0)
+          await channelFold.locator('.mobile-fold-trigger').click()
+          await channelFold.getByRole('combobox', { name: 'Post channel', exact: true }).selectOption('juejin')
+          await page.getByRole('region', { name: '掘金 review', exact: true }).waitFor()
+          await postFold.locator('.mobile-fold-trigger').click()
+          await postFold.getByRole('button', { name: 'post-1', exact: true }).click()
+        }
         if (width === 1280) {
           const selector = page.getByRole('combobox', { name: 'Campaign', exact: true })
           await selector.selectOption('synthetic-secondary')
@@ -1425,10 +1471,23 @@ async function verifyOwnerJourney(browser) {
       await page.waitForFunction(() => document.documentElement.classList.contains('dark'))
       await assertLayout(page, 390, 'dark')
       await monitoringLink.click()
+      assert.equal(await page.locator('.monitoring-switch:visible').count(), 0)
+      assert.equal(await page.locator('.chart-legend:visible').count(), 0)
+      const seriesFold = main.locator('.mobile-series-fold')
+      const [activityBox, seriesBox] = await Promise.all([
+        main.getByRole('heading', { name: 'Activity', exact: true }).boundingBox(),
+        seriesFold.locator('.mobile-fold-trigger').boundingBox(),
+      ])
+      assert.ok(activityBox && seriesBox && Math.abs(activityBox.y - seriesBox.y) < 12)
+      await page.screenshot({ path: `${artifacts}/after-monitoring-390.png`, fullPage: true })
+      await seriesFold.locator('.mobile-fold-trigger').click()
+      await seriesFold.getByRole('button', { name: 'Tracked Posts', exact: true }).click()
+      assert.equal(await seriesFold.evaluate(element => element.open), false)
       await chart.tap()
       await dayBreakdown.getByText('Blog Views', { exact: true }).waitFor()
-      const panelSwitch = main.getByRole('group', { name: 'Monitoring detail', exact: true })
+      const panelSwitch = paths.locator('.mobile-monitoring-fold')
       assert.equal(await attention.count(), 0)
+      await panelSwitch.locator('.mobile-fold-trigger').click()
       await panelSwitch.getByRole('button', { name: 'Attention & Replies', exact: true }).click()
       await attention.getByText('2 unreplied', { exact: true }).waitFor()
       assert.equal(await paths.count(), 0)
@@ -1544,6 +1603,9 @@ try {
 
   const business = await seedBusiness()
   const publishing = await seedPublishing(page)
+  await verifyMobileInlineFold(page, { path: '/', heading: 'Exceptions', label: 'Filter', hidden: ['.list-heading .filters'], screenshot: 'after-queue-390.png', option: 'Pending Approval' })
+  await verifyMobileInlineFold(page, { path: '/articles', heading: 'Article Radar', label: 'Filter', hidden: ['.radar-layout aside .filters'], screenshot: 'after-articles-390.png', option: 'Needs you' })
+  await verifyMobileInlineFold(page, { path: '/experiments', heading: 'Experiments', label: 'Switch', hidden: ['.experiment-selector'], screenshot: 'after-experiments-390.png' })
   await verifyNavigation(page, 390, { article: publishing.article, experiment: business.result, handoff: business.handoff })
   await verifyNavigation(page, 1280, { article: publishing.article, experiment: business.result, handoff: business.handoff })
 

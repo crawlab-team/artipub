@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { PageHeading } from '../components/forms'
 import { Icon } from '../components/icons'
-import { SubpageNav } from '../components/subpage-nav'
+import { MobileFold, SubpageNav } from '../components/subpage-nav'
 import { MarkdownPreview } from '../components/markdown-preview'
 import { Button } from '../components/ui/button'
 import {
@@ -28,6 +28,13 @@ export function ArticlesPage({ id }: { id?: string }) {
   const listed = view.articles.filter(article => matches(view.byArticle.get(article.id) ?? [], filter))
   const selected = id ? listed.find(article => article.id === id) : listed[0]
   const unavailable = Boolean(id && !view.articles.some(article => article.id === id))
+  const filterControls = <div className="mobile-fold-options" role="group" aria-label="Filter articles">
+    {filters.map(label => <Button type="button" key={label} aria-pressed={filter === label}
+      variant={filter === label ? 'default' : 'outline'} onClick={() => {
+        setFilter(label)
+        if (id && !matches(view.byArticle.get(id) ?? [], label)) void navigate({ to: '/articles', replace: true })
+      }}>{label}</Button>)}
+  </div>
   const nav = (currentLabel: string) => <SubpageNav
     back={<Link to="/articles" className="button back-button subpage-back"><Icon name="arrow"/> Back to Article Radar</Link>}
     breadcrumb={<><li><Link to="/articles">Article Radar</Link></li><li><Link to="/articles/$id" params={{ id: id! }} aria-current="page">{currentLabel}</Link></li></>}
@@ -36,7 +43,9 @@ export function ArticlesPage({ id }: { id?: string }) {
   return <>
     {!view.loading && !view.error && id && unavailable && nav('Article not found')}
     {!view.loading && !view.error && id && !unavailable && selected?.id === id && nav(selected.title)}
-    <PageHeading title="Article Radar">Review drafts, decisions, and live posts by article.</PageHeading>
+    <PageHeading title="Article Radar" actions={<MobileFold className="mobile-filter-fold" label={filter === 'All' ? 'Filter' : `Filter · ${filter}`}>
+      {filterControls}
+    </MobileFold>}>Review drafts, decisions, and live posts by article.</PageHeading>
     {view.loading && <p role="status">Loading articles…</p>}
     {view.error && <p className="error" role="alert">{view.error.message}</p>}
     {!view.loading && !view.error && (unavailable ? <section className="card">

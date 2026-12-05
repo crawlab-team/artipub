@@ -7,6 +7,7 @@ import { Button } from '../components/ui/button'
 import { proposalChoices } from './experiments'
 import { canReviewDraft, draftReview, failed, isArticlePackageExperiment, pendingProposal, usePublishingView, type Destination } from '../lib/publishing-view'
 import { useWorkspace } from '../store'
+import { MobileFold } from '../components/subpage-nav'
 
 const filters = ['All', 'Pending Approval', 'Verify Live', 'Blocked'] as const
 type Filter = typeof filters[number]
@@ -65,6 +66,12 @@ export function ExceptionQueue() {
       <section className="card queue-list" aria-labelledby="exceptions-heading">
         <header className="list-heading">
           <h2 id="exceptions-heading">Exceptions</h2>
+          <MobileFold className="mobile-filter-fold" label={filter === 'All' ? 'Filter' : `Filter · ${filter}`}>
+            <div className="mobile-fold-options" role="group" aria-label="Filter exceptions">
+              {filters.map(label => <Button type="button" key={label} variant="outline" aria-pressed={filter === label}
+                onClick={() => setFilter(label)}>{label}</Button>)}
+            </div>
+          </MobileFold>
           <div className="inline filters" role="group" aria-label="Filter exceptions">
             {filters.map(label => <Button type="button" key={label} variant="outline" aria-pressed={filter === label}
               onClick={() => setFilter(label)}>{label}</Button>)}

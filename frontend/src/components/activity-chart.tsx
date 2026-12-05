@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { Button } from './ui/button'
+import { MobileFold } from './subpage-nav'
 import { showNumber } from './kpis'
 import type { DailyActivity } from './monitoring'
 
@@ -124,6 +125,14 @@ export function ActivityChart({ history }: { history: DailyActivity[] }) {
         {([7, 14] as const).map(days => <Button key={days} type="button" variant="outline"
           aria-pressed={range === days} onClick={() => setRange(days)}>{days}d</Button>)}
       </div>
+      <MobileFold className="mobile-series-fold" label="Series">
+        <div className="mobile-fold-options" role="group" aria-label="Chart series">
+          {series.map(({ key, label, mark }, i) => <Button key={key} type="button" variant="outline" aria-pressed={enabled[i]}
+            onClick={() => setEnabled(current => current.map((value, j) => i === j ? !value : value))}>
+            <span className={'chart-swatch chart-' + mark} aria-hidden="true"/>{label}
+          </Button>)}
+        </div>
+      </MobileFold>
     </div>
     {observed.length < 2 ? <div className="chart-empty">
       <p className="muted">{observed.length === 0 ? 'No daily snapshots in this range.' :
