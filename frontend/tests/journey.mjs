@@ -243,8 +243,13 @@ async function visit(page, path, heading, origin = base) {
 }
 
 async function selectMobileFoldOption(fold, role, name) {
+  const options = fold.locator('.mobile-fold-options button')
+  const index = (await options.allTextContents()).indexOf(name)
+  assert.notEqual(index, -1, `Mobile fold has an option named ${name}`)
+  const option = options.nth(index)
   await fold.locator('.mobile-fold-trigger').click()
   await fold.getByRole(role, { name, exact: true }).click()
+  return option
 }
 
 async function verifyMobileInlineFold(page, { path, heading, label, hidden, screenshot, option }) {
@@ -444,10 +449,11 @@ async function verifyRadar(page, variant, fixture) {
 
   const filters = rail.getByRole('group', { name: 'Filter articles', exact: true })
   for (const filter of ['Needs you', 'In flight', 'Published', 'All']) {
-    const chip = filters.getByRole('button', { name: filter, exact: true })
+    let chip
     if (variant.width <= 760) {
-      await selectMobileFoldOption(main.locator('.page-heading-row .mobile-filter-fold'), 'button', filter)
+      chip = await selectMobileFoldOption(main.locator('.page-heading-row .mobile-filter-fold'), 'button', filter)
     } else {
+      chip = filters.getByRole('button', { name: filter, exact: true })
       await chip.click()
     }
     assert.equal(await chip.getAttribute('aria-pressed'), 'true')
@@ -491,9 +497,16 @@ async function verifyQueue(page, variant, fixture, index) {
   const target = fixture.byPlatform[variant.manual]
   const summary = main.locator('dl[aria-label="Decision summary"]')
   const filters = queue.getByRole('group', { name: 'Filter exceptions', exact: true })
-  const selectFilter = name => variant.width <= 760
-    ? selectMobileFoldOption(queue.locator('.mobile-filter-fold'), 'button', name)
-    : filters.getByRole('button', { name, exact: true }).click()
+  const selectFilter = async name => {
+    let chip
+    if (variant.width <= 760) {
+      chip = await selectMobileFoldOption(queue.locator('.mobile-filter-fold'), 'button', name)
+    } else {
+      chip = filters.getByRole('button', { name, exact: true })
+      await chip.click()
+    }
+    assert.equal(await chip.getAttribute('aria-pressed'), 'true')
+  }
   const alreadyApproved = index === undefined
   await decision.getByText(alreadyApproved ? 'Draft approved' : 'Needs approval', { exact: true }).waitFor()
   await unknown.getByText('Conflict', { exact: true }).waitFor()
