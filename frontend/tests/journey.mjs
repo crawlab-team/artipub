@@ -1164,19 +1164,33 @@ async function verifyDesktopCampaignLayout(browser, origin) {
       const row = await page.locator('.page-heading-row').boundingBox()
       const resetBox = await reset.boundingBox()
       assert.ok(row && resetBox)
-      assert.ok(Math.abs(boxes.heading.y - boxes.picker.y) <= 0.1, `Campaign controls wrapped at ${width}px`)
-      assert.ok(Math.abs(resetBox.y - boxes.picker.y) <= 0.1, `Campaign Reset wrapped at ${width}px`)
-      assert.ok(boxes.selector.x + boxes.selector.width <= row.x + row.width + 0.1,
-        `Campaign selector overflowed the heading row at ${width}px`)
-      assert.ok(Math.abs(boxes.selector.x + boxes.selector.width - row.x - row.width) <= 0.1,
+      const centerY = box => box.y + box.height / 2
+      assert.ok(Math.abs(centerY(boxes.heading) - centerY(boxes.picker)) <= 0.1, `Campaign controls wrapped at ${width}px`)
+      assert.ok(Math.abs(centerY(resetBox) - centerY(boxes.picker)) <= 0.1, `Campaign Reset wrapped at ${width}px`)
+      assert.ok(boxes.heading.x + boxes.heading.width <= resetBox.x + 0.1 && resetBox.x + resetBox.width <= boxes.picker.x + 0.1,
+        `Campaign heading and controls overlap at ${width}px`)
+      assert.ok(Math.abs(boxes.picker.x + boxes.picker.width - row.x - row.width) <= 0.1,
         `Campaign picker is not flush right at ${width}px`)
       assert.equal(resetBox.height, boxes.picker.height, `Campaign Reset height differs from the picker at ${width}px`)
-    }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        `Campaign page overflowed the viewport at ${width}px`)
 
-    await reset.click()
-    await primary.waitFor()
-    await reset.waitFor({ state: 'hidden' })
-    assertCampaignHeaderPosition(settled, await campaignHeaderBoxes(page), 'Reset campaign')
+      await page.evaluate(() => { window.syntheticLayoutShifts.length = 0 })
+      await reset.click()
+      await primary.waitFor()
+      await reset.waitFor({ state: 'hidden' })
+      assertCampaignHeaderPosition(boxes, await campaignHeaderBoxes(page), `Reset campaign at ${width}px`)
+      await assertStableLayout(page, `Reset campaign at ${width}px`, { expectZero: true })
+
+      if (width !== 1280) {
+        await page.evaluate(() => { window.syntheticLayoutShifts.length = 0 })
+        await picker.selectOption('synthetic-secondary')
+        await secondary.waitFor()
+        await reset.waitFor()
+        assertCampaignHeaderPosition(boxes, await campaignHeaderBoxes(page), `Show campaign Reset at ${width}px`)
+        await assertStableLayout(page, `Show campaign Reset at ${width}px`, { expectZero: true })
+      }
+    }
   } finally {
     await page.close()
   }

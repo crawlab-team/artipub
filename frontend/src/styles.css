@@ -370,6 +370,9 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 
 @media (min-width: 721px) {
   .mobile-fold, .subpage-back { display: none; }
+  .page-heading-row:has(> .campaign-selector) > h1,
+  .campaign-selector > .button { flex: none; }
+  .campaign-selector > select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 }
 
 @media (721px <= width <= 850px) {
