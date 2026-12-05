@@ -1237,23 +1237,31 @@ async function verifyOwnerJourney(browser) {
       await blueskyChannel.getByText('not connected', { exact: true }).waitFor()
       assert.equal(await blueskyChannel.getAttribute('aria-pressed'), 'true')
       const settingsViewport = page.viewportSize()
+      const settingsTheme = await page.locator('html').evaluate(element =>
+        element.classList.contains('dark') || element.dataset.theme === 'dark' ? 'dark' : 'light')
+      const currentTheme = () => page.locator('html').evaluate(element =>
+        element.classList.contains('dark') || element.dataset.theme === 'dark' ? 'dark' : 'light')
       for (const [width, theme, name] of [
         [390, 'light', 'after-settings-390-light.png'], [390, 'dark', 'after-settings-390-dark.png'],
         [1280, 'light', 'after-settings-1280-light.png'], [1280, 'dark', 'after-settings-1280-dark.png'],
       ]) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
         await page.emulateMedia({ colorScheme: theme })
-        if (await page.locator('html').getAttribute('data-theme') !== theme) {
-          await page.getByRole('button', { name: /Switch to (light|dark) mode/ }).click()
+        if (await currentTheme() !== theme) {
+          await page.locator('.theme-button').click()
         }
-        assert.equal(await page.locator('html').getAttribute('data-theme'), theme)
+        await page.locator('html').evaluate((element, expected) => {
+          if ((element.classList.contains('dark') || element.dataset.theme === 'dark' ? 'dark' : 'light') !== expected) {
+            throw new Error(`Theme did not switch to ${expected}`)
+          }
+        }, theme)
         await blueskyChannel.getByText('not connected', { exact: true }).waitFor()
         await page.screenshot({ path: `${artifacts}/${name}`, fullPage: true })
       }
-      if (await page.locator('html').getAttribute('data-theme') !== 'light') {
-        await page.getByRole('button', { name: 'Switch to light mode' }).click()
+      if (await currentTheme() !== settingsTheme) {
+        await page.locator('.theme-button').click()
       }
-      await page.emulateMedia({ colorScheme: 'light' })
+      await page.emulateMedia({ colorScheme: settingsTheme })
       await page.setViewportSize(settingsViewport)
       await main.getByRole('link', { name: 'Connect in Credentials', exact: true }).click()
       await status.waitFor()
