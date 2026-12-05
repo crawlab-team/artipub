@@ -31,6 +31,7 @@ const variants = [
 ]
 const screenshots = []
 const browserErrors = []
+const navigationTopLevelRoutes = ['/', '/articles', '/campaigns', '/monitoring', '/credentials', '/brief', '/opportunities', '/experiments', '/handoffs', '/results', '/platforms', '/settings']
 
 async function api(path, body, status = 200, origin = base) {
   const response = await fetch(`${origin}${path}`, body === undefined ? undefined : {
@@ -239,6 +240,51 @@ async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = 
 async function visit(page, path, heading, origin = base) {
   await page.goto(`${origin}${path}`)
   await page.getByRole('main').getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
+}
+
+async function verifyNavigation(page, width, fixtures) {
+  await mkdir(artifacts, { recursive: true })
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+  await page.emulateMedia({ colorScheme: 'light' })
+  for (const path of navigationTopLevelRoutes) {
+    await page.goto(base + path)
+    await page.locator('main').waitFor()
+    assert.equal(await page.locator('.back-button:visible').count(), 0, `Top-level back button at ${path}, ${width}px`)
+  }
+  for (const path of ['/experiments?experiment=nonexistent-id', '/handoffs?attempt=nonexistent-id']) {
+    await page.goto(base + path)
+    assert.equal(await page.locator('.back-button:visible').count(), 0, `Unknown selection back button at ${path}, ${width}px`)
+    assert.equal(await page.locator('nav[aria-label="Breadcrumb"]:visible').count(), 0, `Unknown selection breadcrumb at ${path}, ${width}px`)
+  }
+  const details = [
+    { name: 'article-found', path: `/articles/${fixtures.article.id}`, parent: '/articles' },
+    { name: 'article-not-found', path: '/articles/nonexistent-id', parent: '/articles' },
+    { name: 'experiment-detail', path: `/experiments?experiment=${fixtures.experiment.id}`, parent: '/experiments' },
+    { name: 'handoff-detail', path: `/handoffs?attempt=${fixtures.handoff.id}`, parent: '/handoffs' },
+  ]
+  for (const detail of details) {
+    await page.goto(base + detail.path)
+    if (width === 390) {
+      const back = page.locator('.subpage-back:visible')
+      await back.waitFor()
+      assert.equal(await back.getAttribute('href'), detail.parent)
+      assert.equal(await page.locator('nav[aria-label="Breadcrumb"]:visible').count(), 0)
+      await page.screenshot({ path: `${artifacts}/after-${detail.name}-390.png`, fullPage: true })
+      await back.click()
+      await page.waitForURL(base + detail.parent)
+    } else {
+      assert.equal(await page.locator('.back-button:visible').count(), 0)
+      const breadcrumb = page.locator('nav[aria-label="Breadcrumb"]:visible')
+      await breadcrumb.waitFor()
+      const links = breadcrumb.locator('a')
+      assert.equal(await links.count(), 2)
+      assert.equal(await links.first().getAttribute('href'), detail.parent)
+      assert.equal(await links.nth(1).getAttribute('aria-current'), 'page')
+      await page.screenshot({ path: `${artifacts}/after-${detail.name}-1280.png`, fullPage: true })
+      await links.first().click()
+      await page.waitForURL(base + detail.parent)
+    }
+  }
 }
 
 async function capture(page, stage, { width, theme }) {
@@ -1498,6 +1544,8 @@ try {
 
   const business = await seedBusiness()
   const publishing = await seedPublishing(page)
+  await verifyNavigation(page, 390, { article: publishing.article, experiment: business.result, handoff: business.handoff })
+  await verifyNavigation(page, 1280, { article: publishing.article, experiment: business.result, handoff: business.handoff })
 
   for (const [i, variant] of variants.entries()) {
     await page.setViewportSize({ width: variant.width, height: variant.height })
@@ -1527,7 +1575,7 @@ try {
   await visit(page, '/articles/missing-synthetic-article', 'Article Radar')
   await main.getByRole('heading', { name: 'Article not found', exact: true }).waitFor()
   assert.equal(await main.getByRole('article', { name: 'Decision canvas', exact: true }).count(), 0)
-  await main.getByRole('link', { name: 'Back to Article radar', exact: true }).click()
+  await main.getByRole('link', { name: 'Back to Article Radar', exact: true }).click()
   await page.waitForURL(`${base}/articles`)
 
   const attempt = publishing.byPlatform.juejin

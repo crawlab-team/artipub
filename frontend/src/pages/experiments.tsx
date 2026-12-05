@@ -2,6 +2,8 @@ import { useEffect } from 'react'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { Empty, OwnerChoices, PageHeading, Panel, Status, type OwnerChoice } from '../components/forms'
 import { ProposalFacts } from '../components/proposal'
+import { SubpageNav } from '../components/subpage-nav'
+import { Icon } from '../components/icons'
 import { AttemptCard } from './handoffs'
 import { ResultCard } from './results'
 import { useWorkspace } from '../store'
@@ -67,6 +69,11 @@ export function ExperimentsPage() {
   }, [selectionKey, selectedId])
 
   return <>
+    {requested && selected?.id === requested && <SubpageNav
+      back={<Link to="/experiments" search={{}} className="button back-button subpage-back"><Icon name="arrow"/> Back to Experiments</Link>}
+      breadcrumb={<><li><Link to="/experiments" search={{}}>Experiments</Link></li>
+        <li><Link to="/experiments" search={{ experiment: selected.id }} aria-current="page">{selected.proposals.at(-1)?.content.action ?? selected.id}</Link></li></>}
+    />}
     <PageHeading title="Experiments">Review agent proposals and decisions for each version.</PageHeading>
     {!selected ? <Empty title="No experiments yet">Agents can submit a proposal, or you can use a draft from Opportunities.</Empty> : <>
       <label className="field experiment-selector">Select experiment

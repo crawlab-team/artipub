@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { PageHeading } from '../components/forms'
 import { Icon } from '../components/icons'
+import { SubpageNav } from '../components/subpage-nav'
 import { MarkdownPreview } from '../components/markdown-preview'
 import { Button } from '../components/ui/button'
 import {
@@ -27,14 +28,19 @@ export function ArticlesPage({ id }: { id?: string }) {
   const listed = view.articles.filter(article => matches(view.byArticle.get(article.id) ?? [], filter))
   const selected = id ? listed.find(article => article.id === id) : listed[0]
   const unavailable = Boolean(id && !view.articles.some(article => article.id === id))
+  const nav = (currentLabel: string) => <SubpageNav
+    back={<Link to="/articles" className="button back-button subpage-back"><Icon name="arrow"/> Back to Article Radar</Link>}
+    breadcrumb={<><li><Link to="/articles">Article Radar</Link></li><li><Link to="/articles/$id" params={{ id: id! }} aria-current="page">{currentLabel}</Link></li></>}
+  />
 
   return <>
+    {!view.loading && !view.error && id && unavailable && nav('Article not found')}
+    {!view.loading && !view.error && id && !unavailable && selected?.id === id && nav(selected.title)}
     <PageHeading title="Article Radar">Review drafts, decisions, and live posts by article.</PageHeading>
     {view.loading && <p role="status">Loading articles…</p>}
     {view.error && <p className="error" role="alert">{view.error.message}</p>}
     {!view.loading && !view.error && (unavailable ? <section className="card">
       <h2>Article not found</h2>
-      <Link to="/articles" className="button back-button"><Icon name="arrow"/> Back to Article radar</Link>
     </section> : view.articles.length === 0 ? <AgentArticleEmpty/> : <div className="radar-layout">
       <aside aria-label="Article radar">
         <div className="inline filters" role="group" aria-label="Filter articles">

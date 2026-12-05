@@ -359,7 +359,20 @@ circle.chart-dot { fill: var(--warning); stroke: var(--card); stroke-width: 1.5;
 .toast { position: fixed; z-index: 2; bottom: 12px; right: 12px; width: max-content; max-width: min(calc(100% - 24px), 36rem); border: 1px solid currentColor; display: flex; align-items: start; gap: 12px; }
 .toast button { margin-inline-start: auto; font-weight: 500; }
 
+.subpage-nav { margin-block: 0 12px; }
+.subpage-back { display: none; }
+.subpage-breadcrumb { display: block; }
+.subpage-breadcrumb ol { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.subpage-breadcrumb li + li::before { content: '/'; margin-inline-end: 8px; color: var(--muted); }
+.subpage-breadcrumb a { color: var(--ink); text-decoration: none; }
+.subpage-breadcrumb a:hover { text-decoration: underline; }
+.subpage-breadcrumb a:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.subpage-breadcrumb a[aria-current="page"] { color: var(--muted); }
+
 @media (max-width: 760px) {
+  .subpage-breadcrumb { display: none; }
+  .subpage-back { display: inline-flex; }
+  .subpage-nav { margin-block: 0 12px; }
   :root {
     --nav-clearance: calc(96px + env(safe-area-inset-bottom, 0px));
     scroll-padding-bottom: var(--nav-clearance);

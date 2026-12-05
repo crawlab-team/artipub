@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { Link, useSearch } from '@tanstack/react-router'
 import { Empty, JsonDetails, OwnerChoices, PageHeading, Status } from '../components/forms'
 import { ProposalFacts } from '../components/proposal'
+import { SubpageNav } from '../components/subpage-nav'
+import { Icon } from '../components/icons'
 import { Button } from '../components/ui/button'
 import { externalHttpUrl } from '../lib/utils'
 import { useWorkspace } from '../store'
@@ -158,7 +160,14 @@ export function HandoffsPage() {
   const attempts = [...workspace.attempts].reverse()
   const selected = attempts.find(attempt => attempt.id === requested)
   const ordered = selected ? [selected, ...attempts.filter(attempt => attempt !== selected)] : attempts
+  const attemptLabel = selected ? selected.kind === 'publish_package' ? 'Publication package' :
+    selected.kind === 'research' ? 'Opportunity research task' : 'Experiment preparation task' : ''
   return <>
+    {requested && selected && <SubpageNav
+      back={<Link to="/handoffs" search={{}} className="button back-button subpage-back"><Icon name="arrow"/> Back to Handoffs</Link>}
+      breadcrumb={<><li><Link to="/handoffs" search={{}}>Handoffs</Link></li>
+        <li><Link to="/handoffs" search={{ attempt: selected.id }} aria-current="page">{attemptLabel}</Link></li></>}
+    />}
     <PageHeading title="Handoffs">Review original task briefs, agent returns, and external effects.</PageHeading>
     {ordered.length === 0 ? <Empty title="No handoffs yet">Agent research and preparation tasks appear here as they are created.</Empty> :
       <div className="card-grid">{ordered.map(attempt => <AttemptCard key={attempt.id} attempt={attempt}/>)}</div>}
