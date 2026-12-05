@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { chromium } from 'playwright-core'
+import { chromium, webkit } from 'playwright-core'
 import { articlePostUrl, withOwnerFixture } from './owner-fixture.mjs'
 
 const base = process.env.KIRZNER_TEST_URL || 'http://127.0.0.1:4317'
@@ -203,6 +203,76 @@ async function verifyInstallAssets() {
   }
 }
 
+async function assertTouchTargets(page) {
+  const controls = 'a[href], button:enabled, input:enabled, select:enabled, textarea:enabled, summary'
+  const undersized = await page.locator(controls).evaluateAll(elements => elements.flatMap(element => {
+    if (element.closest('[inert]') || getComputedStyle(element).visibility !== 'visible' ||
+        (element.closest('details:not([open])') && !element.closest('summary'))) return []
+    const { width, height } = element.getBoundingClientRect()
+    if (!width || !height || (width >= 44 && height >= 44)) return []
+    return [{ label: element.getAttribute('aria-label') || element.textContent.trim().slice(0, 60) || element.tagName, width, height }]
+  }))
+  assert.deepEqual(undersized, [], `Undersized enabled controls at ${page.viewportSize().width}px on ${page.url()}`)
+}
+
+function observeLayoutShift() {
+  window.syntheticLayoutShifts = []
+  new PerformanceObserver(list => {
+    for (const entry of list.getEntries()) {
+      window.syntheticLayoutShifts.push({
+        value: entry.value,
+        recentInput: entry.hadRecentInput,
+        sources: entry.sources.map(source => source.node?.className || source.node?.nodeName),
+      })
+    }
+  }).observe({ type: 'layout-shift', buffered: true })
+}
+
+async function assertStableLayout(page, phase) {
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  const shifts = await page.evaluate(() => window.syntheticLayoutShifts)
+  const unexpected = shifts.filter(shift => !shift.recentInput)
+  assert.ok(unexpected.reduce((sum, shift) => sum + shift.value, 0) < 0.01,
+    `${phase} moved at ${page.viewportSize().width}px: ${JSON.stringify(unexpected)}`)
+  assert.ok(shifts.every(shift => shift.sources.every(source => !String(source).includes('workspace-links'))),
+    `${phase} shifted the footer: ${JSON.stringify(shifts)}`)
+}
+
+async function verifyLoadingShell(browser) {
+  const page = await browser.newPage()
+  try {
+    await page.addInitScript(observeLayoutShift)
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      for (const [path, heading] of [['/', 'Publishing queue'], ['/campaigns', 'Campaigns']]) {
+        let release
+        const delayed = new Promise(resolve => { release = resolve })
+        await page.route('**/api/workspace', async route => {
+          await delayed
+          await route.continue()
+        }, { times: 1 })
+        try {
+          await page.goto(base + path, { waitUntil: 'domcontentloaded' })
+          await page.getByRole('status').filter({ hasText: 'Opening your workspace…' }).waitFor()
+          await page.locator('.mast').waitFor()
+          await page.locator('footer.workspace-links').waitFor()
+          assert.equal(await page.locator('.mobile-nav:visible').count(), width === 390 ? 1 : 0)
+          await page.evaluate(() => { window.syntheticMast = document.querySelector('.mast') })
+        } finally {
+          release()
+        }
+        await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
+        if (path === '/') await page.getByRole('region', { name: 'Exceptions', exact: true }).waitFor()
+        else await page.getByRole('heading', { name: 'No campaigns imported yet', exact: true }).waitFor()
+        assert.ok(await page.evaluate(() => document.querySelector('.mast') === window.syntheticMast))
+        await assertStableLayout(page, `${heading} load`)
+      }
+    }
+  } finally {
+    await page.close()
+  }
+}
+
 async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = {}) {
   const layout = await page.evaluate(() => {
     const small = []
@@ -235,6 +305,7 @@ async function assertLayout(page, width, theme, { forms = 0, inputs = forms } = 
   assert.ok(layout.grids.every(count => count <= (width <= 390 ? 1 : 2)), `Column count at ${width}: ${layout.grids}`)
   assert.equal(await page.locator('main form:visible').count(), forms)
   assert.equal(await page.locator('main textarea:visible, main input:visible').count(), inputs)
+  await assertTouchTargets(page)
 }
 
 async function visit(page, path, heading, origin = base) {
@@ -270,6 +341,11 @@ async function verifyMobileInlineFold(page, { path, heading, label, hidden, scre
   if (option) await fold.getByRole('button', { name: option, exact: true }).click()
   else await trigger.click()
   assert.equal(await fold.evaluate(element => element.open), false)
+  if (option) {
+    await trigger.click()
+    await fold.getByRole('button', { name: 'Reset', exact: true }).click()
+    await page.waitForURL(base + path)
+  }
 }
 
 async function verifyNavigation(page, width, fixtures) {
@@ -278,7 +354,9 @@ async function verifyNavigation(page, width, fixtures) {
   await page.emulateMedia({ colorScheme: 'light' })
   for (const path of navigationTopLevelRoutes) {
     await page.goto(base + path)
-    await page.locator('main').waitFor()
+    await page.locator('main h1').waitFor()
+    await page.locator('footer details').evaluate(details => { details.open = true })
+    await assertTouchTargets(page)
     assert.equal(await page.locator('.back-button:visible').count(), 0, `Top-level back button at ${path}, ${width}px`)
     if (width > 720) {
       assert.equal(await page.locator('.mobile-fold:visible, .subpage-back:visible').count(), 0, `Mobile navigation at ${path}, ${width}px`)
@@ -286,6 +364,7 @@ async function verifyNavigation(page, width, fixtures) {
   }
   for (const path of ['/experiments?experiment=nonexistent-id', '/handoffs?attempt=nonexistent-id']) {
     await page.goto(base + path)
+    await page.getByText('This item was resolved', { exact: true }).waitFor()
     assert.equal(await page.locator('.back-button:visible').count(), 0, `Unknown selection back button at ${path}, ${width}px`)
     assert.equal(await page.locator('nav[aria-label="Breadcrumb"]:visible').count(), 0, `Unknown selection breadcrumb at ${path}, ${width}px`)
   }
@@ -318,6 +397,95 @@ async function verifyNavigation(page, width, fixtures) {
       await links.first().click()
       await page.waitForURL(base + detail.parent)
     }
+  }
+}
+
+async function verifyDrillIns(page, fixtures) {
+  const links = [
+    { path: '/articles', heading: 'Article Radar', href: `/articles/${fixtures.article.id}` },
+    { path: '/results', heading: 'Results', href: `/experiments?experiment=${fixtures.experiment.id}` },
+    { path: '/opportunities', heading: 'Opportunities', href: `/handoffs?attempt=${fixtures.handoff.id}` },
+  ]
+  for (const { path, heading, href } of links) {
+    await visit(page, path, heading)
+    const link = page.locator(`main a[href="${href}"]`).first()
+    await link.waitFor()
+    await link.scrollIntoViewIfNeeded()
+    const previousY = await link.evaluate(element => {
+      const mast = document.querySelector('.mast').getBoundingClientRect()
+      if (!window.scrollY) window.scrollTo(0, Math.min(160, element.getBoundingClientRect().top - mast.bottom - 12))
+      return window.scrollY
+    })
+    assert.ok(previousY > 0, `The parent of ${href} must scroll for the Back test`)
+    await link.click()
+    await page.waitForURL(base + href)
+    const target = page.locator('.drill-target[data-drill-highlight]')
+    await target.waitFor()
+    const bounds = await target.evaluate(element => ({
+      top: element.getBoundingClientRect().top,
+      mastBottom: document.querySelector('.mast').getBoundingClientRect().bottom,
+      bottomLimit: document.querySelector('.mobile-nav').getBoundingClientRect().top || innerHeight,
+    }))
+    assert.ok(bounds.top >= bounds.mastBottom && bounds.top < bounds.bottomLimit, `${href}: ${JSON.stringify(bounds)}`)
+    await target.waitFor({ state: 'detached' })
+    assert.equal(await page.locator('.drill-target:visible').count(), 1)
+    await page.goBack()
+    await page.waitForURL(base + path)
+    await page.waitForFunction(y => Math.abs(window.scrollY - y) <= 2, previousY)
+  }
+}
+
+async function verifySelectionAndFocus(browser, fixtures) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  page.setDefaultTimeout(12_000)
+  try {
+    const tab = name => page.locator('.mobile-nav').getByRole('link', { name, exact: true })
+    for (const { path, heading, fold, tabName, selection, conflict, storage } of [
+      { path: '/', heading: 'Publishing queue', fold: '.list-heading .mobile-filter-fold', tabName: 'Queue',
+        selection: 'Blocked', conflict: 'Verify Live', storage: 'kirzner-queue-filter' },
+      { path: '/articles', heading: 'Article Radar', fold: '.page-heading-row .mobile-filter-fold', tabName: 'Radar',
+        selection: 'Needs you', conflict: 'Published', storage: 'kirzner-articles-filter' },
+    ]) {
+      await visit(page, path, heading)
+      const filter = page.locator(fold)
+      const expectSelection = () => filter.locator('summary').filter({ hasText: `Filter · ${selection}` }).waitFor()
+      await selectMobileFoldOption(filter, 'button', selection)
+      await expectSelection()
+      assert.equal(new URL(page.url()).searchParams.get('filter'), selection)
+      const selectedUrl = page.url()
+      assert.equal(await page.evaluate(key => localStorage.getItem(key), storage), selection)
+      await page.reload()
+      await expectSelection()
+      await tab('Campaigns').tap()
+      await page.waitForURL(base + '/campaigns')
+      await page.evaluate(({ storage, conflict }) => localStorage.setItem(storage, conflict), { storage, conflict })
+      await page.goBack()
+      await page.waitForURL(selectedUrl)
+      await expectSelection()
+      await tab('Campaigns').tap()
+      await page.waitForURL(base + '/campaigns')
+      await tab(tabName).tap()
+      await page.waitForURL(selectedUrl)
+      await expectSelection()
+      await selectMobileFoldOption(filter, 'button', 'Reset')
+      await page.waitForURL(base + path)
+      await filter.locator('summary').filter({ hasText: /^Filter$/ }).waitFor()
+      assert.equal(await page.evaluate(key => localStorage.getItem(key), storage), null)
+    }
+
+    await visit(page, '/campaigns', 'Campaigns')
+    const campaigns = tab('Campaigns')
+    for (let i = 0; i < 12 && !await campaigns.evaluate(link => document.activeElement === link); i++) {
+      await page.keyboard.press('Tab')
+    }
+    assert.equal(await campaigns.evaluate(link => document.activeElement === link && link.matches(':focus-visible') &&
+      getComputedStyle(link).outlineStyle === 'solid' && getComputedStyle(link).outlineWidth === '2px'), true)
+    await campaigns.tap()
+    assert.equal(await campaigns.evaluate(link => document.activeElement !== link || getComputedStyle(link).outlineStyle === 'none'), true)
+
+    await verifyDrillIns(page, fixtures)
+  } finally {
+    await page.close()
   }
 }
 
@@ -725,7 +893,79 @@ async function selectCampaignCopyView(review, width, view) {
   }
 }
 
-async function verifyCampaignJourney(browser) {
+async function verifyCampaignSelection(browser, origin, defaultId) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  page.setDefaultTimeout(12_000)
+  const key = 'kirzner-campaigns-selection'
+  try {
+    await visit(page, '/campaigns', 'Campaigns', origin)
+    const fold = page.locator('.page-heading-row .mobile-filter-fold')
+    await fold.locator('summary').tap()
+    await fold.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption('synthetic-secondary')
+    const secondary = page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true })
+    await secondary.waitFor()
+    await selectCampaignPost(page, 390, 'post-2')
+    const x = await selectCampaignChannel(page, 390, 'x', 'X')
+    await selectCampaignCopyView(x, 390, 'Diff vs saved')
+    const expected = { campaign: 'synthetic-secondary', post: 'synthetic-post-id-2', channel: 'x', view: 'diff' }
+    await page.waitForURL(url => Object.entries(expected).every(([key, value]) => url.searchParams.get(key) === value))
+    const selectedUrl = page.url()
+    assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key), expected)
+    const expectSelection = async () => {
+      await secondary.waitFor()
+      await page.getByRole('heading', { name: 'SYNTHETIC · Campaign post 2', exact: true }).waitFor()
+      await x.getByText('No changes since the saved copy.', { exact: true }).waitFor()
+    }
+    await page.reload()
+    await expectSelection()
+    const tab = name => page.locator('.mobile-nav').getByRole('link', { name, exact: true })
+    await tab('Queue').tap()
+    await page.waitForURL(origin + '/')
+    await page.evaluate(({ key, defaultId }) => localStorage.setItem(key, JSON.stringify({ campaign: defaultId, view: 'copy' })), { key, defaultId })
+    await page.goBack()
+    await page.waitForURL(selectedUrl)
+    await expectSelection()
+    await tab('Queue').tap()
+    await page.waitForURL(origin + '/')
+    await tab('Campaigns').tap()
+    await page.waitForURL(selectedUrl)
+    await expectSelection()
+    await fold.locator('summary').tap()
+    await fold.getByRole('button', { name: 'Reset', exact: true }).tap()
+    await page.waitForURL(origin + '/campaigns')
+    await page.getByRole('region', { name: 'SYNTHETIC · Warm-up', exact: true }).waitFor()
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), key), null)
+
+    await visit(page, '/campaigns?campaign=missing&post=missing&channel=missing', 'Campaigns', origin)
+    await page.getByRole('region', { name: 'SYNTHETIC · Warm-up', exact: true }).waitFor()
+    await page.getByRole('heading', { name: 'SYNTHETIC · Campaign post 1', exact: true }).waitFor()
+    await page.getByRole('region', { name: 'Bluesky review', exact: true }).waitFor()
+  } finally {
+    await page.close()
+  }
+}
+
+async function switchCampaignAndCheckLayout(page, control, origin) {
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  await page.route(`${origin}/api/campaigns/synthetic-secondary`, async route => {
+    await delayed
+    await route.continue()
+  }, { times: 1 })
+  await page.evaluate(() => { window.syntheticLayoutShifts.length = 0 })
+  try {
+    await control.selectOption('synthetic-secondary')
+    const previous = page.locator('.campaign-details[inert] #campaign-title')
+    await previous.waitFor()
+    assert.equal(await previous.textContent(), 'SYNTHETIC · Warm-up')
+  } finally {
+    release()
+  }
+  await page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true }).waitFor()
+  await assertStableLayout(page, 'Campaign selection')
+}
+
+async function verifyCampaignJourney(browser, safari) {
   await withOwnerFixture(async ({ origin, seedCampaign }) => {
     const id = 'synthetic-campaign-id'
     const slug = 'synthetic-warmup'
@@ -761,12 +1001,15 @@ async function verifyCampaignJourney(browser) {
     await seedCampaign({
       ...manifest, id: 'synthetic-secondary', slug: 'synthetic-secondary', title: 'SYNTHETIC · Secondary',
     })
+    await verifyCampaignSelection(browser, origin, id)
+    await verifyCampaignSelection(safari, origin, id)
     const detail = () => api(`/api/campaigns/${id}`, undefined, 200, origin)
     const context = await browser.newContext({ hasTouch: true, permissions: ['clipboard-read', 'clipboard-write'] })
     try {
       const page = await context.newPage()
       page.setDefaultTimeout(12_000)
       page.on('pageerror', error => browserErrors.push(error.message))
+      await page.addInitScript(observeLayoutShift)
       await page.emulateMedia({ colorScheme: 'light' })
       const overview = page.getByRole('region', { name: 'SYNTHETIC · Warm-up', exact: true })
       const post = page.locator('.campaign-post')
@@ -784,6 +1027,8 @@ async function verifyCampaignJourney(browser) {
           })
         }
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+        // Each viewport starts from the default campaign after the persistence journey above.
+        if (width === 390) await page.evaluate(() => localStorage.removeItem('kirzner-campaigns-selection'))
         await visit(page, '/campaigns', 'Campaigns', origin)
         await overview.getByText('Published / Tracked', { exact: true }).waitFor()
         if (width === 390) {
@@ -796,8 +1041,7 @@ async function verifyCampaignJourney(browser) {
           assert.ok(headingBox && foldBox && Math.abs((headingBox.y + headingBox.height / 2) - (foldBox.y + foldBox.height / 2)) < 16)
           await page.screenshot({ path: `${artifacts}/after-campaigns-390.png`, fullPage: true })
           await campaignFold.locator('.mobile-fold-trigger').click()
-          await campaignFold.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption('synthetic-secondary')
-          await page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true }).waitFor()
+          await switchCampaignAndCheckLayout(page, campaignFold.getByRole('combobox', { name: 'Campaign', exact: true }), origin)
           assert.equal(await campaignFold.evaluate(element => element.open), false)
           await campaignFold.locator('.mobile-fold-trigger').click()
           await campaignFold.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption(id)
@@ -818,8 +1062,7 @@ async function verifyCampaignJourney(browser) {
         }
         if (width === 1280) {
           const selector = page.getByRole('combobox', { name: 'Campaign', exact: true })
-          await selector.selectOption('synthetic-secondary')
-          await page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true }).waitFor()
+          await switchCampaignAndCheckLayout(page, selector, origin)
           await selector.selectOption(id)
           await overview.waitFor()
         }
@@ -1784,8 +2027,19 @@ try {
     assert.equal(await main.getByRole('region', { name: 'Exceptions', exact: true }).count(), 0)
     await page.unroute(pattern)
   }
-  await verifyOwnerJourney(browser)
-  await verifyCampaignJourney(browser)
+  const fixtures = { article: publishing.article, experiment: business.result, handoff: business.handoff }
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await verifyDrillIns(page, fixtures)
+  await verifySelectionAndFocus(browser, fixtures)
+  const safari = await webkit.launch()
+  try {
+    await verifySelectionAndFocus(safari, fixtures)
+    await verifyLoadingShell(browser)
+    await verifyOwnerJourney(browser)
+    await verifyCampaignJourney(browser, safari)
+  } finally {
+    await safari.close()
+  }
   await verifyCampaignPrefillMode(browser)
   assert.deepEqual(browserErrors, [])
   assert.equal(screenshots.length, 30)

@@ -74,7 +74,7 @@ jobs:
           name: kirzner-staged-bundle-attempt-${{ github.run_attempt }}
       - run: printf '%s  kirzner-release.tar.gz\n' "$(cut -d' ' -f1 kirzner-release.tar.gz.sha256)" | sha256sum --check
       - run: tar -xzf kirzner-release.tar.gz
-      - run: npm --prefix frontend ci && frontend/node_modules/.bin/playwright-core install --with-deps chromium
+      - run: npm --prefix frontend ci && frontend/node_modules/.bin/playwright-core install --with-deps chromium webkit
       - name: Run browser journey against staged release
         env:
           KIRZNER_TEST_URL: http://127.0.0.1:4317
