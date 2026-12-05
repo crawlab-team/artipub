@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, Outlet, useLocation } from '@tanstack/react-router'
+import { Link, Outlet, useChildMatches, useLocation } from '@tanstack/react-router'
 import { WorkspaceProvider } from '../store'
 import { BrandSetupNotice, QueueHeading, QueueLoading, QueueSummary } from '../pages/exception-queue'
 import { useOwnerAuth } from '../lib/owner-auth'
@@ -76,6 +76,9 @@ function ThemeToggle() {
 export function Shell() {
   const { session, lock } = useOwnerAuth()
   const pathname = useLocation({ select: location => location.pathname })
+  // The URL can change before Outlet switches to the next route.
+  const childRouteId = useChildMatches({ select: matches => matches[0]?.routeId })
+  const isQueue = childRouteId === '/'
 
   function links(items: typeof publishing | typeof businessLoop, mobile = false) {
     return items.map(item => {
@@ -104,10 +107,10 @@ export function Shell() {
     </header>
     <nav aria-label="Publishing" className="primary-nav mobile-nav">{links(publishing, true)}</nav>
     <main className="wrap page">
-      {pathname === '/' && <QueueHeading/>}
-      {pathname === '/campaigns' ? <Outlet/> :
-        <WorkspaceProvider pending={pathname === '/' ? <><QueueSummary/><BrandSetupNotice/><QueueLoading workspace/></> : undefined}
-          unavailable={pathname === '/' ? <QueueSummary/> : undefined}><Outlet/></WorkspaceProvider>}
+      {isQueue && <QueueHeading/>}
+      {childRouteId === '/campaigns' ? <Outlet/> :
+        <WorkspaceProvider pending={isQueue ? <><QueueSummary/><BrandSetupNotice/><QueueLoading workspace/></> : undefined}
+          unavailable={isQueue ? <QueueSummary/> : undefined}><Outlet/></WorkspaceProvider>}
     </main>
     <footer className="wrap workspace-links">
       <details><summary>Workspace tools</summary>
