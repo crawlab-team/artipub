@@ -107,7 +107,7 @@ kbd { border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
 pre { max-height: 26rem; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; padding: 12px; border-radius: var(--radius-control); background: var(--soft); }
 details { min-width: 0; }
 summary { color: var(--link); font-weight: 500; min-width: var(--control-h-touch); min-height: var(--control-h-touch); padding-block: 11px; }
-details[open] > summary { margin-bottom: 6px; }
+details[open]:not(.mobile-fold) > summary { margin-bottom: 6px; }
 
 .wrap { width: min(100%, 1360px); padding-inline: clamp(14px, 3vw, 42px); margin-inline: auto; }
 .mast {
@@ -226,7 +226,7 @@ details[open] > summary { margin-bottom: 6px; }
 .campaign-metrics strong { margin-inline-start: 4px; }
 .campaign-details { display: grid; gap: var(--onsager-space-6); min-width: 0; }
 .campaign-details .badge:not([data-tone]) { background: transparent; border: 1px solid var(--border); }
-.campaign-selector { flex-wrap: nowrap; justify-content: flex-end; }
+.campaign-selector { flex-wrap: nowrap; justify-content: flex-end; margin-inline-start: auto; }
 .campaign-post > h2 { margin-block-end: 0; }
 .campaign-readiness { border-top: 1px solid var(--line); }
 .campaign-readiness dl { display: grid; gap: 6px; }
@@ -290,7 +290,7 @@ form.campaign-review-panel { display: grid; justify-items: start; gap: 8px; }
 .field textarea { min-height: var(--control-h-touch); width: min(100%, 32rem); min-width: var(--control-h-touch); padding: 8px 16px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--card); color: var(--foreground); font: inherit; font-weight: 400; resize: vertical; }
 .field input[aria-invalid="true"] { border-color: var(--error); }
 .field select { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }
-.campaign-select { width: min(20rem, 40vw); }
+.campaign-select { width: min(20rem, 40vw); box-sizing: border-box; font-size: var(--onsager-font-size-control); line-height: 1.25; }
 .credential-form { display: grid; justify-items: start; gap: 8px; }
 .credential-form .field { width: 100%; }
 .credential-section-heading { margin-bottom: 10px; }

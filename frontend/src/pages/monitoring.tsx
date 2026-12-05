@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { ActivityChart, seriesKeys } from '../components/activity-chart'
+import { activityRanges, ActivityChart, seriesKeys, type ActivityRange } from '../components/activity-chart'
 import { PageHeading, Status } from '../components/forms'
 import { KpiStrip, showNumber } from '../components/kpis'
 import { MonitoringLink, MonitoringNote, useMonitoring, type Attention, type PublicationEvent } from '../components/monitoring'
@@ -21,20 +21,27 @@ const panels = { paths: 'Top Blog Paths', replies: 'Attention & Replies' } as co
 const panelKeys = ['paths', 'replies'] as const
 const panelKey = 'kirzner-monitoring-panel'
 const seriesKey = 'kirzner-monitoring-series'
+const rangeKey = 'kirzner-monitoring-range'
 const dayMs = 24 * 60 * 60 * 1000
 type Panel = typeof panelKeys[number]
-type MonitoringSearch = { panel?: Panel; series?: string }
+type MonitoringSearch = { panel?: Panel; series?: string; range?: ActivityRange }
 
 export function validateMonitoringSearch(search: Record<string, unknown>): MonitoringSearch {
   return {
     panel: parseFilter(panelKeys, search.panel),
     series: parseSelectionList(seriesKeys, search.series),
+    range: parseFilter(activityRanges, search.range),
   }
 }
 
-function storeMonitoringSelection(panel?: Panel, series?: string) {
-  storeSelection(panelKey, panel === 'replies' ? panel : null)
+function storeMonitoringSelection({ panel, series, range }: MonitoringSearch) {
+  storeSelection(panelKey, panel ?? null)
   storeSelection(seriesKey, series ?? null)
+  storeSelection(rangeKey, range ?? null)
+}
+
+function customMonitoringSearch({ panel, series, range }: MonitoringSearch): MonitoringSearch {
+  return { panel: panel === 'replies' ? panel : undefined, series, range: range === '7d' ? range : undefined }
 }
 
 function MonitoringPanelFold({ panel, setPanel, reset }: { panel: Panel; setPanel: (panel: Panel) => void; reset?: () => void }) {
@@ -85,23 +92,25 @@ function MonitoringDashboard() {
   const { data, state } = useMonitoring()
   const requested = useSearch({ from: '/monitoring' })
   const navigate = useNavigate({ from: '/monitoring' })
-  const fromUrl = requested.panel !== undefined || requested.series !== undefined
-  const { panel = 'paths', series } = fromUrl ? requested : validateMonitoringSearch({
-    panel: readSelection(panelKey), series: readSelection(seriesKey),
+  const fromUrl = requested.panel !== undefined || requested.series !== undefined || requested.range !== undefined
+  const { panel = 'paths', series, range = '14d' } = fromUrl ? requested : validateMonitoringSearch({
+    panel: readSelection(panelKey), series: readSelection(seriesKey), range: readSelection(rangeKey),
   })
   useEffect(() => {
-    if (fromUrl) storeMonitoringSelection(panel, series)
-    else if (panel !== 'paths' || series) {
-      void navigate({ search: { panel: panel === 'paths' ? undefined : panel, series }, replace: true, resetScroll: false })
+    const search = customMonitoringSearch({ panel, series, range })
+    if (fromUrl) storeMonitoringSelection(search)
+    else if (search.panel || search.series || search.range) {
+      void navigate({ search, replace: true, resetScroll: false })
     }
-  }, [fromUrl, panel, series, navigate])
+  }, [fromUrl, panel, series, range, navigate])
 
-  function select(panel: Panel, series?: string) {
-    storeMonitoringSelection(panel, series)
-    void navigate({ search: { panel: panel === 'paths' ? undefined : panel, series }, replace: true, resetScroll: false })
+  function select(next: MonitoringSearch) {
+    const search = customMonitoringSearch(next)
+    storeMonitoringSelection(search)
+    void navigate({ search, replace: true, resetScroll: false })
   }
-  const setPanel = (next: Panel) => select(next, series)
-  const reset = panel !== 'paths' || series ? () => select('paths') : undefined
+  const setPanel = (next: Panel) => select({ panel: next, series, range })
+  const reset = panel !== 'paths' || series || range !== '14d' ? () => select({}) : undefined
   if (!data) return <MonitoringNote state={state}/>
 
   const collected = data.collected_at
@@ -130,8 +139,9 @@ function MonitoringDashboard() {
       { label: 'Tracked Posts', value: data.collected_at ? data.posts.length : null },
       { label: 'Attention Items', value: data.collected_at || data.attention.length ? data.attention.length : null },
     ]}/>
-    <ActivityChart history={history} hiddenSeries={series?.split(',') ?? []}
-      setHiddenSeries={keys => select(panel, keys.join(',') || undefined)} reset={reset}/>
+    <ActivityChart history={history} range={range} setRange={next => select({ panel, series, range: next })}
+      hiddenSeries={series?.split(',') ?? []} setHiddenSeries={keys => select({ panel, series: keys.join(',') || undefined, range })}
+      reset={reset}/>
     <div className="card-grid monitoring-panels" data-panel={panel}>
       <section className="card" aria-labelledby="paths-title" data-monitoring-pane="paths">
         <div className="row"><h2 id="paths-title">{panels.paths}</h2><MonitoringPanelFold panel={panel} setPanel={setPanel} reset={reset}/>{top.length > 0 && <span className="muted">7d views</span>}</div>

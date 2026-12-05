@@ -217,6 +217,7 @@ async function assertTouchTargets(page) {
 
 function observeLayoutShift() {
   window.syntheticLayoutShifts = []
+  if (!PerformanceObserver.supportedEntryTypes.includes('layout-shift')) return
   new PerformanceObserver(list => {
     for (const entry of list.getEntries()) {
       window.syntheticLayoutShifts.push({
@@ -228,12 +229,17 @@ function observeLayoutShift() {
   }).observe({ type: 'layout-shift', buffered: true })
 }
 
-async function assertStableLayout(page, phase) {
+async function assertStableLayout(page, phase, { expectZero = false } = {}) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  const shifts = await page.evaluate(() => window.syntheticLayoutShifts)
+  const { shifts, supportsLayoutShift } = await page.evaluate(() => ({
+    shifts: window.syntheticLayoutShifts,
+    supportsLayoutShift: PerformanceObserver.supportedEntryTypes.includes('layout-shift'),
+  }))
   const unexpected = shifts.filter(shift => !shift.recentInput)
-  assert.ok(unexpected.reduce((sum, shift) => sum + shift.value, 0) < 0.01,
+  const cls = unexpected.reduce((sum, shift) => sum + shift.value, 0)
+  assert.ok(cls < 0.01,
     `${phase} moved at ${page.viewportSize().width}px: ${JSON.stringify(unexpected)}`)
+  if (expectZero && supportsLayoutShift) assert.equal(cls, 0, `${phase}: ${JSON.stringify(unexpected)}`)
   assert.ok(shifts.every(shift => shift.sources.every(source => !String(source).includes('workspace-links'))),
     `${phase} shifted the footer: ${JSON.stringify(shifts)}`)
 }
@@ -1001,6 +1007,16 @@ async function verifyCampaignSelection(browser, origin, defaultId) {
     const readyTrigger = await fold.locator('summary').boundingBox()
     assert.ok(Math.abs(readyTrigger.y - pendingTrigger.y) <= 1)
     assert.ok(Math.abs(readyTrigger.x - pendingTrigger.x) <= 1)
+    const anchorTops = () => page.locator('.page-heading-row h1, .campaign-details .campaign-overview')
+      .evaluateAll(elements => elements.map(element => element.getBoundingClientRect().top))
+    const closedTops = await anchorTops()
+    assert.equal(closedTops.length, 2)
+    await fold.locator('summary').tap()
+    await fold.getByRole('combobox', { name: 'Campaign', exact: true }).waitFor()
+    assert.deepEqual(await anchorTops(), closedTops, 'Opening the mobile campaign picker moved the heading or overview')
+    await fold.locator('summary').tap()
+    assert.equal(await fold.evaluate(element => element.open), false)
+    assert.deepEqual(await anchorTops(), closedTops, 'Closing the mobile campaign picker moved the heading or overview')
     await fold.locator('summary').tap()
     await fold.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption('synthetic-secondary')
     const secondary = page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true })
@@ -1046,7 +1062,27 @@ async function verifyCampaignSelection(browser, origin, defaultId) {
   }
 }
 
+async function campaignHeaderBoxes(page) {
+  const [heading, picker] = await Promise.all([
+    page.getByRole('heading', { level: 1, name: 'Campaigns', exact: true }).boundingBox(),
+    page.locator('#campaign-selector').boundingBox(),
+  ])
+  assert.ok(heading && picker)
+  return { heading, picker }
+}
+
+function assertCampaignHeaderPosition(expected, actual, phase) {
+  for (const anchor of ['heading', 'picker']) {
+    for (const axis of ['x', 'y']) {
+      assert.ok(Math.abs(actual[anchor][axis] - expected[anchor][axis]) <= 1,
+        `${phase}: campaign ${anchor} ${axis} moved from ${expected[anchor][axis]} to ${actual[anchor][axis]}`)
+    }
+  }
+}
+
 async function switchCampaignAndCheckLayout(page, control, origin) {
+  const desktop = page.viewportSize().width > 720
+  const initial = desktop && await campaignHeaderBoxes(page)
   let release
   const delayed = new Promise(resolve => { release = resolve })
   await page.route(`${origin}/api/campaigns/synthetic-secondary`, async route => {
@@ -1054,16 +1090,80 @@ async function switchCampaignAndCheckLayout(page, control, origin) {
     await route.continue()
   }, { times: 1 })
   await page.evaluate(() => { window.syntheticLayoutShifts.length = 0 })
+  let pending
   try {
     await control.selectOption('synthetic-secondary')
     const previous = page.locator('.campaign-details[inert] #campaign-title')
     await previous.waitFor()
     assert.equal(await previous.textContent(), 'SYNTHETIC · Warm-up')
+    if (desktop) {
+      pending = await campaignHeaderBoxes(page)
+      assertCampaignHeaderPosition(initial, pending, 'Pending campaign switch')
+      // Paint the new campaign after the layout shift API's recent-input window.
+      await new Promise(resolve => setTimeout(resolve, 600))
+    }
   } finally {
     release()
   }
   await page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true }).waitFor()
-  await assertStableLayout(page, 'Campaign selection')
+  if (desktop) assertCampaignHeaderPosition(pending, await campaignHeaderBoxes(page), 'Settled campaign switch')
+  await assertStableLayout(page, 'Campaign selection', { expectZero: desktop })
+}
+
+async function verifyDesktopCampaignLayout(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  try {
+    await page.addInitScript(observeLayoutShift)
+    const picker = page.getByRole('combobox', { name: 'Campaign', exact: true })
+    const reset = page.locator('.campaign-selector').getByRole('button', { name: 'Reset', exact: true })
+    const primary = page.getByRole('region', { name: 'SYNTHETIC · Warm-up', exact: true })
+    const secondary = page.getByRole('region', { name: 'SYNTHETIC · Secondary', exact: true })
+    await visit(page, '/campaigns', 'Campaigns', origin)
+    await primary.waitFor()
+    await switchCampaignAndCheckLayout(page, picker, origin)
+
+    let releaseList
+    const delayedList = new Promise(resolve => { releaseList = resolve })
+    await page.route(`${origin}/api/campaigns`, async route => {
+      await delayedList
+      await route.continue()
+    }, { times: 1 })
+    let release
+    const delayed = new Promise(resolve => { release = resolve })
+    await page.route(`${origin}/api/campaigns/synthetic-secondary`, async route => {
+      await delayed
+      await route.continue()
+    }, { times: 1 })
+    let pending
+    try {
+      // Open the bare URL in the same context so selection comes from storage.
+      await visit(page, '/campaigns', 'Campaigns', origin)
+      await page.getByText('Loading campaigns…', { exact: true }).waitFor()
+      const loadingList = await campaignHeaderBoxes(page)
+      releaseList()
+      await page.locator('.loading-placeholder').getByText('Loading campaign…', { exact: true }).waitFor()
+      assert.equal(await picker.inputValue(), 'synthetic-secondary')
+      pending = await campaignHeaderBoxes(page)
+      assertCampaignHeaderPosition(loadingList, pending, 'Loaded campaign list')
+    } finally {
+      releaseList()
+      release()
+    }
+    await secondary.waitFor()
+    await reset.waitFor()
+    const settled = await campaignHeaderBoxes(page)
+    assertCampaignHeaderPosition(pending, settled, 'Loaded saved campaign')
+    assert.equal((await reset.boundingBox()).height, settled.picker.height)
+    assert.ok(settled.picker.height >= 44)
+    await assertStableLayout(page, 'Saved campaign load', { expectZero: true })
+
+    await reset.click()
+    await primary.waitFor()
+    await reset.waitFor({ state: 'hidden' })
+    assertCampaignHeaderPosition(settled, await campaignHeaderBoxes(page), 'Reset campaign')
+  } finally {
+    await page.close()
+  }
 }
 
 async function verifyCampaignJourney(browser, safari) {
@@ -1104,6 +1204,8 @@ async function verifyCampaignJourney(browser, safari) {
     })
     await verifyCampaignSelection(browser, origin, id)
     await verifyCampaignSelection(safari, origin, id)
+    await verifyDesktopCampaignLayout(browser, origin)
+    await verifyDesktopCampaignLayout(safari, origin)
     const detail = () => api(`/api/campaigns/${id}`, undefined, 200, origin)
     const context = await browser.newContext({ hasTouch: true, permissions: ['clipboard-read', 'clipboard-write'] })
     try {
@@ -1887,10 +1989,12 @@ async function verifyOwnerJourney(browser) {
       assert.equal(await fourteen.getAttribute('aria-pressed'), 'true')
       assert.equal(await chart.locator('rect.chart-bar').count(), 2)
       await seven.click()
+      await seven.and(range.getByRole('button', { pressed: true })).waitFor()
       assert.equal(await seven.getAttribute('aria-pressed'), 'true')
       await chart.waitFor()
       assert.equal(await chart.locator('rect.chart-bar').count(), 1)
       await fourteen.click()
+      await fourteen.and(range.getByRole('button', { pressed: true })).waitFor()
       await chart.waitFor()
       assert.equal(await chart.locator('rect.chart-bar').count(), 2)
       const legend = main.getByRole('group', { name: 'Chart series', exact: true })
@@ -2051,7 +2155,7 @@ async function verifyMonitoringSelection(browsers) {
     seedMonitoring()
     for (const browser of browsers) {
       const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
-      const keys = ['kirzner-monitoring-panel', 'kirzner-monitoring-series']
+      const keys = ['kirzner-monitoring-panel', 'kirzner-monitoring-series', 'kirzner-monitoring-range']
       try {
         let age = 0
         await page.route('**/api/monitoring/summary', async route => {
@@ -2066,16 +2170,35 @@ async function verifyMonitoringSelection(browsers) {
         }
         const series = page.locator('.mobile-series-fold')
         const panel = name => page.locator(`[data-monitoring-pane="${name}"] .mobile-monitoring-fold`)
+        const range = page.getByRole('group', { name: 'Chart date range', exact: true })
+        const rangeButton = (name, pressed) => range.getByRole('button', { name, exact: true, pressed })
+        const storedSelection = () => page.evaluate(keys => keys.map(key => localStorage.getItem(key)), keys)
         await visit(page, '/monitoring', 'Monitoring', origin)
         await unlock()
         assert.equal(await page.getByText('Stale', { exact: true }).count(), 0)
+        await rangeButton('7d').tap()
+        await page.waitForURL(origin + '/monitoring?range=7d')
+        assert.deepEqual(await storedSelection(), [null, null, '7d'])
+        await series.locator('summary').tap()
+        await series.getByRole('button', { name: 'Reset', exact: true }).waitFor()
+        await series.locator('summary').tap()
+        await rangeButton('14d').tap()
+        await page.waitForURL(origin + '/monitoring')
+        await rangeButton('14d', true).waitFor()
+        assert.deepEqual(await storedSelection(), [null, null, null])
+
+        await rangeButton('7d').tap()
+        await rangeButton('7d', true).waitFor()
         await selectMobileFoldOption(panel('paths'), 'button', 'Attention & Replies')
         await panel('replies').waitFor()
         await selectMobileFoldOption(series, 'button', 'Tracked Posts')
-        await page.waitForURL(url => url.searchParams.get('panel') === 'replies' && url.searchParams.get('series') === 'tracked_posts')
-        await page.evaluate(([panelKey, seriesKey]) => {
+        await page.waitForURL(url => url.searchParams.get('panel') === 'replies' &&
+          url.searchParams.get('series') === 'tracked_posts' && url.searchParams.get('range') === '7d')
+        const selectedUrl = page.url()
+        await page.evaluate(([panelKey, seriesKey, rangeKey]) => {
           localStorage.setItem(panelKey, 'paths')
           localStorage.setItem(seriesKey, 'blog_views')
+          localStorage.setItem(rangeKey, '14d')
         }, keys)
 
         age = 25 * 60 * 60 * 1000
@@ -2084,15 +2207,32 @@ async function verifyMonitoringSelection(browsers) {
         await page.getByText('Stale', { exact: true }).waitFor()
         await page.getByText('kirzner monitoring collect', { exact: true }).waitFor()
         await panel('replies').waitFor()
+        await rangeButton('7d', true).waitFor()
         await series.locator('summary').tap()
         assert.equal(await series.getByRole('button', { name: 'Tracked Posts', exact: true }).getAttribute('aria-pressed'), 'false')
-        assert.deepEqual(await page.evaluate(keys => keys.map(key => localStorage.getItem(key)), keys), ['replies', 'tracked_posts'])
+        assert.deepEqual(await storedSelection(), ['replies', 'tracked_posts', '7d'])
+
+        const tab = name => page.locator('.mobile-nav').getByRole('link', { name, exact: true })
+        await series.locator('summary').tap()
+        await tab('Queue').tap()
+        await page.waitForURL(origin + '/')
+        await tab('Monitoring').tap()
+        await page.waitForURL(selectedUrl)
+        await rangeButton('7d', true).waitFor()
+        await series.locator('summary').tap()
         await series.getByRole('button', { name: 'Reset', exact: true }).tap()
         await page.waitForURL(origin + '/monitoring')
         await panel('paths').waitFor()
-        assert.deepEqual(await page.evaluate(keys => keys.map(key => localStorage.getItem(key)), keys), [null, null])
+        await rangeButton('14d', true).waitFor()
+        assert.deepEqual(await storedSelection(), [null, null, null])
         await series.locator('summary').tap()
         assert.equal(await series.getByRole('button', { name: 'Tracked Posts', exact: true }).getAttribute('aria-pressed'), 'true')
+
+        await page.evaluate(key => localStorage.setItem(key, '7d'), keys[2])
+        await visit(page, '/monitoring?range=14d', 'Monitoring', origin)
+        await unlock()
+        await rangeButton('14d', true).waitFor()
+        assert.deepEqual(await storedSelection(), [null, null, null])
       } finally {
         await page.close()
       }

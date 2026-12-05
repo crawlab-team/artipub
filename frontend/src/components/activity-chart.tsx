@@ -10,6 +10,8 @@ const series = [
   { key: 'tracked_posts', label: 'Tracked Posts', mark: 'dot' },
 ] as const
 export const seriesKeys = series.map(item => item.key)
+export const activityRanges = ['7d', '14d'] as const
+export type ActivityRange = typeof activityRanges[number]
 
 const dateLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const dayLabel = new Intl.DateTimeFormat('en', { day: 'numeric', timeZone: 'UTC' })
@@ -113,12 +115,12 @@ function ActivityPlot({ days, enabled }: { days: DailyActivity[]; enabled: boole
   </div>
 }
 
-export function ActivityChart({ history, hiddenSeries, setHiddenSeries, reset }: {
-  history: DailyActivity[]; hiddenSeries: string[]; setHiddenSeries: (keys: string[]) => void; reset?: () => void
+export function ActivityChart({ history, range, setRange, hiddenSeries, setHiddenSeries, reset }: {
+  history: DailyActivity[]; range: ActivityRange; setRange: (range: ActivityRange) => void
+  hiddenSeries: string[]; setHiddenSeries: (keys: string[]) => void; reset?: () => void
 }) {
-  const [range, setRange] = useState<7 | 14>(14)
   const enabled = seriesKeys.map(key => !hiddenSeries.includes(key))
-  const days = calendarDays(history, range)
+  const days = calendarDays(history, range === '7d' ? 7 : 14)
   const observed = days.filter(row => series.some(item => row[item.key] !== null))
   const toggles = series.map(({ key, label, mark }, i) =>
     <Button key={key} type="button" variant="outline" aria-pressed={enabled[i]}
@@ -131,8 +133,8 @@ export function ActivityChart({ history, hiddenSeries, setHiddenSeries, reset }:
     <div className="row">
       <h2>Activity</h2>
       <div className="inline" role="group" aria-label="Chart date range">
-        {([7, 14] as const).map(days => <Button key={days} type="button" variant="outline"
-          aria-pressed={range === days} onClick={() => setRange(days)}>{days}d</Button>)}
+        {activityRanges.map(value => <Button key={value} type="button" variant="outline"
+          aria-pressed={range === value} onClick={() => setRange(value)}>{value}</Button>)}
       </div>
       <MobileFold className="mobile-series-fold" label="Series">
         <div className="mobile-fold-options" role="group" aria-label="Chart series">

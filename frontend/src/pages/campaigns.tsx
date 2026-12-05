@@ -144,11 +144,11 @@ export function CampaignsPage() {
         {reset}
       </MobileFold>}
       {(list.isPending || campaigns.length > 1 || nonDefault) && <div className="inline campaign-selector">
+        {reset}
         {(list.isPending || campaigns.length > 1) && <select id="campaign-selector" className="campaign-select" aria-label="Campaign"
           disabled={list.isPending} value={id ?? ''} onChange={event => changeCampaign(event.target.value)}>
           {list.isPending ? <option value="">Campaign</option> : options}
         </select>}
-        {reset}
       </div>}
     </>}/>
     {(list.isPending || (id && detail.isPending)) && <section className="card campaign-overview loading-placeholder">
