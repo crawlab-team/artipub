@@ -326,12 +326,10 @@ async function visit(page, path, heading, origin = base) {
 }
 
 async function selectMobileFoldOption(fold, role, name) {
-  const options = fold.locator('.mobile-fold-options button')
-  const index = (await options.allTextContents()).indexOf(name)
-  assert.notEqual(index, -1, `Mobile fold has an option named ${name}`)
-  const option = options.nth(index)
   await fold.locator('.mobile-fold-trigger').click()
-  await fold.getByRole(role, { name, exact: true }).click()
+  // The selection closes the fold before callers check the option's pressed state.
+  const option = fold.locator('.mobile-fold-options').getByRole(role, { name, exact: true, includeHidden: true })
+  await option.click()
   return option
 }
 
@@ -476,8 +474,8 @@ async function verifySelectionAndFocus(browser, fixtures) {
       const filter = page.locator(fold)
       const expectSelection = () => filter.locator('summary').filter({ hasText: `Filter · ${selection}` }).waitFor()
       await selectMobileFoldOption(filter, 'button', selection)
+      await page.waitForURL(url => url.pathname === path && url.searchParams.get('filter') === selection)
       await expectSelection()
-      assert.equal(new URL(page.url()).searchParams.get('filter'), selection)
       const selectedUrl = page.url()
       assert.equal(await page.evaluate(key => localStorage.getItem(key), storage), selection)
       await page.reload()
@@ -488,6 +486,7 @@ async function verifySelectionAndFocus(browser, fixtures) {
       await page.goBack()
       await page.waitForURL(selectedUrl)
       await expectSelection()
+      await page.waitForFunction(({ storage, selection }) => localStorage.getItem(storage) === selection, { storage, selection })
       await tab('Campaigns').tap()
       await page.waitForURL(base + '/campaigns')
       await tab(tabName).tap()
